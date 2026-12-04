@@ -81,6 +81,7 @@ fn se(bank: i32, id: u32, packed: u32) -> AudioRequestKind {
         id,
         packed,
         positional: false,
+        in_world: true,
         spatial: None,
         params: SeParams {
             p5: 0,

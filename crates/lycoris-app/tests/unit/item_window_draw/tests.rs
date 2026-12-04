@@ -245,6 +245,89 @@ fn shop_r1_param_panel_draws_its_artwork_labels_and_numbers() -> io::Result<()> 
     Ok(())
 }
 
+/// Source-backed: the page holds every PAF the shop and present windows play,
+/// and the bag count draws its number.
+#[test]
+#[ignore = "reads the game source"]
+fn shop_bag_count_and_list_scroll_pafs_load_and_draw() -> io::Result<()> {
+    use lycoris_engine::message::item_select_window::{
+        ItemSelectRow, ItemSelectWindow, SCROLL_PAF_IDS, SHOP_BAG_COUNT_ENTRY, SHOP_BAG_COUNT_EXIT,
+        SHOP_BAG_COUNT_SETUP, SHOP_TRANSITION_FRAMES,
+    };
+    use lycoris_engine::message::window::WindowParam;
+    let Some(path) = std::env::var_os("LYCORIS_GAME_PATH") else {
+        return Ok(());
+    };
+    let source = lycoris_formats::source::open_source(
+        std::path::Path::new(&path),
+        lycoris_formats::source::DEFAULT_READ_LIMIT,
+    )?;
+    let build = lycoris_core::GameBuild::Usa;
+    let page = CampCardPage::load(source.as_ref(), build)?;
+    for id in [
+        SHOP_BAG_COUNT_SETUP,
+        SHOP_BAG_COUNT_ENTRY,
+        SHOP_BAG_COUNT_EXIT,
+        0x168,
+    ]
+    .into_iter()
+    .chain(SCROLL_PAF_IDS)
+    {
+        assert!(page.member(id).is_some(), "PAF {id} not loaded");
+    }
+    let font = lycoris_formats::font::Font::load(
+        source.as_ref(),
+        build,
+        &lycoris_formats::font::Limits::default(),
+    )?;
+    let mut window = ItemSelectWindow::default();
+    window.set_parameter(Some(&WindowParam::ItemSelect {
+        character_a: 264,
+        character_b: 1,
+        field_08: 8,
+        field_09: 0,
+    }));
+    let row = ItemSelectRow {
+        item: 10,
+        count: 1,
+        maximum_quantity: 1,
+        source_slot: 0,
+        kind: 1,
+        price: 100,
+        owned: 0,
+        owned_marker: false,
+        enabled: true,
+        purchasable: true,
+    };
+    window.set_session(&[row], 1000);
+    window.send(11);
+    window.run(SHOP_TRANSITION_FRAMES, None);
+    let draw = |window: &ItemSelectWindow| -> io::Result<usize> {
+        let (mut items, mut images, mut diagnostics) = (Vec::new(), Vec::new(), Vec::new());
+        draw_item_select(
+            &mut items,
+            &mut images,
+            &page,
+            &font,
+            None,
+            &window.publish(),
+            false,
+            &mut diagnostics,
+            None,
+        )?;
+        Ok(items.len())
+    };
+    let without = draw(&window)?;
+    window.set_carried_count(Some(8));
+    let with = draw(&window)?;
+    // "8/100" at three digits: two shown digits, the slash and three more.
+    assert!(
+        with > without,
+        "bag count drew no number: {with} vs {without}"
+    );
+    Ok(())
+}
+
 /// A number object's sprite state: the stored colour replaces the template's
 /// RGB unless it is 0 or -1; alpha stays.
 #[test]
@@ -253,4 +336,28 @@ fn number_colour_replaces_rgb_and_keeps_alpha() {
     assert_eq!(number_colour(0x4080_8080, 0x8028_2828), 0x4028_2828);
     assert_eq!(number_colour(0x8080_8080, 0), 0x8080_8080);
     assert_eq!(number_colour(0x8080_8080, u32::MAX), 0x8080_8080);
+}
+
+/// Only a sale row whose item is equipped shows the equipped badge, and a
+/// disabled shop row greys its numbers.
+#[test]
+fn shop_rows_badge_equipped_sales_and_grey_their_numbers() {
+    use lycoris_engine::message::item_select_window::ItemSelectRow;
+    let row = |enabled| ItemSelectRow {
+        item: 10,
+        count: 1,
+        maximum_quantity: 1,
+        source_slot: 0,
+        kind: 1,
+        price: 100,
+        owned: 0,
+        owned_marker: false,
+        enabled,
+        purchasable: true,
+    };
+    assert!(shop_equipped_badge(9, &row(false)));
+    assert!(!shop_equipped_badge(9, &row(true)));
+    assert!(!shop_equipped_badge(8, &row(false)));
+    assert_eq!(row_number_colour(&row(true)), 0x8000_0000);
+    assert_eq!(row_number_colour(&row(false)), 0x8028_2828);
 }

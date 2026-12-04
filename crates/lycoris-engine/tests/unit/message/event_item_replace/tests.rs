@@ -61,6 +61,9 @@ fn swap_preserves_displaced_stack_and_cancel_preserves_inventory() -> io::Result
     assert!(window.confirm_closing && !window.finished);
     window.advance(1.0);
     assert!(window.finished && !window.confirm_closing);
+    assert!(!window.gone, "the lists are destroyed this Run");
+    window.advance(1.0);
+    assert!(window.gone, "and gone the next");
     assert_eq!(checkpoint.incoming[0], (1, 7));
     assert_eq!(inv.get(0).unwrap().item(), 2);
     Ok(())
@@ -111,7 +114,8 @@ fn owned_list_square_opens_the_present_detail_until_any_press() -> io::Result<()
             .is_empty()
     );
     assert_eq!(window.pending_swap, None);
-    assert_eq!(window.detail(), Some((1, f32::MAX, Some(0.0))));
+    // Its exit plays on from where its entry stood.
+    assert_eq!(window.detail(), Some((1, 1.0, Some(0.0))));
     window.advance(9.0);
     assert_eq!(window.detail(), None);
     Ok(())
@@ -142,7 +146,7 @@ fn the_incoming_list_has_its_caution_and_detail_windows() -> io::Result<()> {
         vec![1]
     );
     assert_eq!(window.incoming_cursor, 0);
-    assert_eq!(window.detail(), Some((3, f32::MAX, Some(0.0))));
+    assert_eq!(window.detail(), Some((3, 0.0, Some(0.0))));
     // To the End stop; Square there only warns.
     window.input_with_pads(Some(WindowInput::Down), (DOWN, DOWN));
     assert_eq!(window.incoming_cursor, 1);
@@ -166,6 +170,7 @@ fn the_incoming_list_has_its_caution_and_detail_windows() -> io::Result<()> {
         vec![1]
     );
     assert_eq!(window.caution(), Some((0.0, true)));
+    assert_eq!(window.caution_entry(), 2.0);
     assert_eq!(window.phase, Phase::Incoming);
     Ok(())
 }
@@ -209,9 +214,63 @@ fn square_opens_no_third_detail_while_two_are_closing() -> io::Result<()> {
     }
     assert_eq!(window.live_details(), 2);
     assert!(window.input_with_pads(None, (SQUARE, SQUARE)).is_empty());
-    assert_eq!(window.detail(), Some((1, f32::MAX, Some(0.0))));
+    assert_eq!(window.detail(), Some((1, 0.0, Some(0.0))));
     window.advance(9.0);
     assert_eq!(window.live_details(), 0);
     assert_eq!(window.input_with_pads(None, (SQUARE, SQUARE)), vec![1]);
+    Ok(())
+}
+/// A detail closed mid-entry keeps where its entry stood for its exit, and a
+/// second closing one keeps its own beside it.
+#[test]
+fn closing_details_keep_their_entry_pose() -> io::Result<()> {
+    use crate::pad::{CROSS, SQUARE};
+    let bytes = data();
+    let table = ItemParameters::parse(&bytes, 6)?;
+    let mut inv = inventory();
+    inv.second[0] = ItemInfo([1, 0, 7, 0]);
+    let mut window = Replacement::new(&[(2, 3)], &inv, &table)?;
+    window.advance(9.0);
+    window.input(WindowInput::Confirm);
+    window.advance(9.0);
+    window.input_with_pads(None, (SQUARE, SQUARE));
+    window.advance(3.0);
+    window.input_with_pads(None, (CROSS, CROSS));
+    window.input_with_pads(None, (SQUARE, SQUARE));
+    window.advance(1.0);
+    window.input_with_pads(None, (CROSS, CROSS));
+    let entries: Vec<_> = window.details().iter().map(|detail| detail.1).collect();
+    assert_eq!(entries, vec![1.0, 3.0]);
+    Ok(())
+}
+/// The lists and the final ask take pushes while their entries play; a list
+/// switch made during the entry waits for it, and the exits start from where
+/// the entries stood.
+#[test]
+fn pushes_during_entries_and_exits_from_their_pose() -> io::Result<()> {
+    let bytes = data();
+    let table = ItemParameters::parse(&bytes, 6)?;
+    let mut inv = inventory();
+    inv.second[0] = ItemInfo([1, 0, 7, 0]);
+    let mut window = Replacement::new(&[(2, 3)], &inv, &table)?;
+    window.advance(2.0);
+    window.input(WindowInput::Confirm);
+    assert_eq!(window.phase, Phase::Owned);
+    window.advance(3.0);
+    assert_eq!(window.focus_clock(), 0.0);
+    window.advance(5.0);
+    assert_eq!(window.focus_clock(), 5.0);
+
+    let mut window = Replacement::new(&[(2, 3)], &inv, &table)?;
+    window.advance(1.0);
+    window.input(WindowInput::Cancel);
+    window.input(WindowInput::Cancel);
+    assert_eq!(window.phase, Phase::ConfirmLeave);
+    window.advance(4.0);
+    window.input(WindowInput::Confirm);
+    assert!(window.exiting && window.confirm_closing);
+    assert_eq!((window.confirm_entry(), window.panel_entry()), (4.0, 5.0));
+    window.advance(2.0);
+    assert_eq!(window.panel_entry(), 5.0);
     Ok(())
 }

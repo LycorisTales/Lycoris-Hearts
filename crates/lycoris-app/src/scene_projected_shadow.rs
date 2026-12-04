@@ -312,9 +312,9 @@ impl ScenePass {
             *retained = Some(ProjectedPass::new(device, self)?);
         }
         let retained = retained.as_mut().unwrap();
-        for key in
-            pipeline_keys().filter(|key| matches!(key.blend, BlendMode::Alpha | BlendMode::Opaque))
-        {
+        for key in pipeline_keys().filter(|key| {
+            matches!(key.blend, BlendMode::Alpha | BlendMode::Opaque) && !key.hardware_alpha
+        }) {
             if !retained.pipelines.contains_key(&key) {
                 let pipeline = build_pipeline(
                     device,

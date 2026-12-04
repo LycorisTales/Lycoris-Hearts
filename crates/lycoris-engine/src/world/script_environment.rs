@@ -78,6 +78,32 @@ impl ScriptEnvironment {
 }
 
 impl World {
+    /// Camp entry saves the glare/flare fields in the script's save slot and
+    /// turns both off; a save already held is kept.
+    pub(super) fn push_scene_lights_off(&mut self) {
+        if self.script_environment.lights.is_some()
+            || self.script_environment.unresolved_mask & 8 != 0
+        {
+            return;
+        }
+        if self.map.environment.light_qualified {
+            self.script_environment.lights = Some(self.map.environment.lights.push(1, 1));
+        } else {
+            self.script_environment.unresolved_mask |= 8;
+        }
+    }
+
+    /// Camp's exit restores the saved glare/flare fields; the battle and field
+    /// mode changes drop the save.
+    pub(super) fn pop_scene_lights(&mut self, discard: bool) {
+        if let Some(saved) = self.script_environment.lights.take()
+            && !discard
+        {
+            saved.restore(&mut self.map.environment.lights);
+        }
+        self.script_environment.unresolved_mask &= !8;
+    }
+
     /// Push order is ascending mask; Pop uses the reverse order.
     /// Saves are per subsystem and repeated pushes do not overwrite them.
     pub(super) fn script_environment_command(&mut self, command: Command11) -> io::Result<()> {

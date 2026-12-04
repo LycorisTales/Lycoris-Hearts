@@ -718,6 +718,65 @@ pub struct CampItemsAction {
     pub count_paf: u16,
 }
 
+/// An item action window deleted with its exit PAF still playing: the action
+/// (PAF90), its count (PAF372) or the count's last ask (PAF94).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CampItemsWindowExit {
+    pub window: CampItemsAction,
+    /// The count's list row object: the selected row less the first shown.
+    pub row: usize,
+    clock_bits: u32,
+}
+
+impl CampItemsWindowExit {
+    #[must_use]
+    pub fn new(window: CampItemsAction, row: usize) -> Self {
+        Self {
+            window,
+            row,
+            clock_bits: 0.0f32.to_bits(),
+        }
+    }
+    #[must_use]
+    pub fn clock(&self) -> f32 {
+        f32::from_bits(self.clock_bits)
+    }
+}
+
+/// The item action windows still playing their exits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CampItemsActionExits {
+    pub action: Option<CampItemsWindowExit>,
+    pub count: Option<CampItemsWindowExit>,
+    pub ask: Option<CampItemsWindowExit>,
+}
+
+impl CampItemsActionExits {
+    pub const ACTION_FRAMES: f32 = 9.0;
+    pub const COUNT_FRAMES: f32 = 11.0;
+    pub const ASK_FRAMES: f32 = 9.0;
+    fn tick(&mut self, delta: f32) {
+        for (slot, frames) in [
+            (&mut self.action, Self::ACTION_FRAMES),
+            (&mut self.count, Self::COUNT_FRAMES),
+            (&mut self.ask, Self::ASK_FRAMES),
+        ] {
+            if let Some(exit) = slot.as_mut() {
+                exit.clock_bits = (exit.clock() + delta).to_bits();
+                if exit.clock() >= frames {
+                    *slot = None;
+                }
+            }
+        }
+    }
+    fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+        for exit in [self.action, self.count, self.ask] {
+            fold(exit.map_or(u32::MAX, |exit| exit.clock_bits));
+        }
+    }
+}
+
 impl CampItemsAction {
     pub fn new(facts: super::camp_item_actions::CampItemActions) -> Self {
         Self {
@@ -898,6 +957,9 @@ pub struct CampItemsView {
     detail_exit_older: Option<(u16, u32)>,
     /// The exiting details' serials: [older, newer].
     detail_exit_serials: [u32; 2],
+    /// Where each exiting detail's entry stood when it was deleted: its exit
+    /// plays on from that pose. [older, newer].
+    detail_exit_entries: [u32; 2],
 }
 
 impl CampItemsView {
@@ -927,6 +989,11 @@ impl CampItemsView {
     pub fn detail_exits(&self) -> [Option<(u16, f32)>; 2] {
         [self.detail_exit_older, self.detail_exit]
             .map(|exit| exit.map(|(item, bits)| (item, f32::from_bits(bits))))
+    }
+    /// Where each closing detail's entry stood, in `detail_exits` order.
+    #[must_use]
+    pub fn detail_exit_entries(&self) -> [f32; 2] {
+        self.detail_exit_entries.map(f32::from_bits)
     }
 
     pub fn delete_icons(&mut self) {
@@ -966,6 +1033,9 @@ impl CampItemsView {
         for word in pair(self.detail_exit_older) {
             fold(word);
         }
+        for bits in self.detail_exit_entries {
+            fold(bits);
+        }
     }
     fn tick(&mut self, delta: f32, list_settled: bool) {
         let advance = |bits: &mut u32| *bits = (f32::from_bits(*bits) + delta).to_bits();
@@ -980,27 +1050,109 @@ impl CampItemsView {
         if let Some(bits) = self.icons_bits.as_mut() {
             advance(bits);
         }
+        self.tick_detail_exits(delta);
+        // List Work creates the icons once no list animation moves.
+        let bank_moving = self
+            .list_anim()
+            .is_some_and(|(_, clock)| clock < ITEMS_BANK_ANIM_FRAMES);
+        if self.icons_armed && self.icons_bits.is_none() && list_settled && !bank_moving {
+            self.icons_bits = Some(0.0f32.to_bits());
+        }
+    }
+    fn tick_detail_exits(&mut self, delta: f32) {
         for exit in [&mut self.detail_exit, &mut self.detail_exit_older] {
             if let Some((_, bits)) = exit.as_mut() {
-                advance(bits);
+                *bits = (f32::from_bits(*bits) + delta).to_bits();
             }
             if exit.is_some_and(|(_, bits)| f32::from_bits(bits) >= ITEMS_DETAIL_EXIT_FRAMES) {
                 *exit = None;
             }
         }
-        // List Work creates the icons once no list animation moves.
-        let bank_moving = self
-            .list_anim()
-            .is_some_and(|(_, clock)| clock < ITEMS_LIST_ANIM_FRAMES);
-        if self.icons_armed && self.icons_bits.is_none() && list_settled && !bank_moving {
-            self.icons_bits = Some(0.0f32.to_bits());
-        }
     }
 }
 
+/// The Items page's windows once the return deleted them: each plays its exit
+/// on from the pose it stood in, over Top, and goes when its exit ends.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CampItemsClosing {
+    pub child: crate::message::window_items::CampItemsChild,
+    pub focus: Option<CampItemsFocus>,
+    pub rows: Vec<crate::message::window_items::CampItemRow>,
+    pub usage: (u16, u16),
+    pub parent: Option<super::camp_items_parent::CampItemsParent>,
+    /// Where the windows' entries stood.
+    entry_bits: u32,
+    /// The bank and tab animations, stopped where they stood.
+    pub view: CampItemsView,
+    clock_bits: u32,
+}
+
+impl CampItemsClosing {
+    #[must_use]
+    pub fn entry_clock(&self) -> f32 {
+        f32::from_bits(self.entry_bits)
+    }
+    /// The exits' clock.
+    #[must_use]
+    pub fn clock(&self) -> f32 {
+        f32::from_bits(self.clock_bits)
+    }
+    #[must_use]
+    pub fn back_live(&self) -> bool {
+        self.clock() < ITEMS_BACK_EXIT_FRAMES
+    }
+    #[must_use]
+    pub fn list_live(&self) -> bool {
+        self.clock() < ITEMS_LIST_EXIT_FRAMES
+    }
+    #[must_use]
+    pub fn info_live(&self) -> bool {
+        self.clock() < ITEMS_INFO_EXIT_FRAMES
+    }
+    #[must_use]
+    pub fn tabs_live(&self) -> bool {
+        self.clock() < ITEMS_TAB_EXIT_FRAMES
+    }
+    /// Every exit has played out.
+    #[must_use]
+    pub fn closed(&self) -> bool {
+        !(self.back_live() || self.list_live() || self.info_live() || self.tabs_live())
+    }
+    fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+        self.child.fold_digest(fold);
+        fold(self.focus.map_or(u32::MAX, |focus| focus as u32));
+        fold(self.rows.len() as u32);
+        for row in &self.rows {
+            fold(u32::from(row.item));
+            fold(u32::from(row.quantity));
+            fold(u32::from(row.equipped));
+        }
+        fold(u32::from(self.usage.0) | u32::from(self.usage.1) << 16);
+        fold(u32::from(self.parent.is_some()));
+        if let Some(parent) = &self.parent {
+            parent.fold_digest(fold);
+        }
+        fold(self.entry_bits);
+        self.view.fold_digest(fold);
+        fold(self.clock_bits);
+    }
+}
+
+/// The Items exits: the back window's, PAF130, runs four frames; the list's
+/// (PAF74), the simple info's (PAF102) and each tab's (PAF114) nine.
+pub const ITEMS_BACK_EXIT_FRAMES: f32 = 4.0;
+pub const ITEMS_LIST_EXIT_FRAMES: f32 = 9.0;
+pub const ITEMS_INFO_EXIT_FRAMES: f32 = 9.0;
+pub const ITEMS_TAB_EXIT_FRAMES: f32 = 9.0;
+
 pub const ITEMS_DETAIL_EXIT_FRAMES: f32 = 9.0;
-/// PAF72 and the bank PAF82/84 on the Items list run nine frames.
+/// The status controller's exit, PAF 286, runs four frames.
+pub const STATUS_CONTROLLER_EXIT_FRAMES: f32 = 4.0;
+/// The Items list's entry, PAF72, runs nine frames.
 pub const ITEMS_LIST_ANIM_FRAMES: f32 = 9.0;
+/// The list's bank switch, PAF82 or 84, runs seven frames; the list takes no
+/// push while it moves.
+pub const ITEMS_BANK_ANIM_FRAMES: f32 = 7.0;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CampRowPhase {
@@ -1205,6 +1357,90 @@ pub struct StatusPersonalChild {
     pub remembered_right: [Option<u8>; 2],
 
     focus_move_bits: u32,
+    /// The character tag's face swap after L1/R1.
+    #[serde(default)]
+    pub face_change: Option<TagFaceChange>,
+}
+
+/// The character tag plays 0x38, then the out animation, then the in
+/// animation with the new face, then 0x38 again; each waits for the last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TagFaceChange {
+    /// The face shown until the in animation starts.
+    pub shown_character: u16,
+    pub shown_style: u8,
+    /// The shown member leads: the Leader mark follows the shown face.
+    #[serde(default)]
+    pub shown_leader: bool,
+    /// L1 plays the reverse pair.
+    reverse: bool,
+    step: u8,
+    pub animation: u16,
+    clock_bits: u32,
+}
+
+impl TagFaceChange {
+    #[must_use]
+    pub fn new(shown_character: u16, shown_style: u8, shown_leader: bool, reverse: bool) -> Self {
+        Self {
+            shown_character,
+            shown_style,
+            shown_leader,
+            reverse,
+            step: 1,
+            animation: 0x38,
+            clock_bits: 0,
+        }
+    }
+    #[must_use]
+    pub fn clock(&self) -> f32 {
+        f32::from_bits(self.clock_bits)
+    }
+    /// True once the new face is shown.
+    #[must_use]
+    pub fn swapped(&self) -> bool {
+        self.step >= 3
+    }
+    /// The animation that ran before the playing one: an in animation plays
+    /// over the pose its out animation left.
+    #[must_use]
+    pub fn preceding(&self) -> Option<u16> {
+        match self.animation {
+            0x3e => Some(0x40),
+            0x3a => Some(0x3c),
+            _ => None,
+        }
+    }
+    /// One Run: once the playing animation has ended the next one starts.
+    /// False when the final 0x38 has ended.
+    pub fn run(&mut self, sync: f32, length: impl Fn(u16) -> Option<f32>) -> bool {
+        let clock = self.clock() + sync.max(0.0);
+        if clock < length(self.animation).unwrap_or(0.0) {
+            self.clock_bits = clock.to_bits();
+            return true;
+        }
+        self.animation = match self.step {
+            1 => {
+                if self.reverse {
+                    0x3c
+                } else {
+                    0x40
+                }
+            }
+            2 => {
+                if self.reverse {
+                    0x3a
+                } else {
+                    0x3e
+                }
+            }
+            3 => 0x38,
+            _ => return false,
+        };
+        self.step += 1;
+        self.clock_bits = 0;
+        true
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1331,15 +1567,18 @@ impl StatusPersonalChild {
         self.sections_exit_bits = Some(0);
         self.sections_rebuild_bits = None;
     }
-    pub fn run_equipment_work(&mut self) {
+    /// True on the Run the equipment list closes.
+    pub fn run_equipment_work(&mut self) -> bool {
         if let Some(list) = self.equipment.as_mut() {
             if !list.working && list.exit_bits.is_none() {
                 list.exit_bits = Some(0);
                 if self.rebuild_countdown < 0 {
                     self.rebuild_countdown = 2;
                 }
+                return true;
             }
         }
+        false
     }
 
     pub fn open_tec(&mut self, edit: super::camp_personal::TecEdit) -> bool {
@@ -1606,12 +1845,20 @@ pub struct CampCtrlInfo {
     clock_bits: u32,
 
     exit_bits: Option<u32>,
+    /// Circle confirmed when the bar opened ([`crate::pad::circle_confirms`]);
+    /// its prompts show the buttons so.
+    #[serde(default)]
+    circle_confirms: bool,
 }
 
 impl CampCtrlInfo {
     #[must_use]
     pub fn clock(&self) -> f32 {
         f32::from_bits(self.clock_bits)
+    }
+    #[must_use]
+    pub fn circle_confirms(&self) -> bool {
+        self.circle_confirms
     }
     #[must_use]
     pub fn exit_clock(&self) -> Option<f32> {
@@ -1658,6 +1905,7 @@ pub struct CampMenu {
     pub items: Option<crate::message::window_items::CampItemsChild>,
     pub items_focus: Option<CampItemsFocus>,
     pub items_action: Option<CampItemsAction>,
+    pub items_action_exits: CampItemsActionExits,
     pub items_use: Option<super::camp_item_use::CampItemUse>,
     pub items_use_provider: Option<super::camp_item_use::CampUseProvider>,
     pub items_use_sequence: u64,
@@ -1676,6 +1924,9 @@ pub struct CampMenu {
     items_list_clock_bits: u32,
 
     pub items_view: CampItemsView,
+    /// A deleted Items page still playing its windows' exits.
+    #[serde(default)]
+    pub items_closing: Option<CampItemsClosing>,
     pub personal_facts: Option<super::camp_personal::CampPersonalPresentation>,
     /// Tag 4 Friends dictionary wrapper while `page == Dictionary`.
     pub dictionary: Option<FriendsDictionaryWrapper>,
@@ -1692,6 +1943,9 @@ pub struct CampMenu {
     child_rows_clock_bits: u32,
 
     party_back_clock_bits: u32,
+    /// The status controller's exit (PAF 286) after a Cross into Items or
+    /// Link deleted it: its clock while it plays.
+    party_back_exit_bits: Option<u32>,
     pub request: Option<CampRequest>,
     /// Mod feature `camp-save`: the Save/Load choice the Load row opened.
     pub save_load_choice: Option<CampSaveLoadChoice>,
@@ -1817,6 +2071,11 @@ pub enum CampWindowKey {
     ItemSimpleInfo,
     /// The Items page's action window.
     ItemAct,
+    /// The Items page's back window, list and simple info, deleted and
+    /// playing their exits.
+    ItemBackExit,
+    ItemListExit,
+    ItemSimpleInfoExit,
 }
 
 /// One window the text step wants live, with its text update's steps in order.
@@ -2029,6 +2288,7 @@ impl CampMenu {
             items: None,
             items_focus: None,
             items_action: None,
+            items_action_exits: CampItemsActionExits::default(),
             items_use: None,
             items_use_provider: None,
             items_use_sequence: self.items_use_sequence,
@@ -2040,6 +2300,7 @@ impl CampMenu {
             items_parent: None,
             items_list_clock_bits: 0.0f32.to_bits(),
             items_view: CampItemsView::default(),
+            items_closing: None,
             personal_facts: None,
             dictionary: None,
             map: None,
@@ -2048,6 +2309,7 @@ impl CampMenu {
             selection_clock_bits: 0.0f32.to_bits(),
             child_rows_clock_bits: 0.0f32.to_bits(),
             party_back_clock_bits: 0.0f32.to_bits(),
+            party_back_exit_bits: None,
             request: None,
             save_load_choice: None,
             settings_request: None,
@@ -2118,6 +2380,7 @@ impl CampMenu {
                 self.ctrl_info = Some(CampCtrlInfo {
                     clock_bits: 0.0f32.to_bits(),
                     exit_bits: None,
+                    circle_confirms: crate::pad::circle_confirms(),
                 });
             }
             self.idle_clock_bits = f32::MAX.to_bits();
@@ -2265,6 +2528,7 @@ impl CampMenu {
         }
     }
     fn recreate_party_cards(&mut self) {
+        self.party_back_exit_bits = None;
         self.text.retire_cards();
         self.party_card_windows = Default::default();
         self.party_card_requests.clear();
@@ -2395,7 +2659,12 @@ impl CampMenu {
             3 => {
                 self.page = CampPage::Link;
                 self.child_rows_clock_bits = 0.0f32.to_bits();
-                if self.link.is_none() {
+                // A Link page still playing its exits is replaced.
+                if self
+                    .link
+                    .as_ref()
+                    .is_none_or(crate::message::window_link::LinkState::closing)
+                {
                     self.link = Some(crate::message::window_link::LinkState::new());
                 }
             }
@@ -2421,7 +2690,10 @@ impl CampMenu {
             self.clear_top_row_points();
         }
         if matches!(self.page, CampPage::Items | CampPage::Link) {
+            // The page's back window replaces the status controller, which
+            // plays its exit from where its entry stood.
             self.delete_party_cards();
+            self.party_back_exit_bits = Some(0.0f32.to_bits());
         }
         true
     }
@@ -2709,6 +2981,7 @@ impl CampMenu {
             focus: 1,
             remembered_right: [None; 2],
             focus_move_bits: 0.0f32.to_bits(),
+            face_change: None,
             volty: None,
             tec: None,
             equipment: None,
@@ -2843,6 +3116,11 @@ impl CampMenu {
         self.items_view.detail_exit = Some((detail.item, 0.0f32.to_bits()));
         self.items_view.detail_exit_serials =
             [self.items_view.detail_exit_serials[1], detail.serial];
+        // Deleted, the detail's entry stops where it stands.
+        self.items_view.detail_exit_entries = [
+            self.items_view.detail_exit_entries[1],
+            detail.entry_clock_bits,
+        ];
         self.items_view.icons_armed = true;
         true
     }
@@ -2862,7 +3140,9 @@ impl CampMenu {
         if self.items_focus != Some(CampItemsFocus::Action) {
             return false;
         }
-        self.items_action = None;
+        if let Some(action) = self.items_action.take() {
+            self.items_action_exits.action = Some(CampItemsWindowExit::new(action, 0));
+        }
         self.no_exit_shortcut = false;
         self.items_focus = Some(CampItemsFocus::List);
         true
@@ -2933,9 +3213,30 @@ impl CampMenu {
         {
             return false;
         }
+        // The page's windows are deleted and play their exits over Top; the
+        // list deletes an open detail, which plays its own.
+        self.finish_items_detail();
+        self.items_closing = match (
+            self.items.take(),
+            self.items_rows.take(),
+            self.items_normal_usage,
+        ) {
+            (Some(child), Some(rows), Some(usage)) => Some(CampItemsClosing {
+                child,
+                focus: self.items_focus,
+                rows,
+                usage,
+                parent: self.items_parent.take(),
+                entry_bits: self.items_list_clock_bits,
+                view: self.items_view,
+                clock_bits: 0.0f32.to_bits(),
+            }),
+            _ => None,
+        };
         self.items = None;
         self.items_focus = None;
         self.items_action = None;
+        self.items_action_exits = CampItemsActionExits::default();
         self.items_detail = None;
         self.items_rows = None;
         self.items_normal_usage = None;
@@ -2961,7 +3262,10 @@ impl CampMenu {
         {
             return false;
         }
-        self.link = None;
+        // The page's windows are deleted and play their exits over Top.
+        if let Some(link) = self.link.as_mut() {
+            link.delete_windows();
+        }
         self.page = CampPage::Top;
         self.recreate_party_cards();
         self.entry_clock_bits = 0.0f32.to_bits();
@@ -3020,6 +3324,7 @@ impl CampMenu {
             self.items = None;
             self.items_focus = None;
             self.items_action = None;
+            self.items_action_exits = CampItemsActionExits::default();
             self.items_use = None;
             self.items_detail = None;
             self.items_rows = None;
@@ -3051,6 +3356,11 @@ impl CampMenu {
     pub fn party_back_clock(&self) -> f32 {
         f32::from_bits(self.party_back_clock_bits)
     }
+    /// The deleted status controller's exit clock while it plays.
+    #[must_use]
+    pub fn party_back_exit_clock(&self) -> Option<f32> {
+        self.party_back_exit_bits.map(f32::from_bits)
+    }
     /// Advance source PAF one-shots once per simulation Run.
     pub fn tick_animation(&mut self, sync: f32) {
         if !self.active {
@@ -3069,6 +3379,11 @@ impl CampMenu {
             CampPage::Top | CampPage::Status | CampPage::PersonalStatus
         ) {
             self.party_back_clock_bits = (self.party_back_clock() + delta).min(19.0).to_bits();
+        }
+        if let Some(bits) = self.party_back_exit_bits {
+            let clock = f32::from_bits(bits) + delta;
+            self.party_back_exit_bits =
+                (clock < STATUS_CONTROLLER_EXIT_FRAMES).then_some(clock.to_bits());
         }
         if matches!(
             self.page,
@@ -3159,6 +3474,9 @@ impl CampMenu {
         if let Some(link) = self.link.as_mut() {
             link.tick_animation(sync);
         }
+        if self.link.as_ref().is_some_and(|link| link.closed()) {
+            self.link = None;
+        }
         for window in [self.ctrl_info.as_mut(), self.ctrl_info_exit.as_mut()]
             .into_iter()
             .flatten()
@@ -3174,6 +3492,19 @@ impl CampMenu {
                 && self.items_focus == Some(CampItemsFocus::List)
                 && self.items_detail.is_none();
             self.items_view.tick(delta, settled);
+        } else {
+            // Details deleted with the page play their exits on.
+            self.items_view.tick_detail_exits(delta);
+        }
+        if let Some(closing) = self.items_closing.as_mut() {
+            closing.clock_bits = (closing.clock() + delta).to_bits();
+        }
+        if self
+            .items_closing
+            .as_ref()
+            .is_some_and(CampItemsClosing::closed)
+        {
+            self.items_closing = None;
         }
         if let Some(detail) = self.items_detail.as_mut() {
             detail.entry_clock_bits = (detail.entry_clock() + delta).to_bits();
@@ -3181,6 +3512,7 @@ impl CampMenu {
         if let (Some(action), Some(focus)) = (self.items_action.as_mut(), self.items_focus) {
             action.tick_animation(focus, sync);
         }
+        self.items_action_exits.tick(delta);
         if let Some(choice) = self.save_load_choice.as_mut() {
             choice.tick(delta);
         }
@@ -3272,6 +3604,12 @@ impl CampMenu {
                 fold(link.map_or(u32::MAX, u32::from));
             }
             fold(personal.focus_move_bits);
+            if let Some(change) = personal.face_change {
+                fold(u32::from(change.shown_character));
+                fold(u32::from(change.step));
+                fold(u32::from(change.animation));
+                fold(change.clock_bits);
+            }
             match personal.volty {
                 Some(volty) => {
                     fold(u32::from(volty.row));
@@ -3333,6 +3671,10 @@ impl CampMenu {
             parent.fold_digest(fold);
         }
         self.items_view.fold_digest(fold);
+        fold(u32::from(self.items_closing.is_some()));
+        if let Some(closing) = &self.items_closing {
+            closing.fold_digest(fold);
+        }
         if let Some((count, capacity)) = self.items_normal_usage {
             fold(u32::from(count));
             fold(u32::from(capacity));
@@ -3357,6 +3699,7 @@ impl CampMenu {
         if let Some(action) = self.items_action {
             action.fold_digest(fold);
         }
+        self.items_action_exits.fold_digest(fold);
         fold(self.items_use_sequence as u32);
         fold((self.items_use_sequence >> 32) as u32);
         fold(u32::from(self.items_use_provider.is_some()));
@@ -3385,6 +3728,7 @@ impl CampMenu {
         fold(self.selection_clock_bits);
         fold(self.child_rows_clock_bits);
         fold(self.party_back_clock_bits);
+        fold(self.party_back_exit_bits.unwrap_or(u32::MAX));
         match self.dictionary {
             Some(wrapper) => {
                 fold(1);

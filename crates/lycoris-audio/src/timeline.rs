@@ -277,6 +277,10 @@ pub struct AudioTimeline<'a> {
     /// The speech share already inside a source-sound `se_block`. Each mix
     /// consumes it, so a block without source sound mixes none.
     speech_block: Vec<i16>,
+    /// The dry world-sound share of the last rendered tick, for HD haptics;
+    /// `felt_samples` long, empty when that tick had no source sound.
+    felt_block: Vec<i16>,
+    felt_samples: usize,
     bgm_block: Vec<StereoFrame>,
     accumulator: Vec<i32>,
     /// The listener's Music/Effects/Voices gains for lane 1's mix.
@@ -347,6 +351,8 @@ impl<'a> AudioTimeline<'a> {
             se_block: vec![0; block_frames * 2],
             voice_block: vec![0; block_frames * 2],
             speech_block: vec![0; block_frames * 2],
+            felt_block: vec![0; block_frames * 2],
+            felt_samples: 0,
             bgm_block: vec![[0; 2]; block_frames],
             accumulator: vec![0; block_frames * 2],
             mix_gains: MixGains::default(),
@@ -789,6 +795,11 @@ impl<'a> AudioTimeline<'a> {
 
     // --- rendering ---------------------------------------------------------
 
+    /// The last rendered tick's dry world-sound share, interleaved stereo.
+    pub fn felt_share(&self) -> &[i16] {
+        &self.felt_block[..self.felt_samples]
+    }
+
     pub fn render_tick(&mut self, banks: &SeBankSet, out: &mut [i16]) -> io::Result<BlockReport> {
         self.render_tick_dual(banks, out, Default::default())
     }
@@ -808,6 +819,7 @@ impl<'a> AudioTimeline<'a> {
         out: &mut [i16],
         seconds: LaneBlocks<'_>,
     ) -> io::Result<BlockReport> {
+        self.felt_samples = 0;
         let tick = self.clock.tick();
         let start_sample = self.clock.sample();
         let frames = self.frames_in_next_tick();
@@ -893,6 +905,7 @@ impl<'a> AudioTimeline<'a> {
         out: &mut [i16],
         seconds: LaneBlocks<'_>,
     ) -> io::Result<BlockReport> {
+        self.felt_samples = 0;
         let frames = self.frames_in_next_tick();
         let samples = frames * 2;
         if out.len() < samples {
@@ -1174,6 +1187,7 @@ impl<'a> AudioTimeline<'a> {
             &mut self.se_block[..samples],
             alternates,
             Some(&mut self.speech_block[..samples]),
+            Some(&mut self.felt_block[..samples]),
         )?;
         if frames != samples / 2 {
             return Err(io::Error::new(
@@ -1181,6 +1195,7 @@ impl<'a> AudioTimeline<'a> {
                 "source sound credit is not available for the complete physical block",
             ));
         }
+        self.felt_samples = samples;
         // PCM contains the canonical combined sound bus, including wet return.
         // Count dialogue separately without attributing its energy twice.
         let block = &self.se_block[..samples];

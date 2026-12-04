@@ -14,9 +14,9 @@ pub struct EquipRow {
     pub delta: Option<[i32; 5]>,
 }
 
-/// The equipment list's scroll hand. Dimensions are the equipment PAF 140
-/// anchors: rows 5..12 span 224, plus the game's inclusive endpoint; the PAF
-/// 364 hand is 32 wide.
+/// A list's scroll hand. Its travel is the list's last anchor row minus its
+/// first, plus the inclusive endpoint: 225 for the equipment PAF 140 rows
+/// 5..12. The PAF 364 hand is 32 wide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EquipmentScrollHand {
     pub x_bits: u32,
@@ -28,9 +28,21 @@ pub struct EquipmentScrollHand {
     pub clock_bits: u32,
     paused: bool,
     changed: bool,
+    #[serde(default = "equipment_span_bits")]
+    span_bits: u32,
+}
+const fn equipment_span_bits() -> u32 {
+    225.0f32.to_bits()
 }
 impl Default for EquipmentScrollHand {
     fn default() -> Self {
+        Self::with_span(225)
+    }
+}
+impl EquipmentScrollHand {
+    /// A hand whose rows travel `span`.
+    #[must_use]
+    pub const fn with_span(span: u16) -> Self {
         Self {
             x_bits: (-42.0f32).to_bits(),
             y_bits: 0,
@@ -41,10 +53,16 @@ impl Default for EquipmentScrollHand {
             clock_bits: 0,
             paused: false,
             changed: true,
+            span_bits: (span as f32).to_bits(),
         }
     }
-}
-impl EquipmentScrollHand {
+    /// A list's reset binds new rows: the travel changes, the selection is
+    /// forgotten and the speed stops; the position stays.
+    pub fn rebind(&mut self, span: u16) {
+        self.span_bits = f32::from(span).to_bits();
+        self.selected = u8::MAX;
+        self.speed_bits = 0;
+    }
     fn play(&mut self, animation: u8) {
         if self.animation != animation {
             self.animation = animation;
@@ -52,7 +70,7 @@ impl EquipmentScrollHand {
             self.paused = false;
         }
     }
-    pub(super) fn tick(
+    pub(crate) fn tick(
         &mut self,
         count: u8,
         selected: u8,
@@ -66,7 +84,7 @@ impl EquipmentScrollHand {
             // R5900 uses finite saturation for division by zero. At the
             // sole/empty stop its multiplied index is zero, hence y=0.
             let target = if count > 1 {
-                225.0 / f32::from(count - 1) * f32::from(selected)
+                f32::from_bits(self.span_bits) / f32::from(count - 1) * f32::from(selected)
             } else {
                 0.0
             };
@@ -117,7 +135,7 @@ impl EquipmentScrollHand {
         self.x_bits = x.to_bits();
         self.y_bits = y.to_bits();
     }
-    pub(super) fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+    pub(crate) fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
         for value in [
             self.x_bits,
             self.y_bits,
@@ -164,6 +182,10 @@ pub struct PersonalEquipment {
     /// kept through its exit, so its Camp text stays its own.
     #[serde(default)]
     pub detail_serials: [u32; 3],
+    /// Where each exiting detail's entry stood when it was deleted (older,
+    /// newer): its exit plays on from that pose.
+    #[serde(default)]
+    detail_exit_entries: [u32; 2],
     pub scroll: Option<(u8, bool, u32)>,
     pub hand: EquipmentScrollHand,
 }
@@ -189,6 +211,7 @@ impl PersonalEquipment {
             detail_exit_older_bits: None,
             detail_items: [0; 3],
             detail_serials: [0; 3],
+            detail_exit_entries: [0; 2],
             scroll: None,
             hand: EquipmentScrollHand::default(),
         }
@@ -224,6 +247,7 @@ impl PersonalEquipment {
             detail_exit_older_bits: None,
             detail_items: [0; 3],
             detail_serials: [0; 3],
+            detail_exit_entries: [0; 2],
             scroll: None,
             hand: EquipmentScrollHand::default(),
         };
@@ -261,6 +285,23 @@ impl PersonalEquipment {
     pub fn exit_clock(&self) -> Option<f32> {
         self.exit_bits.map(f32::from_bits)
     }
+    /// Where each exiting detail's entry stood when it was deleted: older,
+    /// then newer (`detail_exit_older_bits`, `detail_exit_bits`).
+    #[must_use]
+    pub fn detail_exit_entries(&self) -> [f32; 2] {
+        self.detail_exit_entries.map(f32::from_bits)
+    }
+    /// Closes the open detail: it plays its exit from where its entry stood.
+    pub fn close_detail(&mut self) {
+        let Some(entry) = self.detail_bits.take() else {
+            return;
+        };
+        self.detail_exit_older_bits = self.detail_exit_bits.take();
+        self.detail_exit_bits = Some(0);
+        self.detail_exit_entries = [self.detail_exit_entries[1], entry];
+        self.detail_items = [0, self.detail_items[0], self.detail_items[1]];
+        self.detail_serials = [0, self.detail_serials[0], self.detail_serials[1]];
+    }
     /// Detail windows this list holds in the window list (open or exiting).
     #[must_use]
     pub fn detail_windows(&self) -> usize {
@@ -287,7 +328,10 @@ impl PersonalEquipment {
             self.working,
             delta,
         );
-        self.clock_bits = (self.clock() + delta).to_bits();
+        // Deleted, the list's and info window's entries stop where they are.
+        if self.exit_bits.is_none() {
+            self.clock_bits = (self.clock() + delta).to_bits();
+        }
         self.move_bits = (f32::from_bits(self.move_bits) - delta).max(0.0).to_bits();
         if let Some((top, down, clock)) = self.scroll {
             let clock = f32::from_bits(clock) + delta;
@@ -375,6 +419,8 @@ impl PersonalEquipment {
             u32::from(self.detail_items[0]),
             u32::from(self.detail_items[1]),
             u32::from(self.detail_items[2]),
+            self.detail_exit_entries[0],
+            self.detail_exit_entries[1],
         ] {
             fold(value);
         }
@@ -783,10 +829,10 @@ impl World {
             }
             return true;
         }
-        // The equipment selection tests Cross before Square; Cross on a slot
+        // The equipment selection tests confirm before Square; confirm on a slot
         // always acts (equip list or Warning).
         if pressed & crate::pad::SQUARE == 0
-            || pressed & crate::pad::CROSS != 0
+            || pressed & crate::pad::confirm_button() != 0
             || !matches!(personal.focus, 3..=6)
             || personal.focus_move() > 0.0
         {
@@ -796,7 +842,7 @@ impl World {
             .personal_facts
             .as_ref()
             // Square inspects the selected member's gear.
-            // The hero/flag530 restrictions only guard Cross's equip branch.
+            // The hero/flag530 restrictions only guard confirm's equip branch.
             .and_then(|facts| facts.equipment[usize::from(personal.focus - 3)])
             .unwrap_or(0);
         // An empty slot (item 0) returns silently, and so does a window list
@@ -816,8 +862,8 @@ impl World {
         use crate::pad::*;
         let windows = self.game_mode.menu.camp_detail_windows();
         // The character manager's loading test walks every character slot
-        // (with its person children); while any read is pending Cross is not
-        // taken and the press goes on to the Circle/Square/L2/R2 tests.
+        // (with its person children); while any read is pending confirm is not
+        // taken and the press goes on to the cancel/Square/L2/R2 tests.
         let loading = self
             .actors
             .iter()
@@ -837,21 +883,17 @@ impl World {
         let mut sounds = Vec::new();
         if list.detail_bits.is_some() {
             if pressed & !4 != 0 {
-                list.detail_bits = None;
-                list.detail_exit_older_bits = list.detail_exit_bits.take();
-                list.detail_exit_bits = Some(0);
-                list.detail_items = [0, list.detail_items[0], list.detail_items[1]];
-                list.detail_serials = [0, list.detail_serials[0], list.detail_serials[1]];
+                list.close_detail();
                 if pressed & 0xef0f != 0 {
                     sounds.push(CampSound::Ok);
                 }
             }
         } else {
             // The equipment list's press handling is an else-if chain on the
-            // new press: Cross, Circle and Square return before the fits guard
+            // new press: Confirm, cancel and Square return before the fits guard
             // and L2/R2. From eight rows the camp scroll pages, and the camp
             // cursor pages on the repeat word (`directions`) after the press
-            // unless it stopped the window. A warning Cross keeps the page.
+            // unless it stopped the window. A warning confirm keeps the page.
             let bound = list.count >= 8;
             let slot = list.selected.saturating_sub(list.top);
             // Up at the top point and Down at the bottom point scroll a row
@@ -863,7 +905,7 @@ impl World {
             } else {
                 crate::message::list_navigation::shoulder_page_bound(bound, pressed, directions)
             };
-            let (pushed, kept) = if pressed & CROSS != 0 && !loading {
+            let (pushed, kept) = if pressed & confirm_button() != 0 && !loading {
                 // Only the row's equipped byte warns; an empty list's zero row
                 // commits.
                 if list.cursor_row().equipped {
@@ -873,7 +915,7 @@ impl World {
                     list.commit_pending = true;
                     (true, false)
                 }
-            } else if pressed & CIRCLE != 0 {
+            } else if pressed & cancel_button() != 0 {
                 list.working = false;
                 sounds.push(CampSound::Cancel);
                 (true, false)

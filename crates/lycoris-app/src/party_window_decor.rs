@@ -1,9 +1,10 @@
 use crate::item_window_draw::{
     CARD_CONTENT_PRIORITY, CampCardPage, camp_page_reference, camp_priority, primitives,
+    replay_paf_animation,
 };
 use crate::live_message::GlyphRaster;
-use lycoris_engine::message::camp_windows::{CampCardState, PartyFocus, PartyPanel};
-use lycoris_formats::font::Font;
+use lycoris_engine::message::camp_windows::{CampCardState, PartyFocus, PartyPanel, revise_paf_id};
+use lycoris_formats::{font::Font, paf};
 use lycoris_render::{
     blend::BlendMode,
     overlay::{self, OverlayImage, OverlayItem, PlaneRect, TextureRef},
@@ -18,7 +19,28 @@ const ARROW_FADE_FRAMES: u8 = 10;
 const ARROW_LOOP_FRAMES: u8 = 33;
 const ARROW_RGB: u32 = 0x00c8_c8c8;
 
-/// Draw the manager-owned decorations once, alongside the Friends card.
+/// A party-select list's (current party or friends) select or deselect PAF
+/// over its posed setup. Each pair sets one primitive's texture word
+/// outright, so the one last started is the whole of their pose.
+pub(crate) fn compose_list_select(
+    page: &CampCardPage,
+    composed: &mut paf::Paf,
+    card: &CampCardState,
+    widescreen: bool,
+) {
+    let Some((id, clock)) = card.select_paf() else {
+        return;
+    };
+    let wide = page
+        .member(id.saturating_add(1))
+        .is_some_and(|member| member.duration != u16::MAX);
+    if let Some(animation) = page.member(revise_paf_id(id, widescreen, wide)) {
+        replay_paf_animation(composed, animation, clock);
+    }
+}
+
+/// Draw the manager-owned decorations once, alongside window 13's info card,
+/// which stays until the frame-out after the lists are deleted.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_party_decor(
     items: &mut Vec<OverlayItem>,
@@ -30,7 +52,7 @@ pub(crate) fn draw_party_decor(
     widescreen: bool,
     diagnostics: &mut Vec<String>,
 ) -> io::Result<()> {
-    if !card.visible || card.party_panel != Some(PartyPanel::Friends) {
+    if !card.visible || card.window != 13 || card.party_panel != Some(PartyPanel::Info) {
         return Ok(());
     }
 
@@ -103,7 +125,7 @@ fn draw_centre_arrow(
     // size32, angle pi, page14, RGB200 and alpha0. Fade236 raises alpha by
     // seven for ten frames. Loop244 then adds x on frames1..16 and subtracts
     // it on frames17..32, returning to zero over its 33-frame period.
-    let clock = card.clock().max(0.0);
+    let clock = card.party_arrow_clock().max(0.0);
     let fade_step = (clock.floor() as u32).min(u32::from(ARROW_FADE_FRAMES));
     let alpha = u8::try_from(fade_step * u32::from(ARROW_FADE_STEP)).unwrap_or(70);
     let loop_clock = (clock - f32::from(ARROW_FADE_FRAMES)).max(0.0);

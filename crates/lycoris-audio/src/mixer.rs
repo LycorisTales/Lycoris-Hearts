@@ -48,6 +48,9 @@ pub struct MixBuses<'a> {
     /// The share of `dry` that the speech voices ([`Mixer::set_speech_mask`])
     /// contributed. It is already inside `dry`; nothing is summed twice.
     pub speech: &'a [i32],
+    /// The share of `dry` that world-sound voices ([`Mixer::set_haptic_mask`])
+    /// contributed, for HD haptics. Also already inside `dry`.
+    pub haptic: &'a [i32],
 }
 
 /// The SPU2 voice bank.
@@ -61,6 +64,9 @@ pub struct Mixer {
     speech_scratch: Vec<i32>,
     /// Voice slots holding speech, one bit per slot.
     speech_mask: u64,
+    haptic_accumulator: Vec<i32>,
+    /// Voice slots holding world sounds, one bit per slot.
+    haptic_mask: u64,
     retired: Vec<usize>,
     block_frames: usize,
 }
@@ -78,6 +84,8 @@ impl Mixer {
             speech_accumulator: vec![0; block_frames * 2],
             speech_scratch: vec![0; block_frames * 2],
             speech_mask: 0,
+            haptic_accumulator: vec![0; block_frames * 2],
+            haptic_mask: 0,
             retired,
             block_frames,
         }
@@ -96,6 +104,11 @@ impl Mixer {
     /// dry share. Listener-only: it changes no voice and no summed sample.
     pub(crate) fn set_speech_mask(&mut self, mask: u64) {
         self.speech_mask = mask;
+    }
+
+    /// Which voice slots carry world sounds, for the haptic share. Listener-only.
+    pub(crate) fn set_haptic_mask(&mut self, mask: u64) {
+        self.haptic_mask = mask;
     }
 
     pub(crate) fn references_bank(&self, bank: usize) -> bool {
@@ -117,7 +130,11 @@ impl Mixer {
             .saturating_add(
                 self.wet_accumulator
                     .iter()
-                    .chain([&self.speech_accumulator, &self.speech_scratch])
+                    .chain([
+                        &self.speech_accumulator,
+                        &self.speech_scratch,
+                        &self.haptic_accumulator,
+                    ])
                     .map(|bus| bus.capacity().saturating_mul(size_of::<i32>()))
                     .fold(0usize, usize::saturating_add),
             )
@@ -228,6 +245,7 @@ impl Mixer {
                 &self.wet_accumulator[1][..samples],
             ],
             speech: &self.speech_accumulator[..samples],
+            haptic: &self.haptic_accumulator[..samples],
         })
     }
 
@@ -246,6 +264,7 @@ impl Mixer {
                 bus[..samples].fill(0);
             }
             self.speech_accumulator[..samples].fill(0);
+            self.haptic_accumulator[..samples].fill(0);
         }
         self.retired.clear();
         // A bus render keys each retirement by its frame; a plain render
@@ -270,7 +289,8 @@ impl Mixer {
                 continue;
             };
             let speech = wet && index < 64 && self.speech_mask & (1 << index) != 0;
-            if speech {
+            let haptic = wet && index < 64 && self.haptic_mask & (1 << index) != 0;
+            if speech || haptic {
                 self.speech_scratch[..samples].copy_from_slice(accumulator);
             }
             let wet_bus = wet.then(|| &mut self.wet_accumulator[index / 24][..samples]);
@@ -278,8 +298,13 @@ impl Mixer {
             if rendered > 0 {
                 sounding += 1;
             }
-            if speech {
-                for ((share, after), before) in self.speech_accumulator[..samples]
+            if speech || haptic {
+                let share = if speech {
+                    &mut self.speech_accumulator
+                } else {
+                    &mut self.haptic_accumulator
+                };
+                for ((share, after), before) in share[..samples]
                     .iter_mut()
                     .zip(accumulator.iter())
                     .zip(&self.speech_scratch[..samples])
@@ -305,15 +330,16 @@ impl Mixer {
     }
 }
 
-/// A snapshot saves the voices and the speech mask. The accumulators and the
+/// A snapshot saves the voices and the speech and haptic masks. The accumulators and the
 /// retired-index list are scratch that every render overwrites before reading,
 /// so a load rebuilds them at the saved block size, as [`Mixer::new`] does.
 impl serde::Serialize for Mixer {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut state = serializer.serialize_struct("Mixer", 3)?;
+        let mut state = serializer.serialize_struct("Mixer", 4)?;
         state.serialize_field("voices", &self.voices)?;
         state.serialize_field("speech_mask", &self.speech_mask)?;
+        state.serialize_field("haptic_mask", &self.haptic_mask)?;
         state.serialize_field("block_frames", &self.block_frames)?;
         state.end()
     }
@@ -325,6 +351,8 @@ impl<'de> serde::Deserialize<'de> for Mixer {
         struct Saved {
             voices: Vec<Option<Voice>>,
             speech_mask: u64,
+            #[serde(default)]
+            haptic_mask: u64,
             block_frames: usize,
         }
         let saved = Saved::deserialize(deserializer)?;
@@ -338,6 +366,7 @@ impl<'de> serde::Deserialize<'de> for Mixer {
         let mut mixer = Self::new(saved.voices.len(), saved.block_frames);
         mixer.voices = saved.voices;
         mixer.speech_mask = saved.speech_mask;
+        mixer.haptic_mask = saved.haptic_mask;
         Ok(mixer)
     }
 }
@@ -357,6 +386,8 @@ impl Clone for Mixer {
             speech_accumulator: self.speech_accumulator.clone(),
             speech_scratch: self.speech_scratch.clone(),
             speech_mask: self.speech_mask,
+            haptic_accumulator: self.haptic_accumulator.clone(),
+            haptic_mask: self.haptic_mask,
             retired,
             block_frames: self.block_frames,
         }

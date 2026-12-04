@@ -36,6 +36,9 @@ pub struct Replacement {
     pub scroll_clock_bits: u32,
 
     pub owned_layout_reset: bool,
+    /// The owned list's scroll hand: rows 0x0C..0x13 of PAF 430 travel 225.
+    #[serde(default)]
+    pub owned_hand: crate::world::camp_equipment::EquipmentScrollHand,
     /// Switching focus changes both list selections.
     pub focus_from_owned: bool,
     pub focus_owned: bool,
@@ -44,7 +47,11 @@ pub struct Replacement {
     pub leave_yes: bool,
     pub can_leave: bool,
     pub pending_swap: Option<(u8, u32)>,
+    /// The lists' exits have ended: they are destroyed this Run.
     pub finished: bool,
+    /// The Run after: the replacement is gone.
+    #[serde(default)]
+    pub gone: bool,
     pub panel_clock_bits: u32,
     pub confirm_clock_bits: u32,
     pub exiting: bool,
@@ -67,6 +74,25 @@ pub struct Replacement {
     /// A closed caution playing its exit 472, with its exit clock.
     #[serde(default)]
     caution_exit: Option<u32>,
+    /// Where each deleted window's entry stood when it was deleted: its exit
+    /// plays on from that pose. The caution, then the two closing details in
+    /// `detail_exit`, `detail_exit_older` order.
+    #[serde(default = "settled_entry_bits")]
+    caution_entry_bits: u32,
+    /// Where the answered final ask's entry, and the lists' and panels'
+    /// shared entry, stood when they were deleted.
+    #[serde(default = "settled_entry_bits")]
+    confirm_entry_bits: u32,
+    #[serde(default = "settled_entry_bits")]
+    panel_entry_bits: u32,
+    #[serde(default = "settled_entry_bits")]
+    detail_exit_entry_bits: u32,
+    #[serde(default = "settled_entry_bits")]
+    detail_exit_older_entry_bits: u32,
+}
+
+fn settled_entry_bits() -> u32 {
+    f32::MAX.to_bits()
 }
 /// The caution window's init, entry and exit PAF ids.
 pub const CAUTION_PAFS: [u16; 3] = [468, 470, 472];
@@ -93,6 +119,7 @@ impl Replacement {
             scroll_from: None,
             scroll_clock_bits: 0,
             owned_layout_reset: false,
+            owned_hand: Default::default(),
             focus_from_owned: false,
             focus_owned: false,
             focus_changed: false,
@@ -101,6 +128,7 @@ impl Replacement {
             can_leave: false,
             pending_swap: None,
             finished: false,
+            gone: false,
             panel_clock_bits: 0,
             confirm_clock_bits: 0,
             exiting: false,
@@ -111,6 +139,11 @@ impl Replacement {
             detail_exit_older: None,
             caution: None,
             caution_exit: None,
+            caution_entry_bits: settled_entry_bits(),
+            confirm_entry_bits: settled_entry_bits(),
+            panel_entry_bits: settled_entry_bits(),
+            detail_exit_entry_bits: settled_entry_bits(),
+            detail_exit_older_entry_bits: settled_entry_bits(),
         };
         this.incoming[..usize::from(this.incoming_len)]
             .copy_from_slice(&incoming[..usize::from(this.incoming_len)]);
@@ -150,17 +183,24 @@ impl Replacement {
         Ok(())
     }
     /// Every live item detail window: the open one (item, entry clock)
-    /// and the closing ones (item, `f32::MAX`, exit clock), oldest last.
+    /// and the closing ones (item, where the entry stood when it was
+    /// deleted, exit clock), oldest last.
     #[must_use]
     pub fn details(&self) -> Vec<(u16, f32, Option<f32>)> {
         self.detail
             .map(|(item, bits)| (item, f32::from_bits(bits), None))
             .into_iter()
             .chain(
-                [self.detail_exit, self.detail_exit_older]
-                    .into_iter()
-                    .flatten()
-                    .map(|(item, bits)| (item, f32::MAX, Some(f32::from_bits(bits)))),
+                [
+                    (self.detail_exit, self.detail_exit_entry_bits),
+                    (self.detail_exit_older, self.detail_exit_older_entry_bits),
+                ]
+                .into_iter()
+                .filter_map(|(exit, entry)| {
+                    exit.map(|(item, bits)| {
+                        (item, f32::from_bits(entry), Some(f32::from_bits(bits)))
+                    })
+                }),
             )
             .collect()
     }
@@ -176,22 +216,30 @@ impl Replacement {
     /// Close the open detail (deleting it plays its exit); an earlier closing
     /// one keeps playing beside it.
     fn close_detail(&mut self) {
-        if let Some((item, _)) = self.detail.take() {
+        if let Some((item, entry)) = self.detail.take() {
             if self.detail_exit.is_some() {
                 self.detail_exit_older = self.detail_exit;
+                self.detail_exit_older_entry_bits = self.detail_exit_entry_bits;
             }
             self.detail_exit = Some((item, 0f32.to_bits()));
+            self.detail_exit_entry_bits = entry;
         }
     }
     /// The open detail (item, entry clock), else the closing one (item,
-    /// `f32::MAX`, exit clock), for the shared detail card.
+    /// where its entry stood when it was deleted, exit clock), for the
+    /// shared detail card.
     #[must_use]
     pub fn detail(&self) -> Option<(u16, f32, Option<f32>)> {
         self.detail
             .map(|(item, bits)| (item, f32::from_bits(bits), None))
             .or_else(|| {
-                self.detail_exit
-                    .map(|(item, bits)| (item, f32::MAX, Some(f32::from_bits(bits))))
+                self.detail_exit.map(|(item, bits)| {
+                    (
+                        item,
+                        f32::from_bits(self.detail_exit_entry_bits),
+                        Some(f32::from_bits(bits)),
+                    )
+                })
             })
     }
     /// The caution card: `(clock, exiting)`, the entry clock while open or
@@ -201,6 +249,26 @@ impl Replacement {
         self.caution
             .map(|bits| (f32::from_bits(bits), false))
             .or_else(|| self.caution_exit.map(|bits| (f32::from_bits(bits), true)))
+    }
+    /// Where a closed caution's entry stood when it closed.
+    #[must_use]
+    pub fn caution_entry(&self) -> f32 {
+        f32::from_bits(self.caution_entry_bits)
+    }
+    /// Where an answered final ask's entry stood when it was deleted.
+    #[must_use]
+    pub fn confirm_entry(&self) -> f32 {
+        f32::from_bits(self.confirm_entry_bits)
+    }
+    /// The lists' and panels' entry clock, stopped where it stood once they
+    /// are deleted.
+    #[must_use]
+    pub fn panel_entry(&self) -> f32 {
+        if self.exiting {
+            f32::from_bits(self.panel_entry_bits)
+        } else {
+            self.panel_clock()
+        }
     }
     pub fn panel_clock(&self) -> f32 {
         f32::from_bits(self.panel_clock_bits)
@@ -237,14 +305,7 @@ impl Replacement {
             next += 1;
         };
         if !reset {
-            push(
-                base + 2,
-                if self.exiting {
-                    9.0
-                } else {
-                    self.panel_clock()
-                },
-            );
+            push(base + 2, self.panel_entry());
         }
         let focus_paf = |owned| match (incoming, owned) {
             (false, true) => 442,
@@ -272,13 +333,10 @@ impl Replacement {
         }
         (if reset { 436 } else { base }, tracks)
     }
+    /// The lists and the final ask take their pushes while their entries
+    /// still play; only the cursor's move holds a push back.
     pub fn accepting_input(&self) -> bool {
-        self.pending_swap.is_none()
-            && !self.finished
-            && !self.exiting
-            && self.panel_clock() >= 9.0
-            && self.scroll_from.is_none()
-            && (self.phase != Phase::ConfirmLeave || self.confirm_clock() >= 9.0)
+        self.pending_swap.is_none() && !self.finished && !self.exiting && self.scroll_from.is_none()
     }
     fn keep_owned_visible(&mut self, animate: bool) {
         let old = self.owned_first;
@@ -296,7 +354,19 @@ impl Replacement {
     }
     pub fn advance(&mut self, sync: f32) {
         let sync = sync.max(0.0);
+        self.gone |= self.finished;
         self.panel_clock_bits = (self.panel_clock() + sync).to_bits();
+        // The owned list's hand shows while that list has the cursor and
+        // slides in while the lists are still.
+        self.owned_hand.tick(
+            self.owned_len.max(1),
+            self.owned_cursor,
+            self.scroll_from.is_some()
+                || self.panel_clock() < 9.0
+                || self.focus_changed && self.focus_clock() < 5.0,
+            self.focus_owned && self.phase == Phase::Owned && !self.exiting,
+            sync,
+        );
         if let Some((_, bits)) = &mut self.detail {
             *bits = (f32::from_bits(*bits) + sync).to_bits();
         }
@@ -316,7 +386,8 @@ impl Replacement {
         {
             *bits = (f32::from_bits(*bits) + sync).to_bits();
         }
-        if !self.exiting && self.focus_changed {
+        // A list switch queues behind the lists' entry.
+        if !self.exiting && self.focus_changed && self.panel_clock() >= 9.0 {
             self.focus_clock_bits = (self.focus_clock() + sync).min(5.0).to_bits();
         }
         if self.scroll_from.is_some() {
@@ -355,12 +426,14 @@ impl Replacement {
     /// out beside the list.
     fn close_confirmation(&mut self, leave: bool) {
         self.confirm_closing = true;
+        self.confirm_entry_bits = self.confirm_clock_bits;
         self.confirm_clock_bits = 0;
         self.leave_after_confirm = leave;
         self.phase = Phase::Incoming;
         self.incoming_cursor = self.incoming_len;
         if leave {
             self.exiting = true;
+            self.panel_entry_bits = self.panel_clock_bits;
             self.panel_clock_bits = 0;
         }
     }
@@ -377,7 +450,7 @@ impl Replacement {
     /// Both lists read the cursor's press word; the common cursor permits
     /// endpoint wrapping on a new directional press only. `pad` is
     /// the cursor's (new-press, repeat) pair, which pages the owned list.
-    /// Returns the bank-0 sounds in order (a warning Cross can precede a page).
+    /// Returns the bank-0 sounds in order (a warning confirm can precede a page).
     pub fn input_with_pads(&mut self, input: Option<WindowInput>, pad: (u16, u16)) -> Vec<u32> {
         let (input, (pressed, repeated)) = super::list_navigation::tab_as_page(input, pad);
         if !self.accepting_input() {
@@ -410,21 +483,22 @@ impl Replacement {
                 }
                 return Vec::new();
             }
-            // An open caution closes on Cross or Circle, releases the cursor
+            // An open caution closes on confirm or cancel, releases the cursor
             // and plays OK.
-            if self.caution.is_some() {
-                if pressed & (crate::pad::CROSS | crate::pad::CIRCLE) != 0 {
+            if let Some(entry) = self.caution {
+                if pressed & (crate::pad::confirm_button() | crate::pad::cancel_button()) != 0 {
                     self.caution = None;
+                    self.caution_entry_bits = entry;
                     self.caution_exit = Some(0f32.to_bits());
                     return vec![1];
                 }
                 return Vec::new();
             }
-            // Square, tested after Cross and before Circle: on the End stop it
+            // Square, tested after confirm and before cancel: on the End stop it
             // warns; on a reward whose item is not 0 it opens the item detail,
             // holds the cursor and plays OK. The rows' item table is read for
             // index <= count.
-            if pressed & crate::pad::CROSS == 0 && pressed & crate::pad::SQUARE != 0 {
+            if pressed & crate::pad::confirm_button() == 0 && pressed & crate::pad::SQUARE != 0 {
                 if self.incoming_cursor >= self.incoming_len {
                     return vec![3];
                 }
@@ -460,13 +534,13 @@ impl Replacement {
                     self.select_owned(true);
                     sound = Some(1);
                 }
-                // Circle away from the End stop (point 6) only jumps the
+                // Cancel away from the End stop (point 6) only jumps the
                 // cursor to it, with the Cancel sound.
                 WindowInput::Cancel if self.incoming_cursor < self.incoming_len => {
                     self.incoming_cursor = self.incoming_len;
                     sound = Some(2);
                 }
-                // On the End stop Cross and Circle do the same. When the list
+                // On the End stop confirm and cancel do the same. When the list
                 // may end, the ask window opens with the OK sound.
                 WindowInput::Confirm | WindowInput::Cancel if self.can_leave => {
                     self.open_confirmation();
@@ -507,10 +581,10 @@ impl Replacement {
             .collect()
     }
     /// The owned list's press handling is an else-if chain on the new press:
-    /// Cross, Circle and Square return before the fits guard and L2/R2. Past
+    /// confirm, cancel and Square return before the fits guard and L2/R2. Past
     /// eight rows the camp scroll pages, and the camp cursor pages on the
     /// repeat word after the press; the scroll's end plays reset 436. An
-    /// accepted Cross and Circle stop the window; a warning Cross keeps the
+    /// accepted confirm and cancel stop the window; a warning confirm keeps the
     /// page.
     fn input_owned(
         &mut self,
@@ -631,6 +705,8 @@ impl Replacement {
         let Some((incoming, index)) = self.pending_swap.take() else {
             return Ok(false);
         };
+        // The owned list's data reset binds its hand again.
+        self.owned_hand.rebind(225);
         let (item, count) = self.incoming[usize::from(incoming)];
         let Some(displaced) = swap(
             inventory,

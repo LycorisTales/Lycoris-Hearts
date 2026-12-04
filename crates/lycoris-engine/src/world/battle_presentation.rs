@@ -1046,6 +1046,7 @@ impl World {
                         id: if locked { 1 } else { 2 },
                         packed: 0,
                         positional: false,
+                        in_world: false,
                         spatial: None,
                         params: audio::SeParams {
                             p5: 0,

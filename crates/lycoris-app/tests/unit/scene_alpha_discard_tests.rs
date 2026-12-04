@@ -17,6 +17,7 @@ fn item(base: usize, count: usize) -> SceneItem {
             cull: Cull::None,
             textured: false,
             destination_alpha: false,
+            hardware_alpha: false,
         },
         material: 0,
         tex1_1: Ok(None),

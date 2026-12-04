@@ -299,6 +299,8 @@ pub struct NativeSePlay {
     pub positional: bool,
     pub spatial: Option<SpatialVolume>,
     pub params: SeParams,
+    /// A sound of the game world rather than of its menus and windows.
+    pub in_world: bool,
     /// Play RPC word 7: bit 7 locks the spatial send, the low 7 bits are the
     /// sound driver's split.
     pub reverb: u8,
@@ -465,6 +467,11 @@ pub struct NativeSoundPcm {
     /// same voices as `pcm`, so it is outside the digest and identity.
     #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub speech_pcm: Option<Arc<[[i16; 2]]>>,
+    /// The dry share of `pcm` that world sounds contributed, for HD haptics;
+    /// `None` when none sounded. Outside the digest and identity too.
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
+    #[serde(default)]
+    pub felt_pcm: Option<Arc<[[i16; 2]]>>,
     pub sounding_se: u8,
     pub sounding_voice: u8,
     #[serde_as(as = "crate::snapshot::Shared")]
@@ -479,6 +486,7 @@ impl NativeSoundPcm {
             || self.sounding_se.saturating_add(self.sounding_voice) > 48
             || self.writes.len() > 512
             || self.speech_pcm.as_ref().is_some_and(|pcm| pcm.len() != 800)
+            || self.felt_pcm.as_ref().is_some_and(|pcm| pcm.len() != 800)
         {
             return Err(invalid(
                 "native sound output exceeds its exact source credit",
@@ -519,6 +527,7 @@ impl NativeSoundPcm {
                 .map(|pcm| pcm.len() * 4)
                 .sum::<usize>()
             + self.speech_pcm.as_ref().map_or(0, |pcm| pcm.len() * 4)
+            + self.felt_pcm.as_ref().map_or(0, |pcm| pcm.len() * 4)
             + self.writes.len() * std::mem::size_of::<StampedNativeReverbWrite>()
     }
     pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {

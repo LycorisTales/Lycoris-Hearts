@@ -1,0 +1,4 @@
+[env]
+# Tests build whole sessions on their own threads; give them the simulation
+# worker's stack size. A value already set in the shell wins.
+RUST_MIN_STACK = "33554432"

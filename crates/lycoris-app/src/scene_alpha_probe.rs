@@ -1,6 +1,6 @@
 //! Bounded CPU input histogram only. Never changes a draw or proves a shader
 //! fragment's alpha by inference from normalized filtering/interpolation.
-use super::{BlendMode, COLOUR_LANE_OFFSET, ClipState, ScenePass, VERTEX_STRIDE};
+use super::{COLOUR_LANE_OFFSET, ClipState, ScenePass, VERTEX_STRIDE};
 use std::{
     cell::Cell,
     collections::BTreeMap,
@@ -231,7 +231,7 @@ impl AlphaInputProbe {
             let Some(item) = scene.items.get(index) else {
                 continue;
             };
-            if item.shadow || item.key.blend != BlendMode::Alpha {
+            if item.shadow || !item.key.exact_alpha() {
                 continue;
             }
             let texture = if !item.key.textured {

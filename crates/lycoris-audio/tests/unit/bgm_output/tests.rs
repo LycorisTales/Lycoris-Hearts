@@ -245,6 +245,7 @@ pub(crate) fn sound_batch(
         pcm,
         alternate_pcm: [other, None, None],
         speech_pcm: None,
+        felt_pcm: None,
         sounding_se: 2,
         sounding_voice: 1,
         writes: Arc::from([]),
@@ -294,7 +295,7 @@ fn rebind_after_an_overrun_resumes_sound_at_the_producer_cut() -> io::Result<()>
     assert!(consumer.render_ready(800));
     let mut primary = vec![99; 1600];
     assert_eq!(
-        consumer.read_sound(&mut primary, Default::default(), None)?,
+        consumer.read_sound(&mut primary, Default::default(), None, None)?,
         ([2, 1], 800)
     );
     assert!(primary.chunks_exact(2).all(|pair| pair == [41, -43]));

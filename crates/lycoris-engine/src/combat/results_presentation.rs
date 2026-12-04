@@ -1714,7 +1714,7 @@ impl ResultsWindowManager {
         if self.stopped || self.pending_frame || !self.frame_active {
             return Ok(());
         }
-        let cross = repeat & pad::CROSS != 0;
+        let confirm = repeat & pad::confirm_button() != 0;
         match self.state {
             ResultsState::Init => {
                 if self.timer > 0.0 {
@@ -1725,14 +1725,14 @@ impl ResultsWindowManager {
             }
             ResultsState::Experience => {
                 if self.elapsed_exp < self.total_exp {
-                    let delta = if cross {
+                    let delta = if confirm {
                         self.total_exp.wrapping_sub(self.elapsed_exp)
                     } else {
                         self.increment
                             .min(self.total_exp.wrapping_sub(self.elapsed_exp))
                     };
                     self.elapsed_exp = self.elapsed_exp.wrapping_add(delta);
-                    host.execute(ResultsCommand::Sound(if cross {
+                    host.execute(ResultsCommand::Sound(if confirm {
                         ResultsSound::Ok
                     } else {
                         ResultsSound::Count
@@ -1768,7 +1768,7 @@ impl ResultsWindowManager {
                                     },
                                 );
                             }
-                            if cross {
+                            if confirm {
                                 self.levels
                                     .get_mut(&key)
                                     .ok_or_else(|| invalid("results level panel state absent"))?
@@ -1785,7 +1785,7 @@ impl ResultsWindowManager {
                             }
                         }
                     }
-                } else if cross && self.levels.is_empty() {
+                } else if confirm && self.levels.is_empty() {
                     self.next(ResultsState::SkillLevel)
                 }
             }
@@ -1840,7 +1840,7 @@ impl ResultsWindowManager {
                         self.index = 1;
                         host.execute(ResultsCommand::Sound(ResultsSound::Learned))?
                     }
-                } else if cross && self.skill_timers.values().all(|timer| *timer == f32::MAX) {
+                } else if confirm && self.skill_timers.values().all(|timer| *timer == f32::MAX) {
                     for slot in self.skill_timers.keys().copied().collect::<Vec<_>>() {
                         self.close(ResultsPanel::SkillLevel(slot), sync, host)?;
                         // Deleting the window deletes its star effect.
@@ -1853,7 +1853,7 @@ impl ResultsWindowManager {
             ResultsState::Link
             | ResultsState::Skill
             | ResultsState::Technique
-            | ResultsState::Volty => self.run_learning(cross, sync, host)?,
+            | ResultsState::Volty => self.run_learning(confirm, sync, host)?,
             ResultsState::ItemCaution => {
                 if self.index == 0 {
                     if !self.facts.leftovers.iter().any(|row| row.caution_eligible) {
@@ -1864,7 +1864,7 @@ impl ResultsWindowManager {
                         self.index = 1;
                         host.execute(ResultsCommand::Sound(ResultsSound::Warning))?
                     }
-                } else if cross {
+                } else if confirm {
                     self.clear_native(sync, host)?;
                     self.next(ResultsState::ItemChoice)
                 }
@@ -1908,7 +1908,7 @@ impl ResultsWindowManager {
     }
     fn run_learning(
         &mut self,
-        cross: bool,
+        confirm: bool,
         sync: f32,
         host: &mut impl ResultsPresentationHost,
     ) -> io::Result<()> {
@@ -1952,7 +1952,7 @@ impl ResultsWindowManager {
             self.next(next);
             return Ok(());
         }
-        if self.index == 0 || (cross && self.learn_timer == f32::MAX) {
+        if self.index == 0 || (confirm && self.learn_timer == f32::MAX) {
             self.clear_learning(sync, host)?;
             if let Some(id) = rows.get(self.index) {
                 self.learn_id = *id;
@@ -2070,8 +2070,8 @@ impl ResultsWindowManager {
             if directions & (pad::UP | pad::DOWN) != 0 {
                 self.ask_selection = Some(if selection == 1 { 2 } else { 1 });
                 host.execute(ResultsCommand::Sound(ResultsSound::Cursor))?;
-            } else if repeat & (pad::CIRCLE | pad::CROSS) != 0 {
-                let yes = repeat & pad::CROSS != 0 && selection == 1;
+            } else if repeat & (pad::cancel_button() | pad::confirm_button()) != 0 {
+                let yes = repeat & pad::confirm_button() != 0 && selection == 1;
                 self.close(ResultsPanel::Ask, sync, host)?;
                 self.ask_selection = None;
                 host.execute(ResultsCommand::Sound(if yes {
@@ -2148,19 +2148,19 @@ impl ResultsWindowManager {
         } else {
             None
         };
-        // The press handler acts first. Only its warning Cross (an unavailable
+        // The press handler acts first. Only its warning confirm (an unavailable
         // row) leaves the cursor point, hold and work flag alone; the
-        // other Cross/Circle branches stop the window, move to End or open
+        // other confirm/cancel branches stop the window, move to End or open
         // the caution child, so the page is not taken.
         let mut warned = false;
-        if turn.is_some() && repeat & (pad::CIRCLE | pad::CROSS) != 0 {
+        if turn.is_some() && repeat & (pad::cancel_button() | pad::confirm_button()) != 0 {
             let unavailable = count != 0
                 && if active {
                     self.facts.inventory[selection.selected].unavailable
                 } else {
                     self.facts.leftovers[selection.selected].unavailable
                 };
-            if repeat & pad::CIRCLE == 0 && !(!active && selection.cancel) && unavailable {
+            if repeat & pad::cancel_button() == 0 && !(!active && selection.cancel) && unavailable {
                 host.execute(ResultsCommand::Sound(ResultsSound::Warning))?;
                 warned = true;
             } else {
@@ -2243,13 +2243,13 @@ impl ResultsWindowManager {
         self.update_selection_icons(active);
         if warned {
             // This Run's push handler already played its warning before the page.
-        } else if repeat & pad::CIRCLE != 0 {
+        } else if repeat & pad::cancel_button() != 0 {
             if active {
                 self.play(ResultsPanel::Inventory, 0x9a, sync, host)?;
                 self.selection_decision = Some(SelectionDecision::CancelInventory);
                 host.execute(ResultsCommand::Sound(ResultsSound::Cancel))?;
             } else if !selection.cancel {
-                // Circle from a row moves to the End cursor point;
+                // Cancel from a row moves to the End cursor point;
                 // only a second decision there opens the caution question.
                 self.discard.cancel = true;
                 host.execute(ResultsCommand::Sound(ResultsSound::Cancel))?;
@@ -2259,7 +2259,7 @@ impl ResultsWindowManager {
                 self.ask_selection = Some(1);
                 host.execute(ResultsCommand::Sound(ResultsSound::Ok))?;
             }
-        } else if repeat & pad::CROSS != 0 {
+        } else if repeat & pad::confirm_button() != 0 {
             if !active && selection.cancel {
                 self.open(ResultsPanel::Ask, 0xfe, Some(0x100), [0; 2], sync, host)?;
                 self.clear_selection_arrows(0);

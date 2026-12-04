@@ -866,3 +866,21 @@ fn equip_commit_unequips_row_zero_when_the_old_item_has_no_row() -> io::Result<(
     assert!(inventory.get(4).unwrap().equipped());
     Ok(())
 }
+
+// A deleted list stops its entry clock; a detail closed mid-entry keeps the
+// entry pose it reached for its exit.
+#[test]
+fn equipment_exits_start_from_the_entry_pose_they_cut() {
+    let mut list = PersonalEquipment::navigation(3, 0, 0);
+    list.detail_bits = Some(0);
+    list.tick(4.0);
+    list.close_detail();
+    assert_eq!(list.detail_bits, None);
+    assert_eq!(list.detail_exit_bits, Some(0));
+    assert_eq!(list.detail_exit_entries(), [0.0, 4.0]);
+
+    list.exit_bits = Some(0);
+    list.tick(2.0);
+    assert_eq!(list.clock(), 4.0);
+    assert_eq!(list.exit_clock(), Some(2.0));
+}

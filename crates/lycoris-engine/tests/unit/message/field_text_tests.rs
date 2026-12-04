@@ -637,6 +637,35 @@ fn shop_list_headings_take_index_one_and_a_sale_uses_0x3d() {
 }
 
 #[test]
+fn a_deleted_shop_list_frees_its_text_once_its_exit_ends() {
+    use crate::message::item_select_window::{ItemSelectWindow, SHOP_TRANSITION_FRAMES};
+    use crate::message::window::{WindowInput, WindowParam};
+    let mut window = ItemSelectWindow::default();
+    window.set_parameter(Some(&WindowParam::ItemSelect {
+        character_a: 1,
+        character_b: 2,
+        field_08: 8,
+        field_09: 0,
+    }));
+    window.set_session(&[item_row(12, 0)], 100);
+    window.send(11);
+    window.run(SHOP_TRANSITION_FRAMES, None);
+    window.run(1.0, Some(WindowInput::Cancel));
+    window.run(1.0, None);
+    let keys = |window: &ItemSelectWindow| -> Vec<_> {
+        item_select_windows(&window.publish())
+            .iter()
+            .map(|desired| desired.key)
+            .collect()
+    };
+    assert!(keys(&window).contains(&FieldWindowKey::ItemList));
+    window.run(SHOP_TRANSITION_FRAMES, None);
+    let keys = keys(&window);
+    assert!(!keys.contains(&FieldWindowKey::ItemList));
+    assert!(keys.contains(&FieldWindowKey::ItemSInfo));
+}
+
+#[test]
 fn party_sort_type_shows_camp_packet_0x2f_plus_the_mode() {
     // The sort-type window: object 1 shows camp message sort mode + 0x2F with
     // id 0.

@@ -139,8 +139,8 @@ fn no_progress_watchdog_uses_vsyncs_and_progress_resets_it() -> io::Result<()> {
 }
 
 #[test]
-fn start_and_circle_are_explicit_one_run_skip_inputs() -> io::Result<()> {
-    for button in [PAD_START, PAD_CIRCLE] {
+fn start_is_an_explicit_one_run_skip_input() -> io::Result<()> {
+    for button in [PAD_START, PAD_START | PAD_CIRCLE] {
         let mut manager = MovieManager::default();
         let _ = started(manager.play(1, 1, play(4), false, 8))?;
         manager.run(2, 1.0, MovieInput::new(button), None, 8);
@@ -156,23 +156,19 @@ fn start_and_circle_are_explicit_one_run_skip_inputs() -> io::Result<()> {
     Ok(())
 }
 
-/// The movie manager masks the pad word with 0x6008: Cross stops a skippable
-/// movie as Circle and Start do; nothing else does.
+/// Only Start stops a skippable movie: Cross, Circle and every other button
+/// leave it playing.
 #[test]
-fn cross_stops_a_skippable_movie_and_other_buttons_do_not() -> io::Result<()> {
+fn only_start_stops_a_skippable_movie() -> io::Result<()> {
     let mut manager = MovieManager::default();
     let _ = started(manager.play(1, 1, play(4), false, 8))?;
-    manager.run(
-        2,
-        1.0,
-        MovieInput::new(!(PAD_CROSS | PAD_CIRCLE | PAD_START)),
-        None,
-        8,
-    );
+    manager.run(2, 1.0, MovieInput::new(!PAD_START), None, 8);
     assert!(manager.state().state_4c);
-    manager.run(3, 1.0, MovieInput::new(PAD_CROSS), None, 8);
+    manager.run(3, 1.0, MovieInput::new(PAD_CROSS | PAD_CIRCLE), None, 8);
+    assert!(manager.state().state_4c);
+    manager.run(4, 1.0, MovieInput::new(PAD_START), None, 8);
     assert!(!manager.state().state_4c);
-    let publication = manager.take_publication(3, 1, 1.0);
+    let publication = manager.take_publication(4, 1, 1.0);
     assert!(publication.requests.iter().any(|request| {
         request.kind
             == MovieRequestKind::Stop {
@@ -282,12 +278,12 @@ fn a_replay_restores_movie_state_and_digest() -> io::Result<()> {
     Ok(())
 }
 
-/// The movie manager reads the repeat word, not the held one: a Cross held
+/// The movie manager reads the repeat word, not the held one: a Start held
 /// since before the movie stops it on the first repeat pulse, thirteen
 /// samples after its edge, not on the next frame.
 #[test]
-fn a_held_cross_stops_the_movie_on_the_repeat_pulse() -> io::Result<()> {
-    use lycoris_engine::pad::{CROSS, Ps2PadState};
+fn a_held_start_stops_the_movie_on_the_repeat_pulse() -> io::Result<()> {
+    use lycoris_engine::pad::{Ps2PadState, START};
     let mut words = vec![0, 0];
     words.extend(command(0x7c, 0, &[7, 0, 9]));
     // One wait per Run, past the fourteenth.
@@ -303,8 +299,8 @@ fn a_held_cross_stops_the_movie_on_the_repeat_pulse() -> io::Result<()> {
     )?;
     session.set_pad_state(Ps2PadState {
         connected: true,
-        held: CROSS,
-        pressed: CROSS,
+        held: START,
+        pressed: START,
         ..Ps2PadState::default()
     });
     session.run()?;
@@ -316,7 +312,7 @@ fn a_held_cross_stops_the_movie_on_the_repeat_pulse() -> io::Result<()> {
         session.run()?;
         assert!(
             session.movie_state().state_4c,
-            "Run {run}: a held Cross is not a repeat pulse"
+            "Run {run}: a held Start is not a repeat pulse"
         );
     }
     session.run()?;

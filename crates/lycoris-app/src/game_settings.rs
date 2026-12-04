@@ -128,6 +128,21 @@ impl Ps2Button {
             Self::Select => "Select",
         }
     }
+    /// The game font's glyph word for this button, where it has one.
+    pub(crate) fn glyph_word(self) -> Option<u16> {
+        let index = match self {
+            Self::Circle => 0,
+            Self::Cross => 1,
+            Self::Square => 2,
+            Self::Triangle => 3,
+            Self::R1 => 4,
+            Self::R2 => 5,
+            Self::L1 => 6,
+            Self::L2 => 7,
+            _ => return None,
+        };
+        Some(crate::settings_draw::PAD_GLYPH_FIRST + index)
+    }
     pub(crate) fn bit(self) -> u16 {
         match self {
             Self::Select => 1,
@@ -916,6 +931,10 @@ pub(crate) struct GameSettings {
     /// not in focus. Off by default.
     #[serde(default)]
     pub background_input: bool,
+    /// Confirm Button: Circle confirms and Cross cancels in menus. Off by
+    /// default.
+    #[serde(default)]
+    pub confirm_swapped: bool,
     /// A saved explicit selection, including None, must not be replaced by
     /// first-controller initialization or disconnect discovery.
     pub controls_initialized: bool,
@@ -1004,6 +1023,7 @@ impl Default for GameSettings {
             exclusive_fullscreen: false,
             selected_device: None,
             background_input: false,
+            confirm_swapped: false,
             controls_initialized: false,
             profiles: Vec::new(),
             remember_boot_source: true,

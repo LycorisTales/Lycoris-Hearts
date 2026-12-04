@@ -131,6 +131,12 @@ struct PixelBounds {
 }
 
 impl PixelBounds {
+    /// A footprint that meets every other.
+    const EVERYWHERE: Self = Self {
+        minimum: [f64::NEG_INFINITY; 2],
+        maximum: [f64::INFINITY; 2],
+    };
+
     fn overlaps(self, other: Self) -> bool {
         self.maximum[0] > other.minimum[0]
             && other.maximum[0] > self.minimum[0]
@@ -214,14 +220,23 @@ fn pipeline_keys() -> impl Iterator<Item = PipelineKey> {
     BlendMode::ALL.into_iter().flat_map(|blend| {
         [false, true].into_iter().flat_map(move |depth_write| {
             [Cull::None, Cull::Back].into_iter().flat_map(move |cull| {
-                [false, true].into_iter().map(move |textured| PipelineKey {
-                    blend,
-                    depth_write,
-                    cull,
-                    textured,
-                    // Only flag-0x400 mesh nodes test it; their pipelines are
-                    // built when such a node is first prepared.
-                    destination_alpha: false,
+                [false, true].into_iter().flat_map(move |textured| {
+                    // Alpha prewarms both its hardware and exact pipelines.
+                    let hardware = if blend == BlendMode::Alpha {
+                        &[false, true][..]
+                    } else {
+                        &[false][..]
+                    };
+                    hardware.iter().map(move |&hardware_alpha| PipelineKey {
+                        blend,
+                        depth_write,
+                        cull,
+                        textured,
+                        // Only flag-0x400 mesh nodes test it; their pipelines
+                        // are built when such a node is first prepared.
+                        destination_alpha: false,
+                        hardware_alpha,
+                    })
                 })
             })
         })
@@ -342,6 +357,45 @@ fn dx12_hal_attachment_probe() -> bool {
 /// The Alpha entry that reads its destination through framebuffer fetch
 /// (`fetch`): Apple GPUs only.
 const FETCH_ENTRY: &str = "fs_fetch";
+
+/// Alpha blends in hardware unless `LYCORIS_EXACT_ALPHA=1`.
+pub(crate) fn fast_alpha() -> bool {
+    static FAST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FAST.get_or_init(|| std::env::var_os("LYCORIS_EXACT_ALPHA").is_none_or(|value| value != "1"))
+}
+
+/// Hardware Alpha that keeps the alpha byte the record writes: source 0 is
+/// the coefficient-scaled colour and that byte, source 1 the coefficient.
+const DUAL_ALPHA_ENTRY: &str = r#"
+struct DualOutput {
+    @location(0) @blend_src(0) colour: vec4<f32>,
+    @location(0) @blend_src(1) factor: vec4<f32>,
+    @builtin(sample_mask) mask: u32,
+}
+@fragment
+fn fs_dual_alpha(input: VertexOutput) -> DualOutput {
+    let source = shade_fragment(input);
+    let coefficient = clamp(source.a / GS_ONE, 0.0, 1.0);
+    return DualOutput(
+        vec4(source.rgb / GS_MAX * coefficient, framebuffer_alpha(source.a, input.flags)),
+        vec4(coefficient),
+        cutout_mask(),
+    );
+}
+"#;
+
+fn dual_source_blending(device: &wgpu::Device) -> bool {
+    device
+        .features()
+        .contains(wgpu::Features::DUAL_SOURCE_BLENDING)
+}
+
+fn dual_alpha_shader_source(samples: u32) -> String {
+    format!(
+        "enable dual_source_blending;\n{}\n{DUAL_ALPHA_ENTRY}",
+        scene_shader_source(samples)
+    )
+}
 
 fn scene_shader_source(samples: u32) -> std::borrow::Cow<'static, str> {
     scene_feedback::sample_frequency_source(include_str!("scene_pass.wgsl"), samples).into()
@@ -512,6 +566,10 @@ pub struct PipelineKey {
     /// `FLAG_DESTINATION_ALPHA_TEST`). The fragment stage reads the
     /// destination snapshot, so these records always take a fresh capture.
     pub destination_alpha: bool,
+    /// Alpha blends in fixed-function hardware instead of the exact GS
+    /// equation. It differs only by rounding while the coefficient stays at
+    /// or below 1.0; a record known to pass that takes the exact path.
+    pub hardware_alpha: bool,
 }
 
 impl PipelineKey {
@@ -533,6 +591,7 @@ impl PipelineKey {
             },
             textured: item.textured,
             destination_alpha: false,
+            hardware_alpha: item.blend == BlendMode::Alpha && !item.shadow && fast_alpha(),
         }
     }
 
@@ -563,6 +622,18 @@ impl PipelineKey {
         flags
     }
 
+    /// Alpha through the exact GS equation (a destination read). A DATE
+    /// record always reads the destination.
+    #[must_use]
+    pub fn exact_alpha(self) -> bool {
+        self.blend == BlendMode::Alpha && (!self.hardware_alpha || self.destination_alpha)
+    }
+
+    /// Alpha blended in fixed-function hardware.
+    fn hardware_alpha_blend(self) -> bool {
+        self.blend == BlendMode::Alpha && !self.exact_alpha()
+    }
+
     fn blend_state(self) -> Option<wgpu::BlendState> {
         let equation = self.blend.equation();
         let factor = |factor: blend::BlendFactor| match factor {
@@ -570,8 +641,20 @@ impl PipelineKey {
             blend::BlendFactor::One => wgpu::BlendFactor::One,
             blend::BlendFactor::OneMinusSourceAlpha => wgpu::BlendFactor::OneMinusSrcAlpha,
         };
-        if matches!(self.blend, BlendMode::Opaque | BlendMode::Alpha) {
+        if self.blend == BlendMode::Opaque || self.exact_alpha() {
             return None;
+        }
+        // The second source carries the coefficient, so the record still
+        // writes its own alpha byte.
+        if self.hardware_alpha_blend() {
+            return Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrc1Alpha,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent::REPLACE,
+            });
         }
         Some(wgpu::BlendState {
             color: wgpu::BlendComponent {
@@ -593,7 +676,10 @@ impl PipelineKey {
     }
 
     fn fragment_entry(self) -> &'static str {
-        if self.blend == BlendMode::Alpha {
+        if self.hardware_alpha_blend() {
+            // `build_pipeline` takes the dual-source entry where it exists.
+            "fs_hardware_alpha"
+        } else if self.blend == BlendMode::Alpha {
             // Already reads the destination; it applies the DATE test too.
             "fs_feedback"
         } else if self.destination_alpha {
@@ -1783,6 +1869,36 @@ fn scene_pass_isolation(
 /// pass unit per indexed triangle. This never mutates `ClipState::draws`, so
 /// shadow/filter insertion coordinates and near-clip diagnostics keep their
 /// canonical one-entry-per-record meaning.
+/// Triangles an ordinary unit may hold and still wait behind Alpha layers.
+const DEFERRED_TRIANGLE_LIMIT: u32 = 4096;
+
+/// Whether any footprint of `a` meets any of `b`; empty ones meet nothing.
+fn bounds_meet(a: &[PixelBounds], b: &[PixelBounds]) -> bool {
+    a.iter()
+        .filter(|x| !x.is_empty())
+        .any(|x| b.iter().any(|y| !y.is_empty() && x.overlaps(*y)))
+}
+
+/// Ordinary units waiting behind pending Alpha layers, their footprints and
+/// the pending layers' footprints.
+#[derive(Default)]
+struct Waiting {
+    units: Vec<ScenePassRange>,
+    ordinary: Vec<PixelBounds>,
+    alpha: Vec<PixelBounds>,
+}
+
+impl Waiting {
+    /// After the pending layers: the waiting units as one pass.
+    fn flush(&mut self, result: &mut Vec<Vec<ScenePassRange>>) {
+        if !self.units.is_empty() {
+            result.push(std::mem::take(&mut self.units));
+        }
+        self.ordinary.clear();
+        self.alpha.clear();
+    }
+}
+
 fn isolate_pass_ranges(
     draws: &[(usize, u32, u32)],
     span: std::ops::Range<usize>,
@@ -3590,12 +3706,123 @@ impl ScenePass {
             center: assembled.center,
             extent: assembled.extent,
         };
-        scene.build_missing_alpha_stage_pipelines(device);
+        scene.settle_alpha_paths(device);
         // Projected shadows join the same finite prepared set.
         if prepared.is_some() {
             scene.prewarm_projected(device)?;
         }
         Ok(scene)
+    }
+
+    /// Hardware Alpha cannot raise a colour past its source as the GS does
+    /// with an alpha over 128: an item known to reach that goes back to the
+    /// exact path, with its pipeline.
+    fn settle_alpha_paths(&mut self, device: &wgpu::Device) {
+        let peaks = self.materials.fixed_alpha_peaks();
+        let exact: Vec<usize> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(index, item)| {
+                item.key.hardware_alpha_blend()
+                    && !item.shadow
+                    && self.alpha_known_to_pass_one(*index, item, &peaks)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        let mut missing = Vec::new();
+        for index in exact {
+            let key = &mut self.items[index].key;
+            key.hardware_alpha = false;
+            if !self.pipelines.contains_key(key) && !missing.contains(key) {
+                missing.push(*key);
+            }
+        }
+        for key in missing {
+            let pipeline = build_pipeline(
+                device,
+                &self.pipeline_layout,
+                &self.shader,
+                key,
+                self.sample_count,
+            );
+            self.pipelines.insert(key, pipeline);
+        }
+        self.build_missing_alpha_stage_pipelines(device);
+    }
+
+    /// Whether `item`'s texel alpha times its vertex alpha is known to pass
+    /// 128. Unread or Fresnel-rewritten vertices, and textures whose texels
+    /// can change or were not measured, are not known to.
+    fn alpha_known_to_pass_one(
+        &self,
+        index: usize,
+        item: &SceneItem,
+        peaks: &BTreeMap<usize, u8>,
+    ) -> bool {
+        let (bytes, local) = if index >= self.particle_offset.item_base {
+            (
+                self.particles.vertex_bytes.as_slice(),
+                item.vertex_base
+                    .checked_sub(self.particle_offset.vertex_base),
+            )
+        } else {
+            let Some(package) = self
+                .offsets
+                .partition_point(|offset| offset.item_base <= index)
+                .checked_sub(1)
+            else {
+                return false;
+            };
+            let (Some(build), Some(offset)) = (self.builds.get(package), self.offsets.get(package))
+            else {
+                return false;
+            };
+            let Some(local) = item.vertex_base.checked_sub(offset.vertex_base) else {
+                return false;
+            };
+            // Fresnel rewrites these vertices' alpha each picture.
+            let end = local.saturating_add(item.vertex_count);
+            if build.reflect_records.iter().any(|record| {
+                record.fresnel.is_some()
+                    && record.vertex_base < end
+                    && local < record.vertex_base + record.positions.len()
+            }) {
+                return false;
+            }
+            (build.vertex_bytes.as_slice(), Some(local))
+        };
+        let Some(local) = local else {
+            return false;
+        };
+        let stride = VERTEX_STRIDE as usize;
+        let Some(range) = local
+            .checked_mul(stride)
+            .zip(
+                local
+                    .checked_add(item.vertex_count)
+                    .and_then(|end| end.checked_mul(stride)),
+            )
+            .and_then(|(start, end)| bytes.get(start..end))
+        else {
+            return false;
+        };
+        let Some(vertex) = range
+            .chunks_exact(stride)
+            .map(|vertex| vertex[COLOUR_LANE_OFFSET + 3])
+            .max()
+        else {
+            return false;
+        };
+        let peak = if item.key.textured {
+            let Some(&texel) = peaks.get(&item.material) else {
+                return false;
+            };
+            u32::from(texel) * u32::from(vertex) >> 7
+        } else {
+            u32::from(vertex)
+        };
+        peak > 128
     }
 
     /// The stage pipelines of every Alpha key [`Self::pipelines`] holds that
@@ -3607,7 +3834,7 @@ impl ScenePass {
         let missing: Vec<PipelineKey> = self
             .pipelines
             .keys()
-            .filter(|key| key.blend == BlendMode::Alpha)
+            .filter(|key| key.exact_alpha())
             .filter(|key| !self.alpha_stage_pipelines.contains_key(key))
             .copied()
             .collect();
@@ -3852,7 +4079,6 @@ impl ScenePass {
             scene_vertex_sources(&builds, &projector_build, &particles),
         )?;
         self.pipelines.extend(added_pipelines);
-        self.build_missing_alpha_stage_pipelines(device);
         self.builds = builds;
         self.keys = keys;
         self.materials = library;
@@ -3864,6 +4090,8 @@ impl ScenePass {
         self.offsets = assembled.offsets;
         self.particles = particles;
         self.particle_offset = assembled.particle_offset;
+        // The new items, packages and textures decide which Alpha stays exact.
+        self.settle_alpha_paths(device);
         self.projector_block = !projector_build.is_empty();
         self.particle_sources = particle_sources;
         self.particle_axes.set(None);
@@ -4351,7 +4579,7 @@ impl ScenePass {
             );
             self.pipelines.insert(key, pipeline);
         }
-        self.build_missing_alpha_stage_pipelines(device);
+        self.settle_alpha_paths(device);
         self.stats.distinct_pipelines = self.pipelines.len();
         for diagnostic in diagnostics {
             if self.diagnostics.len() >= MAX_REWRITE_DIAGNOSTICS
@@ -5350,6 +5578,10 @@ impl ScenePass {
         };
         let mut result = Vec::new();
         let mut feedback = Vec::new();
+        // Ordinary draws waiting behind the pending Alpha layers: none of
+        // their fragments meets a pending Alpha triangle, so drawing them
+        // after those layers leaves every pixel as the submitted order does.
+        let mut waiting = Waiting::default();
         for range in ranges {
             let units = if range.indices.is_some() {
                 vec![range]
@@ -5367,22 +5599,89 @@ impl ScenePass {
                     .get(unit.submissions.clone())
                     .ok_or_else(|| other("submission span is outside the prepared order"))?;
                 if selected.len() != 1 || !needs_feedback(selected[0])? {
+                    if !feedback.is_empty()
+                        && let Some(bounds) = self.deferrable_bounds(state, target, &unit)
+                        && !bounds_meet(&bounds, &waiting.alpha)
+                    {
+                        waiting.ordinary.extend(bounds);
+                        waiting.units.push(unit);
+                        continue;
+                    }
                     self.append_feedback_groups(state, target, &mut feedback, &mut result)?;
+                    waiting.flush(&mut result);
                     result.push(vec![unit]);
                     continue;
                 }
+                // Unknown bounds meet everything.
+                let bounds = self
+                    .unit_bounds(state, target, &unit)
+                    .unwrap_or_else(|| vec![PixelBounds::EVERYWHERE]);
+                if bounds_meet(&bounds, &waiting.ordinary) {
+                    self.append_feedback_groups(state, target, &mut feedback, &mut result)?;
+                    waiting.flush(&mut result);
+                }
+                waiting.alpha.extend(bounds);
                 feedback.push(unit);
             }
             if !one_partition {
                 self.append_feedback_groups(state, target, &mut feedback, &mut result)?;
+                waiting.flush(&mut result);
             }
         }
         self.append_feedback_groups(state, target, &mut feedback, &mut result)?;
+        waiting.flush(&mut result);
         // Even a wholly clipped span can own the target clear and resolve.
         if result.is_empty() {
             result.push(vec![(0..0).into()]);
         }
         Ok(result)
+    }
+
+    /// Every triangle's fragment footprint in a unit, or `None` when one has
+    /// no known footprint or the unit is too large to bound.
+    fn unit_bounds(
+        &self,
+        state: &ClipState,
+        target: &SceneColourTarget<'_>,
+        unit: &ScenePassRange,
+    ) -> Option<Vec<PixelBounds>> {
+        let draws = if unit.indices.is_some() {
+            vec![self.range_triangle_draw(&state.draws, unit).ok()?]
+        } else {
+            state.draws.get(unit.submissions.clone())?.to_vec()
+        };
+        let mut bounds = Vec::new();
+        for (item, start, count) in draws {
+            if count / 3 > DEFERRED_TRIANGLE_LIMIT {
+                return None;
+            }
+            for triangle in (start..start.checked_add(count)?).step_by(3) {
+                bounds.push(self.feedback_triangle_bounds(state, target, item, triangle)?);
+            }
+        }
+        Some(bounds)
+    }
+
+    /// [`Self::unit_bounds`] of an ordinary unit that may wait behind Alpha
+    /// layers: whole submissions of colour draws, no shadow volumes.
+    fn deferrable_bounds(
+        &self,
+        state: &ClipState,
+        target: &SceneColourTarget<'_>,
+        unit: &ScenePassRange,
+    ) -> Option<Vec<PixelBounds>> {
+        if unit.indices.is_some() {
+            return None;
+        }
+        let plain = state
+            .draws
+            .get(unit.submissions.clone())?
+            .iter()
+            .all(|&(item, _, _)| self.items.get(item).is_some_and(|item| !item.shadow));
+        if !plain {
+            return None;
+        }
+        self.unit_bounds(state, target, unit)
     }
 
     fn append_feedback_groups(
@@ -5496,7 +5795,7 @@ impl ScenePass {
     fn reads_destination_snapshot(&self, item: &SceneItem) -> bool {
         !item.shadow
             && (item.key.destination_alpha
-                || (item.key.blend == BlendMode::Alpha && self.fetch_pipelines.is_none()))
+                || (item.key.exact_alpha() && self.fetch_pipelines.is_none()))
     }
 
     fn alpha_test_discards_triangle(&self, state: &ClipState, item: usize, triangle: u32) -> bool {
@@ -6298,7 +6597,7 @@ impl ScenePass {
                     .as_ref()
                     // A DATE record keeps the snapshot pipeline: its layers
                     // were captured for it like the non-fetch Alpha path.
-                    .filter(|_| item.key.blend == BlendMode::Alpha && !item.key.destination_alpha);
+                    .filter(|_| item.key.exact_alpha() && !item.key.destination_alpha);
                 let staged = match stage {
                     AlphaStage::Whole => None,
                     AlphaStage::Pixel => self.alpha_stage_pipelines.get(&item.key).map(|p| &p[0]),
@@ -8623,15 +8922,23 @@ fn apply_prepared_package(
         .as_ref()
         .ok_or_else(|| other("prepared package has no plan"))?;
 
-    let replanned = !target.plan.as_ref().is_some_and(|plan| {
-        plan.paint == source_plan.paint
+    let (kept, texture_kept) = target.plan.as_ref().map_or((false, false), |plan| {
+        let kept = plan.paint == source_plan.paint
             && plan.renderer_constructor_flags_59d == source_plan.renderer_constructor_flags_59d
             && plan.morph == source_plan.morph
             && plan.morph_record_digest == source_plan.morph_record_digest
-            && plan.texture_record_digest == source_plan.texture_record_digest
             && plan.static_texture_comparison == source_plan.static_texture_comparison
+            && plan.submissions.len() == source_plan.submissions.len()
+            && target.items.len() == source.items.len();
+        (
+            kept,
+            plan.texture_record_digest == source_plan.texture_record_digest,
+        )
     });
-    if replanned {
+    let mut replanned = !(kept && texture_kept);
+    if kept && !texture_kept {
+        replanned = rebind_prepared_textures(device, queue, library, package, source_plan, target)?;
+    } else if replanned {
         let mut plan = source_plan.clone();
         let segments = chain::segments(package.bytes, 65536)?;
         let owner = target
@@ -8716,6 +9023,112 @@ fn apply_prepared_package(
         target.uv_shift_pairs.clone_from(&source.uv_shift_pairs);
     }
     Ok(replanned)
+}
+
+/// Take a prepared plan whose texture rows alone moved: its paint list is the
+/// held one, so only the draws in a material group with a moved animation are
+/// resolved again. An animated resolve retires binds only within its own
+/// group, so every other draw keeps its bind. Returns whether any draw's
+/// material changed; nothing is written when resolving fails.
+fn rebind_prepared_textures(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    library: &mut MaterialLibrary,
+    package: &ScenePackage<'_>,
+    source_plan: &PackagePlan,
+    target: &mut PackageBuild,
+) -> io::Result<bool> {
+    let owner = target
+        .package_id
+        .ok_or_else(|| other("uploaded package has no material identity"))?;
+    let plan = target
+        .plan
+        .as_mut()
+        .ok_or_else(|| other("uploaded package has no plan"))?;
+    let group =
+        |index: usize, item: &DrawItem, submission: &PlannedSubmission| -> io::Result<Option<_>> {
+            let (true, Some(binding)) = (item.textured, item.texture) else {
+                return Ok(None);
+            };
+            Ok(Some((
+                submission.segment_index,
+                animated_material_owner_key(item, index, submission.animation.as_ref())?,
+                binding.reference,
+                submission.address,
+            )))
+        };
+    let mut moved = Vec::new();
+    for (index, (item, (held, incoming))) in plan
+        .items
+        .iter()
+        .zip(plan.submissions.iter().zip(&source_plan.submissions))
+        .enumerate()
+    {
+        // Palette rows are part of the plan key, so they are the held ones.
+        let same = held.animation == incoming.animation
+            && held.segment_index == incoming.segment_index
+            && held.address == incoming.address;
+        if !same && let Some(group) = group(index, item, incoming)? {
+            moved.push(group);
+        }
+    }
+    let mut materials = Vec::new();
+    if !moved.is_empty() {
+        let segments = chain::segments(package.bytes, 65536)?;
+        let mut entries = BTreeMap::new();
+        let animated = source_plan
+            .submissions
+            .iter()
+            .any(|submission| submission.animation.is_some());
+        let mut resolve = |library: &mut MaterialLibrary| {
+            for (index, (item, incoming)) in
+                plan.items.iter().zip(&source_plan.submissions).enumerate()
+            {
+                if !group(index, item, incoming)?.is_some_and(|group| moved.contains(&group)) {
+                    continue;
+                }
+                let material = resolve_submission_material(
+                    device,
+                    queue,
+                    library,
+                    package,
+                    owner,
+                    &segments,
+                    &mut entries,
+                    item,
+                    index,
+                    incoming,
+                    incoming.address,
+                )?;
+                materials.push((index, material));
+            }
+            Ok(())
+        };
+        if animated {
+            library.transaction(resolve)?;
+        } else {
+            resolve(library)?;
+        }
+    }
+    for (held, incoming) in plan.submissions.iter_mut().zip(&source_plan.submissions) {
+        if held.animation != incoming.animation {
+            held.animation.clone_from(&incoming.animation);
+        }
+        held.segment_index = incoming.segment_index;
+        held.address = incoming.address;
+    }
+    plan.texture_record_digest = source_plan.texture_record_digest;
+    let mut changed = false;
+    for (index, material) in materials {
+        if let Some(submission) = plan.submissions.get_mut(index) {
+            changed |= submission.material != material;
+            submission.material = material;
+        }
+        if let Some(item) = target.items.get_mut(index) {
+            item.material = material;
+        }
+    }
+    Ok(changed)
 }
 
 /// One placement a rewrite touched, and how.
@@ -9497,6 +9910,7 @@ fn projector_pass_submission(
     let key = PipelineKey {
         blend: pass.state.blend,
         textured: true,
+        hardware_alpha: pass.state.blend == BlendMode::Alpha && fast_alpha(),
         ..item.key
     };
     let record_flags = receiver.words.first().map_or(0, |word| {
@@ -10192,60 +10606,9 @@ fn build_plan(
                 }
             })
         });
-        let mut live_texture =
-            mesh_texture_records(package.texture_modifiers, mesh, segment.offset);
-        // The texture tag runs for attached camera scrolls even when no SAF or script
-        // has written their constructor-zero counters. Retain their exact FPS
-        // record address so duplicate slots still bind independently.
-        if let Some(binding) = item.texture {
-            for record in texture_order::scroll_records(segment, 65536)?
-                .into_iter()
-                .filter(|record| record.mode == 2 && record.slot as u32 == binding.reference[0])
-            {
-                if !live_texture.iter().any(|row| row.offset == record.offset) {
-                    live_texture.push(lycoris_render::map_material::LiveTextureRecord {
-                        offset: record.offset,
-                        value: lycoris_render::map_material::LiveTextureValue::Scroll([0; 2]),
-                    });
-                }
-            }
-            live_texture.sort_by_key(|row| row.offset);
-        }
-        let animation = if package.static_texture_comparison {
-            None
-        } else if let Some(binding) = item.texture {
-            if !live_texture.is_empty() {
-                lycoris_render::map_material::binding_live(
-                    bytes,
-                    segment,
-                    entries,
-                    binding.reference[0],
-                    &live_texture,
-                )?
-            } else {
-                match placement {
-                    Some(placement)
-                        if instance.attachment.is_some_and(|attachment| {
-                            segments
-                                .get(attachment.tree_segment)
-                                .is_some_and(|tree| placement.pose.applies_to(tree.offset))
-                        }) =>
-                    {
-                        lycoris_render::map_material::binding(
-                            bytes,
-                            segment,
-                            entries,
-                            item.node_index as usize,
-                            binding.reference[0],
-                            placement.pose.texture_writes(),
-                        )?
-                    }
-                    _ => None,
-                }
-            }
-        } else {
-            None
-        };
+        let animation = submission_animation(
+            package, segments, segment, entries, instance, item, mesh, placement,
+        )?;
         let mut palette_records =
             mesh_palette_records(package.node_palette_morphs, mesh, segment.offset);
         if let Some(placement) = placement
@@ -10334,6 +10697,8 @@ fn build_plan(
         // included. Shadow records take their mode from their own shadow
         // object instead (projected: node `+0x90`).
         key.destination_alpha = !item.shadow && node_destination_alpha_test(node);
+        // A DATE record reads the destination alpha byte: it stays exact.
+        key.hardware_alpha &= !key.destination_alpha;
         let flags = submission_shader_flags(key, options.alpha_test, item.uv_source.sphere_map())
             | if screen_capture {
                 FLAG_SCREEN_CAPTURE
@@ -10397,6 +10762,152 @@ fn build_plan(
         *library = staged;
     }
     Ok(plan)
+}
+
+/// The texture animation one planned record draws with: its live texture
+/// rows and attached camera scrolls, else the pose's own texture writes.
+#[allow(clippy::too_many_arguments)]
+fn submission_animation(
+    package: &ScenePackage<'_>,
+    segments: &[lycoris_formats::chain::Segment<'_>],
+    segment: &lycoris_formats::chain::Segment<'_>,
+    entries: &[texture::Entry<'_>],
+    instance: &lycoris_assets::assembly::Instance<'_>,
+    item: &DrawItem,
+    mesh: Option<lycoris_engine::animation_colour::ColourObjectId>,
+    placement: Option<&LivePlacement<'_>>,
+) -> io::Result<Option<lycoris_render::map_material::AnimatedBinding>> {
+    if package.static_texture_comparison {
+        return Ok(None);
+    }
+    let Some(binding) = item.texture else {
+        return Ok(None);
+    };
+    let mut live_texture = mesh_texture_records(package.texture_modifiers, mesh, segment.offset);
+    // The texture tag runs for attached camera scrolls even when no SAF or script
+    // has written their constructor-zero counters. Retain their exact FPS
+    // record address so duplicate slots still bind independently.
+    for record in texture_order::scroll_records(segment, 65536)?
+        .into_iter()
+        .filter(|record| record.mode == 2 && record.slot as u32 == binding.reference[0])
+    {
+        if !live_texture.iter().any(|row| row.offset == record.offset) {
+            live_texture.push(lycoris_render::map_material::LiveTextureRecord {
+                offset: record.offset,
+                value: lycoris_render::map_material::LiveTextureValue::Scroll([0; 2]),
+            });
+        }
+    }
+    live_texture.sort_by_key(|row| row.offset);
+    if !live_texture.is_empty() {
+        return lycoris_render::map_material::binding_live(
+            package.bytes,
+            segment,
+            entries,
+            binding.reference[0],
+            &live_texture,
+        );
+    }
+    match placement {
+        Some(placement)
+            if instance.attachment.is_some_and(|attachment| {
+                segments
+                    .get(attachment.tree_segment)
+                    .is_some_and(|tree| placement.pose.applies_to(tree.offset))
+            }) =>
+        {
+            lycoris_render::map_material::binding(
+                package.bytes,
+                segment,
+                entries,
+                item.node_index as usize,
+                binding.reference[0],
+                placement.pose.texture_writes(),
+            )
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Bring a plan up to new texture rows when nothing else in its key moved:
+/// only each submission's animation, and with a GPU its material, follow the
+/// rows, so the paint list and its pipeline states are kept.
+fn rebind_plan_textures<'data>(
+    gpu: Option<(&wgpu::Device, &wgpu::Queue, &mut MaterialLibrary)>,
+    package_id: Option<materials::PackageId>,
+    package: &ScenePackage<'data>,
+    segments: &[chain::Segment<'data>],
+    instances: &[lycoris_assets::assembly::Instance<'_>],
+    placement: Option<&LivePlacement<'_>>,
+    plan: &mut PackagePlan,
+) -> io::Result<()> {
+    let mut entries: BTreeMap<usize, Vec<texture::Entry<'data>>> = BTreeMap::new();
+    let mut animations = Vec::new();
+    animations
+        .try_reserve_exact(plan.submissions.len())
+        .map_err(other)?;
+    for ((item, &(instance_index, _)), submission) in
+        plan.items.iter().zip(&plan.sources).zip(&plan.submissions)
+    {
+        let instance = instances
+            .get(instance_index)
+            .ok_or_else(|| other("paint item names no assembled instance"))?;
+        let segment = segments
+            .get(submission.segment_index)
+            .ok_or_else(|| other("assembled instance names no segment"))?;
+        let entries = match entries.entry(submission.segment_index) {
+            std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(texture::entries(package.bytes, segment, 65536)?)
+            }
+        };
+        animations.push(submission_animation(
+            package,
+            segments,
+            segment,
+            entries,
+            instance,
+            item,
+            submission.mesh,
+            placement,
+        )?);
+    }
+    let mut submissions = plan.submissions.clone();
+    for (submission, animation) in submissions.iter_mut().zip(animations) {
+        submission.animation = animation;
+    }
+    if let Some((device, queue, library)) = gpu {
+        let owner = package_id.ok_or_else(|| other("GPU content has no material identity"))?;
+        let animated = submissions
+            .iter()
+            .any(|submission| submission.animation.is_some());
+        let mut resolve = |library: &mut MaterialLibrary| {
+            for (index, (item, submission)) in plan.items.iter().zip(&mut submissions).enumerate() {
+                submission.material = resolve_submission_material(
+                    device,
+                    queue,
+                    library,
+                    package,
+                    owner,
+                    segments,
+                    &mut entries,
+                    item,
+                    index,
+                    submission,
+                    submission.address,
+                )?;
+            }
+            Ok(())
+        };
+        if animated {
+            library.transaction(resolve)?;
+        } else {
+            resolve(library)?;
+        }
+    }
+    plan.submissions = submissions;
+    plan.texture_record_digest = texture_record_digest(package.texture_modifiers);
+    Ok(())
 }
 
 #[must_use]
@@ -10465,7 +10976,7 @@ fn prepare_package_content(
 
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 fn prepare_package_content_inner(
-    gpu: Option<(&wgpu::Device, &wgpu::Queue, &mut MaterialLibrary)>,
+    mut gpu: Option<(&wgpu::Device, &wgpu::Queue, &mut MaterialLibrary)>,
     package: &ScenePackage<'_>,
     placement: Option<&LivePlacement<'_>>,
     context: &mut ContentContext<'_>,
@@ -10630,17 +11141,28 @@ fn prepare_package_content_inner(
         build.stats.authored_scale_flag_packages += 1;
     }
 
-    let package_fog = match lycoris_render::fog::package_enables_fog(&segments, 65536, 65536)? {
+    // A character's fog bit is set after its tree is created, from the attach
+    // flags, so it replaces whatever the package's own fog record chose: on
+    // for attached characters and their clones, off for talk bust-up clones.
+    let attached_fog = if package.bustup.is_some() {
+        Some(false)
+    } else {
+        package.model_camera_binding.map(|_| true)
+    };
+    let package_fog = match attached_fog {
         Some(enabled) => enabled,
-        None => {
-            if options.fog.is_some_and(|fog| fog.enabled) {
-                diagnostics.push(format!(
-                    "{}: no FSS opcode-4 record, so enable fog is not the source of its fog bit; attach modeling's default (on) is used and the caller's flags bit 1 is not modelled",
+        None => match lycoris_render::fog::package_enables_fog(&segments, 65536, 65536)? {
+            Some(enabled) => enabled,
+            None => {
+                if options.fog.is_some_and(|fog| fog.enabled) {
+                    diagnostics.push(format!(
+                    "{}: no FSS opcode-4 record and no character attach set its fog bit; it is kept on",
                     package.label
                 ));
+                }
+                true
             }
-            true
-        }
+        },
     };
     let package_fogged = match options.fog {
         None => false,
@@ -10685,30 +11207,53 @@ fn prepare_package_content_inner(
         .unwrap_or(0);
     let planned = std::time::Instant::now();
 
-    let replanned = !build.plan.as_ref().is_some_and(|plan| {
-        plan.model_camera_binding == package.model_camera_binding
+    let texture_digest = texture_record_digest(package.texture_modifiers);
+    let (kept, texture_kept) = build.plan.as_ref().map_or((false, false), |plan| {
+        let kept = plan.model_camera_binding == package.model_camera_binding
             && plan.paint == paint
             && plan.renderer_constructor_flags_59d == package.renderer_constructor_flags_59d
             && plan.morph == package.palette_morph
             && plan.morph_record_digest == palette_record_digest(package.node_palette_morphs)
-            && plan.texture_record_digest == texture_record_digest(package.texture_modifiers)
             && plan.static_texture_comparison == package.static_texture_comparison
-            && plan.bustup_slot == package.bustup.map(|bustup| bustup.slot)
+            && plan.bustup_slot == package.bustup.map(|bustup| bustup.slot);
+        (kept, plan.texture_record_digest == texture_digest)
     });
+    let replanned = !(kept && texture_kept);
     if replanned {
         build.items.clear();
-        build.plan = Some(build_plan(
-            gpu,
-            build.package_id,
-            package,
-            &segments,
-            &instances,
-            placement,
-            options,
-            package_fogged,
-            paint,
-            diagnostics,
-        )?);
+        // New texture rows alone move only the submissions' animations and
+        // materials; the rest of the plan is a function of the other keys.
+        // The submissions still changed, so everything after this treats the
+        // package as replanned.
+        let rebound = match build.plan.as_mut() {
+            Some(plan) if kept => {
+                rebind_plan_textures(
+                    gpu.take(),
+                    build.package_id,
+                    package,
+                    &segments,
+                    &instances,
+                    placement,
+                    plan,
+                )?;
+                true
+            }
+            _ => false,
+        };
+        if !rebound {
+            build.plan = Some(build_plan(
+                gpu.take(),
+                build.package_id,
+                package,
+                &segments,
+                &instances,
+                placement,
+                options,
+                package_fogged,
+                paint,
+                diagnostics,
+            )?);
+        }
     }
     // The plan and the retained stored colours are moved out of the build for
     // the shading stage, which borrows the rest of it mutably, and are put back
@@ -12602,7 +13147,7 @@ pub(crate) fn check_colour_arithmetic_on(
         source: wgpu::ShaderSource::Wgsl(scene_shader_source(samples)),
     });
     let mut pipelines: BTreeMap<PipelineKey, wgpu::RenderPipeline> = BTreeMap::new();
-    let fetched = |key: PipelineKey| fetch.filter(|_| key.blend == BlendMode::Alpha);
+    let fetched = |key: PipelineKey| fetch.filter(|_| key.exact_alpha());
     let make = |key: PipelineKey| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("colour check"),
@@ -12900,6 +13445,7 @@ pub(crate) fn check_colour_arithmetic_on(
                     cull: Cull::None,
                     textured: false,
                     destination_alpha: false,
+                    hardware_alpha: false,
                 }
                 .shader_flags(AlphaTestPolicy::Off),
             ),
@@ -12911,6 +13457,7 @@ pub(crate) fn check_colour_arithmetic_on(
                     cull: Cull::None,
                     textured: bind.is_some(),
                     destination_alpha: false,
+                    hardware_alpha: false,
                 }
                 .shader_flags(AlphaTestPolicy::Off)
                     | if fog.is_some() { FLAG_FOGGED } else { 0 }
@@ -12943,6 +13490,7 @@ pub(crate) fn check_colour_arithmetic_on(
             cull: Cull::None,
             textured: false,
             destination_alpha: false,
+            hardware_alpha: false,
         };
         let key = PipelineKey {
             blend,
@@ -12950,6 +13498,7 @@ pub(crate) fn check_colour_arithmetic_on(
             cull: Cull::None,
             textured: bind.is_some(),
             destination_alpha: false,
+            hardware_alpha: false,
         };
         for wanted in [opaque, key] {
             pipelines.entry(wanted).or_insert_with(|| make(wanted));
@@ -13320,7 +13869,7 @@ fn fetch_pipelines(
         let module = admission?.fetch_module(samples, || fetch::qualify(device, queue, samples))?;
         Some(
             pipeline_keys()
-                .filter(|key| key.blend == BlendMode::Alpha)
+                .filter(|key| key.exact_alpha())
                 .map(|key| {
                     let pipeline = build_pipeline_with(
                         device,
@@ -13380,6 +13929,21 @@ fn build_pipeline(
     key: PipelineKey,
     sample_count: u32,
 ) -> wgpu::RenderPipeline {
+    if key.hardware_alpha_blend() && dual_source_blending(device) {
+        let dual = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("scene pass dual-source Alpha"),
+            source: wgpu::ShaderSource::Wgsl(dual_alpha_shader_source(sample_count).into()),
+        });
+        return build_pipeline_with(
+            device,
+            layout,
+            shader,
+            (&dual, "fs_dual_alpha"),
+            key,
+            sample_count,
+            wgpu::StencilState::default(),
+        );
+    }
     build_pipeline_with(
         device,
         layout,
@@ -13490,7 +14054,24 @@ fn build_pipeline_with(
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format: COLOUR_FORMAT,
-                blend: key.blend_state(),
+                blend: if key.hardware_alpha_blend() && !dual_source_blending(device) {
+                    // One source: its alpha is the coefficient, so the frame
+                    // keeps its alpha byte.
+                    Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Zero,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    })
+                } else {
+                    key.blend_state()
+                },
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),

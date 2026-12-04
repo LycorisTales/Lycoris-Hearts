@@ -4,7 +4,7 @@
 //! can attenuate or fold channels 3/4. All COM objects live on one thread.
 use crate::{
     InputError,
-    haptics::{HAPTIC_CHANNELS, HapticControl, HapticSynth, HapticTarget},
+    haptics::{HAPTIC_CHANNELS, HapticControl, HapticSynth, HapticTarget, SoundSource},
 };
 use std::{
     sync::{
@@ -49,7 +49,8 @@ pub struct HapticOutput {
 impl HapticOutput {
     /// Open the single DualSense haptic endpoint. Several pads are refused,
     /// because no audio endpoint names its HID twin.
-    pub fn open() -> Result<Self, InputError> {
+    /// `sound` fills each period with the game's world-sound share as it plays.
+    pub fn open(sound: SoundSource) -> Result<Self, InputError> {
         let control = HapticControl::default();
         let stop = Arc::new(AtomicBool::new(false));
         let (ready, opened) = sync_channel(1);
@@ -57,7 +58,7 @@ impl HapticOutput {
         let thread_stop = Arc::clone(&stop);
         let thread = std::thread::Builder::new()
             .name("dualsense-haptics".into())
-            .spawn(move || run(&thread_control, &thread_stop, &ready))
+            .spawn(move || run(&thread_control, &thread_stop, &ready, sound))
             .map_err(|e| InputError(format!("haptics thread: {e}")))?;
         match opened.recv() {
             Ok(Ok(name)) => Ok(Self {
@@ -95,12 +96,17 @@ fn error(context: &str, e: windows::core::Error) -> InputError {
     InputError(format!("{context}: {e}"))
 }
 
-fn run(control: &HapticControl, stop: &AtomicBool, ready: &SyncSender<Result<String, InputError>>) {
+fn run(
+    control: &HapticControl,
+    stop: &AtomicBool,
+    ready: &SyncSender<Result<String, InputError>>,
+    sound: SoundSource,
+) {
     let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
     match Stream::open() {
         Ok(stream) => {
             let _ = ready.send(Ok(stream.name.clone()));
-            stream.pump(control, stop);
+            stream.pump(control, stop, sound);
         }
         Err(e) => {
             let _ = ready.send(Err(e));
@@ -291,10 +297,16 @@ impl Stream {
         })
     }
 
-    fn fill(&self, synth: &mut HapticSynth, target: HapticTarget, scratch: &mut Vec<f32>) -> bool {
+    fn fill(
+        &self,
+        synth: &mut HapticSynth,
+        target: HapticTarget,
+        sound: &[[f32; 2]],
+        scratch: &mut Vec<f32>,
+    ) -> bool {
         let frames = self.frames as usize;
         scratch.resize(frames * HAPTIC_CHANNELS, 0.0);
-        synth.render(target, HAPTIC_CHANNELS, scratch);
+        synth.render(target, sound, HAPTIC_CHANNELS, scratch);
         let Ok(data) = (unsafe { self.render.GetBuffer(self.frames) }) else {
             return false;
         };
@@ -308,10 +320,11 @@ impl Stream {
         unsafe { self.render.ReleaseBuffer(self.frames, 0) }.is_ok()
     }
 
-    fn pump(self, control: &HapticControl, stop: &AtomicBool) {
+    fn pump(self, control: &HapticControl, stop: &AtomicBool, mut sound: SoundSource) {
         let mut synth = HapticSynth::new(RATE);
         let mut scratch = Vec::new();
-        if !self.fill(&mut synth, HapticTarget::default(), &mut scratch)
+        let mut felt = vec![[0.0; 2]; self.frames as usize];
+        if !self.fill(&mut synth, HapticTarget::default(), &[], &mut scratch)
             || unsafe { self.client.Start() }.is_err()
         {
             return;
@@ -320,12 +333,14 @@ impl Stream {
             if unsafe { WaitForSingleObject(self.event, 200) } != WAIT_OBJECT_0 {
                 continue;
             }
-            if !self.fill(&mut synth, control.get(), &mut scratch) {
+            // This buffer plays once the one queued before it has.
+            sound(&mut felt, RATE, self.frames);
+            if !self.fill(&mut synth, control.get(), &felt, &mut scratch) {
                 // The pad was unplugged or another app took the endpoint.
                 return;
             }
         }
         // One silent buffer so the actuators stop on the last period.
-        let _ = self.fill(&mut synth, HapticTarget::default(), &mut scratch);
+        let _ = self.fill(&mut synth, HapticTarget::default(), &[], &mut scratch);
     }
 }

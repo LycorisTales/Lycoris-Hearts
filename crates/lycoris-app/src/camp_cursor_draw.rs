@@ -236,3 +236,61 @@ pub(crate) fn draw_retained(
         diagnostics,
     )
 }
+
+/// A field window cursor's hand: its setup with the delete fades its manager
+/// played on it composed in order. Each fade before the current one ran to
+/// its end.
+pub(crate) fn card_hand<'a>(
+    setup: &'a lycoris_formats::paf::Paf,
+    fade: Option<&lycoris_formats::paf::Paf>,
+    cursor: &lycoris_engine::cursor_orbit::CampCursor,
+) -> std::borrow::Cow<'a, lycoris_formats::paf::Paf> {
+    let (Some(fade), Some((whole, clock))) = (fade, cursor.hand.fade()) else {
+        return std::borrow::Cow::Borrowed(setup);
+    };
+    let end = f32::from(fade.duration);
+    let mut hand = setup.clone();
+    for _ in 0..whole {
+        hand.compose_animation(fade, end);
+    }
+    hand.compose_animation(fade, clock.min(end));
+    std::borrow::Cow::Owned(hand)
+}
+
+/// A deleted field window cursor: the hand where it last stood, fading, and
+/// its orbit, with no line. It stays until its window's process ends.
+pub(crate) fn draw_card_hand_alone(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &crate::item_window_draw::CampCardPage,
+    cursor: &lycoris_engine::cursor_orbit::CampCursor,
+    seq: &mut u32,
+) -> io::Result<()> {
+    use lycoris_engine::cursor_orbit::{CARD_CURSOR_DELETE_PAF, CARD_CURSOR_SETUP_PAF};
+    let Some(position) = cursor.draw_position() else {
+        return Ok(());
+    };
+    let Some(setup) = page.member(CARD_CURSOR_SETUP_PAF) else {
+        return Ok(());
+    };
+    let hand = card_hand(setup, page.member(CARD_CURSOR_DELETE_PAF), cursor);
+    let Some(p) = crate::item_window_draw::primitives(&hand)
+        .into_iter()
+        .next()
+    else {
+        return Ok(());
+    };
+    let shift = [
+        position[0].wrapping_sub(p.position[0]),
+        position[1].wrapping_sub(p.position[1]),
+    ];
+    crate::item_window_draw::draw_select_primitive(items, images, page, &hand, 1, shift, seq)?;
+    crate::cursor_orbit_draw::draw(
+        items,
+        &cursor.orbit.orbit,
+        crate::item_window_draw::select_priority(&p).saturating_add(1),
+        DisplayMode::FourThree,
+        seq,
+    );
+    Ok(())
+}

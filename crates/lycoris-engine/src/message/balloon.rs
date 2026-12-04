@@ -127,7 +127,7 @@ impl BalloonKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BalloonOutcome {
     Confirmed,
-    /// Circle on a cancellable choice: the timer is forced to zero and the
+    /// Cancel on a cancellable choice: the timer is forced to zero and the
     /// answer is 0, with sound effect (0, 2).
     Cancelled,
 
@@ -498,7 +498,7 @@ impl BalloonRuntime {
     }
 
     /// `pad` is the frame's real (new-press, repeat) pair. The selection waits
-    /// read those words themselves, so a direction, Circle and Cross of one frame
+    /// read those words themselves, so a direction, cancel and confirm of one frame
     /// all act in it. `input` stays for the queued and policy press.
     pub fn run_with_pad(
         &mut self,
@@ -615,20 +615,20 @@ impl BalloonRuntime {
             self.balloon_sprt_reset(&mut balloon);
         }
 
-        // After the move, in the same call: Circle on the new-press latch
-        // (cancellable choices only), then Cross.
-        let mut circle =
-            input == Some(crate::message::WindowInput::Cancel) || pressed & crate::pad::CIRCLE != 0;
-        let mut cross =
-            input == Some(crate::message::WindowInput::Confirm) || pressed & crate::pad::CROSS != 0;
+        // After the move, in the same call: Cancel on the new-press latch
+        // (cancellable choices only), then confirm.
+        let mut cancel = input == Some(crate::message::WindowInput::Cancel)
+            || pressed & crate::pad::cancel_button() != 0;
+        let mut confirm = input == Some(crate::message::WindowInput::Confirm)
+            || pressed & crate::pad::confirm_button() != 0;
         if balloon.kind == BalloonKind::Balloon && balloon.open_clock > 0.0 {
             balloon.open_clock -= sync;
-            circle = false;
-            cross = false;
+            cancel = false;
+            confirm = false;
         }
 
         let mut cancelled = false;
-        if balloon.kind == BalloonKind::Balloon && balloon.cancel_allowed() && circle {
+        if balloon.kind == BalloonKind::Balloon && balloon.cancel_allowed() && cancel {
             balloon.timer = 0.0;
             cancelled = true;
             self.se.push(BalloonSe {
@@ -640,7 +640,7 @@ impl BalloonRuntime {
         }
 
         let expired = balloon.timer <= 0.0;
-        if !cross && !expired {
+        if !confirm && !expired {
             if balloon.kind == BalloonKind::Balloon {
                 self.balloon_two_move(&mut balloon, sync);
             }

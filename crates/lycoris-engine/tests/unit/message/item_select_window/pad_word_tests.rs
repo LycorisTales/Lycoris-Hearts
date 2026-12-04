@@ -6,6 +6,7 @@ use crate::message::window::{
     MessageBoxParam, Overlay, WindowProcessState, box_kind, box_stage, message,
 };
 use crate::message::window_manager::WindowRuntime;
+use crate::pad::CROSS;
 
 const SHOP: u32 = 7;
 const BOX: u32 = 9;
@@ -189,8 +190,13 @@ fn the_queue_and_the_policy_still_drive_the_shop_list() {
     let mut manager = opened(&[SHOP], 2);
     manager.run(23, 1.0, None, Some(0));
     assert_eq!(manager.auto_confirms, 1);
-    assert_eq!(shop(&manager).phase, ItemSelectPhase::Exiting);
     assert_eq!(shop_sounds(&mut manager), vec![2], "one cancel sound");
+    // The manager deletes the list alone on its next Run; the other windows
+    // wait for the frame-out.
+    manager.run(24, 1.0, None, None);
+    assert!(shop(&manager).list_deleted);
+    assert_eq!(shop(&manager).phase, ItemSelectPhase::Active);
+    assert_eq!(shop(&manager).result, RESULT_END);
 }
 
 /// The lottery card reads the new-press word itself; opened before the

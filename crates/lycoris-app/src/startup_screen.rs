@@ -159,6 +159,145 @@ pub(crate) fn show(
     actions
 }
 
+/// A game's upscaled textures being prepared: how far, in thousandths, how
+/// many pictures so far, and for how long.
+pub(crate) struct BakeView {
+    pub permille: u16,
+    pub baked: usize,
+    pub elapsed: std::time::Duration,
+    pub stopping: bool,
+}
+
+/// The startup artwork with the progress of preparing a game's upscaled
+/// textures where the game list otherwise is. `true` when Cancel was
+/// pressed: stop, and play with the game's own textures.
+pub(crate) fn show_bake(
+    ui: &mut egui::Ui,
+    splash: Option<&egui::TextureHandle>,
+    view: &BakeView,
+) -> bool {
+    let available = ui.max_rect();
+    ui.painter()
+        .rect_filled(available, 0.0, egui::Color32::BLACK);
+    // Without the artwork the panel is drawn on a plain light ground.
+    let artwork = match splash {
+        Some(splash) => {
+            let image_size = splash.size_vec2();
+            let scale = (available.width() / image_size.x).min(available.height() / image_size.y);
+            let artwork = egui::Rect::from_center_size(available.center(), image_size * scale);
+            ui.painter().image(
+                splash.id(),
+                artwork,
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+            artwork
+        }
+        None => {
+            ui.painter()
+                .rect_filled(available, 0.0, egui::Color32::from_rgb(244, 238, 228));
+            available
+        }
+    };
+    // The same column the game list uses, a little wider for sentences.
+    let control_scale = (artwork.width() / 1280.0).clamp(0.65, 1.5);
+    let width = (300.0 * control_scale).min(artwork.width() * 0.3);
+    let top = artwork.top() + artwork.height() * 0.14;
+    let controls = egui::Rect::from_min_size(
+        egui::pos2(artwork.right() - artwork.width() * 0.075 - width, top),
+        egui::vec2(width, (320.0 * control_scale).min(artwork.bottom() - top)),
+    );
+    let mut cancel = false;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(controls), |ui| {
+        let accent = egui::Color32::from_rgb(132, 35, 53);
+        let ink = egui::Color32::from_rgb(73, 55, 59);
+        let mut visuals = egui::Visuals::light();
+        visuals.override_text_color = Some(ink);
+        visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_white_alpha(210);
+        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, accent.gamma_multiply(0.65));
+        visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(250, 234, 237);
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, accent);
+        visuals.widgets.active.weak_bg_fill = egui::Color32::from_rgb(241, 214, 221);
+        visuals.selection.bg_fill = accent;
+        ui.style_mut().visuals = visuals;
+        ui.spacing_mut().item_spacing.y = 10.0 * control_scale;
+        let body = |ui: &mut egui::Ui, text: &str| {
+            ui.label(egui::RichText::new(text).size(14.0 * control_scale));
+        };
+        ui.vertical_centered(|ui| {
+            ui.label(
+                egui::RichText::new("Preparing Textures")
+                    .size(20.0 * control_scale)
+                    .color(accent),
+            );
+            let bar = ui
+                .add(
+                    egui::ProgressBar::new(f32::from(view.permille) / 1000.0)
+                        .desired_width(width)
+                        .fill(accent),
+                )
+                .rect;
+            // White with a black outline, legible over the fill and the
+            // light track alike.
+            let percent = format!("{}%", view.permille / 10);
+            let font = egui::FontId::proportional(14.0 * control_scale);
+            let outline = (1.5 * control_scale).max(1.0);
+            let painter = ui.painter();
+            for (x, y) in [
+                (-1.0, -1.0),
+                (0.0, -1.0),
+                (1.0, -1.0),
+                (-1.0, 0.0),
+                (1.0, 0.0),
+                (-1.0, 1.0),
+                (0.0, 1.0),
+                (1.0, 1.0),
+            ] {
+                painter.text(
+                    bar.center() + egui::vec2(x, y) * outline,
+                    egui::Align2::CENTER_CENTER,
+                    &percent,
+                    font.clone(),
+                    egui::Color32::BLACK,
+                );
+            }
+            painter.text(
+                bar.center(),
+                egui::Align2::CENTER_CENTER,
+                &percent,
+                font,
+                egui::Color32::WHITE,
+            );
+            let seconds = view.elapsed.as_secs();
+            body(
+                ui,
+                &format!(
+                    "{} pictures · {}:{:02}",
+                    view.baked,
+                    seconds / 60,
+                    seconds % 60
+                ),
+            );
+            if view.stopping {
+                body(ui, "Stopping…");
+            } else {
+                cancel = ui
+                    .add_sized(
+                        [width * 0.5, 36.0 * control_scale],
+                        egui::Button::new(
+                            egui::RichText::new("Cancel")
+                                .size(17.0 * control_scale)
+                                .color(accent),
+                        )
+                        .corner_radius(4),
+                    )
+                    .clicked();
+            }
+        });
+    });
+    cancel
+}
+
 /// A game row's label: its name and size.
 fn row_label(entry: &crate::game_library::LibraryEntry) -> String {
     format!("{}  ·  {}", entry.name, entry.size_label())

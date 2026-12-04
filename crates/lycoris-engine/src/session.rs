@@ -2989,6 +2989,8 @@ pub struct RunOutcome {
     pub audio: crate::world::AudioPublication,
     /// Final retained motor request after this Run commits. Host eligibility is separate.
     pub vibration: crate::vibration::MotorPair,
+    /// What drives that request, for hosts that shape their output by it.
+    pub motor_feel: crate::vibration::MotorFeel,
     pub generation: SessionGeneration,
     pub report: RunReport,
     /// The digest of the snapshot this Run published.
@@ -4681,6 +4683,13 @@ impl PlaybackSession {
         self.pending_wide_display = Some(on);
     }
 
+    /// Swap the buttons that confirm and cancel in windows and menus. A host
+    /// preference like the key bindings, so it is neither a recorded input
+    /// nor part of a snapshot; the next Run reads it.
+    pub fn set_confirm_swapped(&mut self, swapped: bool) {
+        self.world.set_confirm_swapped(swapped);
+    }
+
     /// Fit to window: how far the host's picture extends the camera's window
     /// ([`World::set_view_extent`]). The host's window, so it is neither a
     /// recorded input nor part of a snapshot.
@@ -5037,6 +5046,7 @@ impl PlaybackSession {
             )));
         }
         if self.world.policy.accuracy == crate::accuracy::AccuracyPolicy::Preview {
+            let native_bgm = self.world.audio.native_bgm.clone();
             let result = self.run_once_inner();
             if result.is_err() {
                 // Nothing rolls a failed Preview Run back, so World may differ
@@ -5044,6 +5054,9 @@ impl PlaybackSession {
                 // the failure latched must not refuse the next Run.
                 self.deferred_digest = None;
                 self.world.release_failed_run_guards();
+                // The aborted BGM Run hands its callbacks to the next Run, so
+                // the controller returns to before it observed them.
+                self.world.audio.native_bgm = native_bgm;
                 self.abort_native_bgm_run()?;
             } else {
                 self.finish_native_bgm_run()?;
@@ -5482,6 +5495,7 @@ impl PlaybackSession {
                 "a closed or failed session refuses further Runs",
             ));
         }
+        self.world.apply_confirm_layout();
         let title_after_reset = self
             .pending_title_after_reset
             .or_else(|| self.recorded_title_after_reset(self.tick().0.saturating_add(1)));
@@ -6100,7 +6114,7 @@ impl PlaybackSession {
                             );
                         }
                         // The movie manager stops a skippable movie on the
-                        // repeat word (& 0x6008), not the held one.
+                        // repeat word's Start, not the held one.
                         input.buttons |= window_repeat;
                     }
                     self.world.warp_axis = self
@@ -6505,6 +6519,7 @@ impl PlaybackSession {
                 tick: Tick(tick),
                 audio,
                 vibration: self.world.committed_vibration_pair(),
+                motor_feel: self.world.committed_motor_feel(),
                 generation: self.generation,
                 report,
                 digest,

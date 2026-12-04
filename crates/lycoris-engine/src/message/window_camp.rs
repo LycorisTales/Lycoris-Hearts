@@ -22,8 +22,6 @@ pub const CAMP_RESULT_DONE: i32 = 1;
 
 pub const CARD_DWELL_FRAMES: f32 = 600.0;
 
-pub const CARD_SKIP_PAD_BIT: u16 = 0x4000;
-
 pub mod camp_state {
 
     pub const ON: i32 = 2;
@@ -341,9 +339,9 @@ impl CampCard {
     }
 
     /// The item-get and friend-get cards' shared step. While an animation
-    /// moves nothing is read and the timer does not count. Settled, held Cross
+    /// moves nothing is read and the timer does not count. Settled, held confirm
     /// closes; otherwise a timer below 600 adds the sync count and one at 600
-    /// closes. `close` is that held Cross, or the queued or policy press.
+    /// closes. `close` is that held confirm, or the queued or policy press.
     fn work(&mut self, sync: f32, settled: bool, close: bool) {
         if !self.working {
             return;
@@ -521,6 +519,9 @@ pub struct CampStyleWindow {
     #[serde_as(as = "[_; 305]")]
     pub recruited_raw: [u16; 305],
     pub recruited_len: u16,
+    /// The friends list's scroll hand: rows 0x0E..0x17 of PAF 210 travel 288.
+    #[serde(default = "friends_hand")]
+    friends_hand: crate::world::camp_equipment::EquipmentScrollHand,
     /// Live drawn values and the game's non-drawn sort keys, indexed by character.
     #[serde_as(as = "[_; 305]")]
     pub party_roster: [super::camp_windows::PartyRosterEntry; 305],
@@ -588,6 +589,93 @@ pub struct CampStyleWindow {
     pub party_info_face: FaceSprite,
     #[serde(default)]
     pub party_info_face_delay: u16,
+    /// The current-party list's select and deselect PAF plays.
+    #[serde(default)]
+    pub now_list_select: super::camp_windows::CampPafQueue,
+    /// The select and deselect PAFs' durations.
+    #[serde(default)]
+    pub now_list_select_durations: [Option<u16>; 2],
+    /// Window 13's friends list's select and deselect PAF plays.
+    #[serde(default)]
+    pub friends_select: super::camp_windows::CampPafQueue,
+    /// Their durations.
+    #[serde(default)]
+    pub friends_select_durations: [Option<u16>; 2],
+    /// A list push the manager's next Run acts on.
+    #[serde(default)]
+    party_handoff: Option<PartyHandoff>,
+    /// Window 13's two lists once deleted: the entry clock they stopped at
+    /// and their exit clock, as bits.
+    #[serde(default)]
+    party_lists_exit: Option<(u32, u32)>,
+    /// Window 13's deleted leave prompts, oldest first, while their exits
+    /// play; after Yes the last one stays the camp cursor's point.
+    #[serde(default)]
+    party_prompt_exits: [Option<PromptExit>; PROMPT_EXITS],
+    /// The manager's calls on its field window cursor (windows 13, 20, 24).
+    #[serde(default)]
+    pub cursor_calls: crate::cursor_orbit::CursorCalls,
+    /// The party panels as they stood the Run a panel holding the cursor's
+    /// point was destroyed: the cursor follows them once more.
+    #[serde(default)]
+    pub cleared_cards: Option<[Option<super::camp_windows::CampCardState>; 6]>,
+}
+
+const PROMPT_EXITS: usize = 8;
+
+/// A deleted window 13 leave prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct PromptExit {
+    /// Where its entry stood, as bits.
+    entry_bits: u32,
+    /// Its exit clock, as bits.
+    exit_bits: u32,
+    /// Its Yes/No point.
+    cursor: u8,
+    /// Deleted by Yes: the camp cursor keeps its point on it until it is
+    /// gone, then stays where it last stood.
+    held: bool,
+    /// Its exit has ended and it is gone.
+    ended: bool,
+    /// Its exit ended this Run.
+    #[serde(default)]
+    just_ended: bool,
+}
+
+/// A party-select list push, taken by the manager's next Run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum PartyHandoff {
+    /// A slot push: the friends list takes the cursor.
+    ToFriends,
+    /// A friend push: the friend joins, then the current-party list takes
+    /// the cursor back.
+    Join,
+    /// The friends list's cancel: the current-party list takes it back.
+    Back,
+    /// Yes on the leave prompt: the manager answers and deletes the lists.
+    Finish,
+}
+
+/// One of the party-select managers' two lists that take the cursor in turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SelectList {
+    /// The current-party list (windows 13 and 20).
+    Now,
+    /// Window 13's friends list.
+    Friends,
+}
+
+impl SelectList {
+    /// Its select and deselect PAFs.
+    const fn pafs(self) -> [u16; 2] {
+        use super::camp_windows::{
+            FRIENDS_DESELECT_PAF, FRIENDS_SELECT_PAF, NOW_LIST_DESELECT_PAF, NOW_LIST_SELECT_PAF,
+        };
+        match self {
+            Self::Now => [NOW_LIST_SELECT_PAF, NOW_LIST_DESELECT_PAF],
+            Self::Friends => [FRIENDS_SELECT_PAF, FRIENDS_DESELECT_PAF],
+        }
+    }
 }
 
 /// The event character in/out select arm's children beside the list and the
@@ -786,6 +874,7 @@ impl CampStyleWindow {
             recruited: [0; 305],
             recruited_raw: [0; 305],
             recruited_len: 0,
+            friends_hand: friends_hand(),
             party_roster: [super::camp_windows::PartyRosterEntry {
                 info: super::camp_windows::PartyCharacterInfo {
                     character: 0,
@@ -833,6 +922,15 @@ impl CampStyleWindow {
             face_sheet: FaceIconSheet::EMPTY,
             party_info_face: FaceSprite { cell: None },
             party_info_face_delay: 0,
+            now_list_select: super::camp_windows::CampPafQueue::EMPTY,
+            now_list_select_durations: [None; 2],
+            friends_select: super::camp_windows::CampPafQueue::EMPTY,
+            friends_select_durations: [None; 2],
+            party_handoff: None,
+            party_lists_exit: None,
+            party_prompt_exits: [None; PROMPT_EXITS],
+            cursor_calls: crate::cursor_orbit::CursorCalls::NONE,
+            cleared_cards: None,
         }
     }
 
@@ -926,7 +1024,155 @@ impl CampStyleWindow {
                 self.party_sort_type_paf = Some(CampPafDuration { entry, exit });
             }
         }
+        // Both party-select managers' current-party lists, and window 13's
+        // friends list, play select and deselect PAFs.
+        if matches!(program.window, 13 | 20) {
+            let limits = lycoris_formats::paf::Limits::default();
+            let read_duration = |base: u16| -> std::io::Result<Option<u16>> {
+                let mut member = archive.member(usize::from(base), &limits)?;
+                if widescreen
+                    && let Some(wide) =
+                        archive.member(usize::from(base.saturating_add(1)), &limits)?
+                    && wide.duration != u16::MAX
+                {
+                    member = Some(wide);
+                }
+                Ok(member
+                    .map(|paf| paf.duration)
+                    .filter(|duration| *duration > 0 && *duration != u16::MAX))
+            };
+            let [select, deselect] = SelectList::Now.pafs();
+            self.now_list_select_durations = [read_duration(select)?, read_duration(deselect)?];
+            if program.window == 13 {
+                let [select, deselect] = SelectList::Friends.pafs();
+                self.friends_select_durations = [read_duration(select)?, read_duration(deselect)?];
+            }
+        }
         Ok(())
+    }
+
+    /// The card variant of one of this window's two cursor lists while it
+    /// has it.
+    fn select_list_variant(&self, list: SelectList) -> Option<u8> {
+        use super::camp_windows::{
+            PARTY_LIST_VARIANT, PARTY_SELECT_CURRENT_PARTY_VARIANT, PARTY_SELECT_FRIENDS_VARIANT,
+        };
+        self.card?;
+        match (list, self.program?.window) {
+            (SelectList::Now, 13) => Some(PARTY_SELECT_CURRENT_PARTY_VARIANT),
+            (SelectList::Now, 20) if self.variant == PARTY_LIST_VARIANT => Some(PARTY_LIST_VARIANT),
+            (SelectList::Friends, 13) => Some(PARTY_SELECT_FRIENDS_VARIANT),
+            _ => None,
+        }
+    }
+
+    fn select_queue(&self, list: SelectList) -> &super::camp_windows::CampPafQueue {
+        match list {
+            SelectList::Now => &self.now_list_select,
+            SelectList::Friends => &self.friends_select,
+        }
+    }
+
+    fn select_queue_mut(&mut self, list: SelectList) -> &mut super::camp_windows::CampPafQueue {
+        match list {
+            SelectList::Now => &mut self.now_list_select,
+            SelectList::Friends => &mut self.friends_select,
+        }
+    }
+
+    fn select_duration(&self, list: SelectList, id: u16) -> Option<u16> {
+        let durations = match list {
+            SelectList::Now => self.now_list_select_durations,
+            SelectList::Friends => self.friends_select_durations,
+        };
+        let [select, deselect] = list.pafs();
+        if id == select {
+            durations[0]
+        } else if id == deselect {
+            durations[1]
+        } else {
+            None
+        }
+    }
+
+    /// Whether any of a list's animations moves: its entry, its exit or the
+    /// select PAF last started.
+    fn select_list_moving(&self, list: SelectList, variant: u8) -> bool {
+        let durations = self
+            .paf_durations
+            .get(usize::from(variant))
+            .copied()
+            .flatten();
+        let entry = self
+            .card
+            .is_some_and(|card| durations.is_some_and(|paf| card.clock() < f32::from(paf.entry)));
+        let exit = self.card_exiting
+            && durations
+                .is_some_and(|paf| f32::from_bits(self.card_exit_clock_bits) < f32::from(paf.exit));
+        entry
+            || exit
+            || self
+                .select_queue(list)
+                .moving(|id| self.select_duration(list, id))
+    }
+
+    /// Selecting a list plays its select PAF, deselecting it the deselect
+    /// PAF; either waits behind whatever of the list still moves. Selecting
+    /// also sets the list working, which the focus change itself stands for.
+    fn set_list_select(&mut self, list: SelectList, select: bool) {
+        let Some(variant) = self.select_list_variant(list) else {
+            return;
+        };
+        let moving = self.select_list_moving(list, variant);
+        let [on, off] = list.pafs();
+        self.select_queue_mut(list)
+            .play(if select { on } else { off }, true, moving);
+    }
+
+    /// A list's Run: with nothing of it moving, its oldest waiting PAF
+    /// starts.
+    fn run_select_list(&mut self, list: SelectList) {
+        let Some(variant) = self.select_list_variant(list) else {
+            return;
+        };
+        let moving = self.select_list_moving(list, variant);
+        self.select_queue_mut(list).run(moving);
+    }
+
+    /// The manager's Run takes the push a list took in the Run before: a
+    /// friend joins, the cursor changes lists, the current-party list's
+    /// selection changes, then the friends list's, then the arrow turns.
+    /// After Yes it answers 1 for a changed party (2 otherwise) and deletes
+    /// both lists, whose exits play from where their entries stood.
+    fn take_party_handoff(&mut self) {
+        let Some(handoff) = self.party_handoff.take() else {
+            return;
+        };
+        match handoff {
+            PartyHandoff::ToFriends => {
+                self.party_focus = super::camp_windows::PartyFocus::Friends;
+            }
+            PartyHandoff::Join => {
+                self.apply_friend_candidate();
+                self.return_to_current_party();
+            }
+            PartyHandoff::Back => self.return_to_current_party(),
+            PartyHandoff::Finish => {
+                self.result = if self.selected_party == self.original_party {
+                    2
+                } else {
+                    1
+                };
+                let entry = self.card.map_or(0.0, |card| card.clock());
+                self.party_lists_exit = Some((entry.to_bits(), 0.0f32.to_bits()));
+                return;
+            }
+        }
+        let to_friends = handoff == PartyHandoff::ToFriends;
+        self.set_list_select(SelectList::Now, !to_friends);
+        self.set_list_select(SelectList::Friends, to_friends);
+        self.party_focus_turn = if to_friends { -1 } else { 1 };
+        self.party_focus_turn_clock_bits = 0.0f32.to_bits();
     }
 
     /// Window 13's sort-type window: made by the frame-in with the current
@@ -948,7 +1194,7 @@ impl CampStyleWindow {
         } else {
             card.clock()
         };
-        Some(super::camp_windows::PartySortTypeSnapshot::new(
+        let sort = super::camp_windows::PartySortTypeSnapshot::new(
             self.party_sort_mode,
             clock,
             self.card_exiting,
@@ -957,7 +1203,13 @@ impl CampStyleWindow {
             } else {
                 self.party_sort_icon_bits.map(f32::from_bits)
             },
-        ))
+        );
+        // Deleted, its exit plays on from where its entry stood.
+        Some(if self.card_exiting {
+            sort.with_entry(card.clock())
+        } else {
+            sort
+        })
     }
 
     /// While the drop prompt is live the sort window's change icons are
@@ -1172,13 +1424,19 @@ impl CampStyleWindow {
         self.selector_first = u16::try_from(first).unwrap_or(0);
     }
 
+    /// Whether the friends list takes a push on its cursor row: Remove, or a
+    /// friend not in the party.
+    fn friend_candidate_joinable(&self) -> bool {
+        self.recruited
+            .get(usize::from(self.selector_index))
+            .is_some_and(|&candidate| candidate == 0 || !self.selected_party.contains(&candidate))
+    }
+
     fn apply_friend_candidate(&mut self) -> bool {
-        let Some(&candidate) = self.recruited.get(usize::from(self.selector_index)) else {
-            return false;
-        };
-        if candidate != 0 && self.selected_party.contains(&candidate) {
+        if !self.friend_candidate_joinable() {
             return false;
         }
+        let candidate = self.recruited[usize::from(self.selector_index)];
         let slot = usize::from(self.party_edit_slot).min(self.selected_party.len() - 1);
         let old = self.selected_party[slot];
         if candidate == old {
@@ -1204,6 +1462,122 @@ impl CampStyleWindow {
         self.party_len =
             u8::try_from(self.party.iter().take_while(|member| **member != 0).count()).unwrap_or(0);
         true
+    }
+
+    /// Window 13's leave prompt is deleted: its exit plays from where its
+    /// entry stood, beside any prompt made after it.
+    fn delete_party_confirm(&mut self, held: bool) {
+        let exit = PromptExit {
+            entry_bits: self.party_confirm_clock_bits,
+            exit_bits: 0.0f32.to_bits(),
+            cursor: self.party_confirm_cursor,
+            held,
+            ended: false,
+            just_ended: false,
+        };
+        if self.party_prompt_exits.iter().all(Option::is_some) {
+            self.party_prompt_exits.rotate_left(1);
+            self.party_prompt_exits[PROMPT_EXITS - 1] = None;
+        }
+        if let Some(slot) = self
+            .party_prompt_exits
+            .iter_mut()
+            .find(|slot| slot.is_none())
+        {
+            *slot = Some(exit);
+        }
+    }
+
+    /// The exits of window 13's deleted prompts and lists run on, also
+    /// through the frame-out. A prompt is gone once its exit ends, except
+    /// that the one Yes deleted stays as the cursor's last position.
+    fn run_party_deleted_exits(&mut self, sync: f32) {
+        if !self.is_party_select() {
+            return;
+        }
+        let step = |bits: u32| (f32::from_bits(bits) + sync.max(0.0)).to_bits();
+        let duration = self.paf_durations
+            [usize::from(super::camp_windows::PARTY_SELECT_CONFIRM_VARIANT)]
+        .map(|paf| f32::from(paf.exit));
+        let mut kept = [None; PROMPT_EXITS];
+        let mut next = 0;
+        for mut exit in self.party_prompt_exits.into_iter().flatten() {
+            exit.just_ended = false;
+            if !exit.ended {
+                exit.exit_bits = step(exit.exit_bits);
+                exit.ended = duration.is_none_or(|frames| f32::from_bits(exit.exit_bits) >= frames);
+                exit.just_ended = exit.ended;
+            }
+            if !exit.ended || exit.held {
+                kept[next] = Some(exit);
+                next += 1;
+            }
+        }
+        self.party_prompt_exits = kept;
+        if let Some((_, exit)) = self.party_lists_exit.as_mut() {
+            *exit = step(*exit);
+        }
+    }
+
+    /// A deleted leave prompt's card: its own exit, with the cursor's point
+    /// on it only when Yes deleted it.
+    fn party_prompt_exit_card(
+        &self,
+        exit: PromptExit,
+    ) -> Option<super::camp_windows::CampCardState> {
+        use super::camp_windows::{PARTY_SELECT_CONFIRM_VARIANT, PartyPanel};
+        let mut state = self.camp_card_for(
+            PARTY_SELECT_CONFIRM_VARIANT,
+            Some(PartyPanel::Confirm),
+            0,
+            exit.cursor,
+        )?;
+        state.visible = self
+            .card
+            .is_some_and(|card| card.working && self.show == camp_state::ON)
+            || self.card_exiting;
+        state.exiting = true;
+        state.prompt_deleted = true;
+        state.set_clock(f32::from_bits(exit.exit_bits));
+        state.set_entry_clock(f32::from_bits(exit.entry_bits));
+        state.confirm_cursor = exit.cursor;
+        state.prompt_held = exit.held;
+        state.cursor_only = exit.ended;
+        state.cursor_cleared = exit.just_ended && exit.held;
+        Some(state)
+    }
+
+    /// A window 13 list deleted before the frame-out: its exit clock and the
+    /// entry clock it stopped at.
+    fn party_deleted_clocks(
+        &self,
+        panel: Option<super::camp_windows::PartyPanel>,
+    ) -> Option<(f32, f32)> {
+        use super::camp_windows::PartyPanel;
+        if !self.is_party_select() {
+            return None;
+        }
+        match panel? {
+            PartyPanel::CurrentParty | PartyPanel::Friends => self
+                .party_lists_exit
+                .map(|(entry, exit)| (f32::from_bits(exit), f32::from_bits(entry))),
+            _ => None,
+        }
+    }
+
+    /// The friends list hands the cursor back: it stands on the first empty
+    /// slot, or on End with a full party, where the list's slot index is 0.
+    fn return_to_current_party(&mut self) {
+        let filled = self
+            .selected_party
+            .iter()
+            .take_while(|member| **member != 0)
+            .count();
+        let full = filled >= self.selected_party.len();
+        let filled = u8::try_from(filled).unwrap_or(0);
+        self.party_cursor = filled;
+        self.party_edit_slot = if full { 0 } else { filled };
+        self.party_focus = super::camp_windows::PartyFocus::CurrentParty;
     }
 
     fn party_slot_removable(&self, slot: usize) -> bool {
@@ -1394,6 +1768,13 @@ impl CampStyleWindow {
         }
 
         self.frame = camp_state::ON;
+        // The party select and character in/out frame-ins make the cursor.
+        if self
+            .program
+            .is_some_and(|row| matches!(row.window, 13 | 20))
+        {
+            self.cursor_calls.create();
+        }
         self.card_exiting = false;
         self.card_exit_clock_bits = 0.0f32.to_bits();
         self.party_confirm_exiting = false;
@@ -1461,6 +1842,11 @@ impl CampStyleWindow {
             // not aim at the first empty slot.
             self.party_focus = super::camp_windows::PartyFocus::CurrentParty;
             self.party_cursor = 1;
+            // The new list's slot index starts at 0.
+            self.party_edit_slot = 0;
+            self.party_handoff = None;
+            self.party_lists_exit = None;
+            self.party_prompt_exits = [None; PROMPT_EXITS];
             // The info card is added before the lists. It sets up the face
             // sheet (0x80, 0x40, 0x10; four entries), whose first draw only
             // starts the face file's load, and attaches it. The character
@@ -1601,6 +1987,14 @@ impl CampStyleWindow {
             self.card = Some(CampCard::default());
 
             self.manager_elements = self.manager_elements.saturating_add(1);
+        }
+        if self.select_list_variant(SelectList::Now).is_some() {
+            // The current-party list's Init plays its entry; the manager then
+            // selects it, so its select PAF waits behind that entry. The
+            // friends list is not selected here.
+            self.now_list_select = super::camp_windows::CampPafQueue::EMPTY;
+            self.friends_select = super::camp_windows::CampPafQueue::EMPTY;
+            self.set_list_select(SelectList::Now, true);
         }
     }
 
@@ -1857,6 +2251,8 @@ impl CampStyleWindow {
             }
             card.accumulate(sync);
         }
+        self.now_list_select.advance(sync);
+        self.run_select_list(SelectList::Now);
         let mut sound = None;
         match self.event_party.phase {
             Phase::Select => match input {
@@ -1898,15 +2294,20 @@ impl CampStyleWindow {
                         [usize::from(super::camp_windows::PARTY_SELECT_CONFIRM_VARIANT)]
                     .map(|paf| paf.exit);
                     if duration.is_some_and(|duration| clock >= f32::from(duration)) {
+                        // Yes destroys the prompt holding the cursor's point.
+                        if self.party_confirm_exit_choice == 1 {
+                            self.cleared_cards = Some(self.camp_cards());
+                        }
                         self.party_confirm_exiting = false;
                         if self.party_confirm_exit_choice == 1 {
                             self.event_party.outgoing =
                                 self.selected_party[usize::from(self.party_edit_slot)];
                             // The select state deletes the prompt and the
-                            // select windows.
+                            // select windows, and with them the cursor.
                             if let Some(children) = &mut self.chr_select_children {
                                 children.delete();
                             }
+                            self.cursor_calls.delete();
                             self.event_party.phase = Phase::Out;
                             self.event_party.settled = None;
                             self.variant = 1;
@@ -1930,7 +2331,7 @@ impl CampStyleWindow {
                             self.party_confirm_cursor = 1;
                             sound = Some(0);
                         }
-                        // Cross answers 1 on point 1, else 2, and plays OK
+                        // Confirm answers 1 on point 1, else 2, and plays OK
                         // unless this is the character in/out window and the
                         // answer is 1: the event window's Yes is silent.
                         Some(WindowInput::Confirm) if self.party_confirm_cursor == 0 => {
@@ -1938,7 +2339,7 @@ impl CampStyleWindow {
                             self.party_confirm_exit_choice = 1;
                             self.party_confirm_exit_clock_bits = 0.0f32.to_bits();
                         }
-                        // Cross on No plays OK; Circle answers 2 with the
+                        // Confirm on No plays OK; cancel answers 2 with the
                         // Cancel sound.
                         Some(choice @ (WindowInput::Confirm | WindowInput::Cancel)) => {
                             self.party_confirm_exiting = true;
@@ -1951,7 +2352,7 @@ impl CampStyleWindow {
                 }
             }
             Phase::In | Phase::Out | Phase::Breakup => {
-                // This branch requires BOTH settled animation and Cross.
+                // This branch requires BOTH settled animation and confirm.
                 let has_notice = self.card.is_some()
                     && !(self.event_party.phase == Phase::In
                         && self.event_party.incoming == 0
@@ -2018,6 +2419,7 @@ impl CampStyleWindow {
             return;
         }
         self.frame = camp_state::OFF;
+        self.cursor_calls.delete();
         if self.program.is_some_and(|row| row.window == 2) {
             // The money window's frame-out sets its latch.
             self.money_frame_out = true;
@@ -2092,6 +2494,7 @@ impl CampStyleWindow {
         // A suspended window (flags bit 1) answers 0; the rest is set below.
         self.run_answer = false;
         let before = *self;
+        self.cleared_cards = None;
 
         if self.show == camp_state::PENDING_ON {
             self.on_show();
@@ -2103,6 +2506,7 @@ impl CampStyleWindow {
         } else if self.frame == camp_state::PENDING_OFF {
             self.on_frame_out();
         }
+        self.run_party_deleted_exits(sync);
         let mut reward_exit_completed = false;
         if self.card_exiting {
             let clock = f32::from_bits(self.card_exit_clock_bits) + sync.max(0.0);
@@ -2111,6 +2515,9 @@ impl CampStyleWindow {
                 .active_paf_duration()
                 .is_some_and(|paf| clock >= f32::from(paf.exit))
             {
+                if self.is_party_select() || self.is_event_party() {
+                    self.cleared_cards = Some(self.camp_cards());
+                }
                 self.card = None;
                 self.card_exiting = false;
                 self.manager_elements = self.manager_elements.saturating_sub(1);
@@ -2371,9 +2778,9 @@ impl CampStyleWindow {
                 let settled = entry_duration
                     .is_none_or(|duration| card.clock() >= f32::from(duration))
                     && card.animation_current == card.animation_target;
-                // Held Cross (0x4000), read by the card itself. `skip` is the
+                // Held confirm, read by the card itself. `skip` is the
                 // queued or policy press.
-                let close = skip || card_pad.held & CARD_SKIP_PAD_BIT != 0;
+                let close = skip || card_pad.held & crate::pad::confirm_button() != 0;
                 card.work(sync, settled, close);
             }
             // Window20 has its own phase owner above. The remaining
@@ -2400,11 +2807,11 @@ impl CampStyleWindow {
                     return;
                 }
                 // Only while the shown amount differs from the party's,
-                // new-press Cross (0x4000) snaps the roll. The word is read
+                // new-press confirm snaps the roll. The word is read
                 // directly and nothing is consumed. `skip` is the queued or
                 // policy press.
                 if self.money_shown != self.money_target
-                    && (skip || card_pad.pressed & CARD_SKIP_PAD_BIT != 0)
+                    && (skip || card_pad.pressed & crate::pad::confirm_button() != 0)
                 {
                     self.money_shown = self.money_target;
                 }
@@ -2484,7 +2891,7 @@ impl CampStyleWindow {
             };
             // While the floor-number display still plays its slide (or has
             // the next one queued) the castle takes no push at all: no floor
-            // step and none of the base display's Circle, R1 or L1.
+            // step and none of the base display's close or shortcut buttons.
             let floor_moving = self.warp_region == Some(2)
                 && base.floor_number.as_ref().is_some_and(|number| {
                     number.slide().is_some_and(|(_, clock)| {
@@ -2492,10 +2899,13 @@ impl CampStyleWindow {
                     })
                 });
             if base.run_cursor(axis, sync) && !floor_moving {
-                // Circle or R1 exits; L1 returns to the first user point.
-                // Cross has no base-display arm.
+                // The close buttons exit; the shortcut returns to the first user
+                // point ([`crate::pad::map_buttons`]). Confirm has no
+                // base-display arm.
+                let closes = input == Some(WindowInput::Cancel)
+                    || input == Some(WindowInput::NextTab) && !crate::pad::circle_confirms();
                 match input {
-                    Some(WindowInput::Cancel | WindowInput::NextTab) => {
+                    _ if closes => {
                         base.working = false;
                         self.result = CAMP_RESULT_DONE;
                         se.push(WindowSe {
@@ -2504,7 +2914,7 @@ impl CampStyleWindow {
                             reason: WindowSeReason::Cancel,
                         });
                     }
-                    Some(WindowInput::PreviousTab) => base.shortcut_move(),
+                    Some(WindowInput::PreviousTab | WindowInput::NextTab) => base.shortcut_move(),
                     // Up/Down step the shown floor; the push plays the
                     // window-move sound (id 15). A new-press step wraps, a
                     // repeat step clamps; a queued press counts as new.
@@ -2749,14 +3159,41 @@ impl CampStyleWindow {
         if self.party_sort_press != 0 {
             self.party_sort_press_clock_bits = (self.party_sort_press_clock() + sync).to_bits();
         }
+        self.now_list_select.advance(sync);
+        self.friends_select.advance(sync);
+        {
+            use super::camp_windows::{FRIENDS_DESELECT_PAF, FRIENDS_SELECT_PAF};
+            let durations = self.friends_select_durations;
+            let moving = self.friends_select.moving(|id| match id {
+                FRIENDS_SELECT_PAF => durations[0],
+                FRIENDS_DESELECT_PAF => durations[1],
+                _ => None,
+            });
+            self.friends_hand.tick(
+                u8::try_from(count).unwrap_or(u8::MAX),
+                u8::try_from(self.selector_index).unwrap_or(u8::MAX),
+                moving,
+                self.party_focus == PartyFocus::Friends,
+                sync.max(0.0),
+            );
+        }
         let previous_info = self.selected_info_character();
         let previous_focus = self.party_focus;
+        // The lists' pushes run after the manager in a Run, so the manager
+        // takes a push in the Run after it, before its sort and the cursors.
+        self.take_party_handoff();
+        // With the lists deleted nothing takes input.
+        let (input, pressed, repeated) = if self.party_lists_exit.is_some() {
+            (None, 0, 0)
+        } else {
+            (input, pressed, repeated)
+        };
 
         let mut input_se = None;
-        // The new press is an else-if chain: Cross and Circle return before
+        // The new press is an else-if chain: Confirm and cancel return before
         // the fits guard and L2/R2. Past ten rows the cursor's scroller pages
-        // on the repeat word afterwards, unless an accepted Cross or Circle
-        // stopped the window; a warning Cross keeps the page. L1/R1 sort in
+        // on the repeat word afterwards, unless an accepted confirm or cancel
+        // stopped the window; a warning confirm keeps the page. L1/R1 sort in
         // the manager, which runs before the cursor, so a sort and a page
         // share the Run. Pages play the cursor sound.
         use super::list_navigation::{page_survives, scroll_edge, shoulder_page_bound};
@@ -2837,11 +3274,10 @@ impl CampStyleWindow {
                 } else {
                     let slot = usize::from(self.party_cursor);
                     let member = self.selected_party.get(slot).copied().unwrap_or(0);
+                    // A slot push records the slot even when it is refused.
+                    self.party_edit_slot = self.party_cursor;
                     if member == 0 || self.party_slot_removable(slot) {
-                        self.party_edit_slot = self.party_cursor;
-                        self.party_focus = PartyFocus::Friends;
-                        self.party_focus_turn = -1;
-                        self.party_focus_turn_clock_bits = 0.0f32.to_bits();
+                        self.party_handoff = Some(PartyHandoff::ToFriends);
                         input_se = Some((1, WindowSeReason::Confirm));
                     } else {
                         input_se = Some((3, WindowSeReason::Open));
@@ -2871,48 +3307,33 @@ impl CampStyleWindow {
                 }
             }
             (PartyFocus::Friends, Some(WindowInput::Confirm)) => {
-                if self.apply_friend_candidate() {
-                    self.party_cursor = self.party_edit_slot;
-                    self.party_focus = PartyFocus::CurrentParty;
-                    self.party_focus_turn = 1;
-                    self.party_focus_turn_clock_bits = 0.0f32.to_bits();
+                if self.friend_candidate_joinable() {
+                    self.party_handoff = Some(PartyHandoff::Join);
                     input_se = Some((1, WindowSeReason::Confirm));
                 } else {
                     input_se = Some((3, WindowSeReason::Open));
                 }
             }
             (PartyFocus::Friends, Some(WindowInput::Cancel)) => {
-                self.party_cursor = self.party_edit_slot;
-                self.party_focus = PartyFocus::CurrentParty;
-                self.party_focus_turn = 1;
-                self.party_focus_turn_clock_bits = 0.0f32.to_bits();
+                self.party_handoff = Some(PartyHandoff::Back);
                 input_se = Some((2, WindowSeReason::Cancel));
             }
             (PartyFocus::Confirm, Some(WindowInput::Up | WindowInput::Down)) => {
                 self.party_confirm_cursor ^= 1;
                 input_se = Some((0, WindowSeReason::Move));
             }
+            // Yes stops the current-party list; the prompt is deleted at
+            // once and the manager answers in the next Run.
             (PartyFocus::Confirm, Some(WindowInput::Confirm)) if self.party_confirm_cursor == 0 => {
-                se.push(WindowSe {
-                    bank: 0,
-                    id: 1,
-                    reason: WindowSeReason::Confirm,
-                });
-                self.result = if self.selected_party == self.original_party {
-                    2
-                } else {
-                    1
-                };
-                if let Some(card) = self.card.as_mut() {
-                    card.working = false;
-                    card.skipped = true;
-                }
-                self.card = None;
-                self.manager_elements = self.manager_elements.saturating_sub(1);
-                return;
+                self.delete_party_confirm(true);
+                self.party_handoff = Some(PartyHandoff::Finish);
+                input_se = Some((1, WindowSeReason::Confirm));
             }
             (PartyFocus::Confirm, Some(choice @ (WindowInput::Confirm | WindowInput::Cancel))) => {
-                self.party_cursor = 4;
+                // No deletes the prompt and puts the cursor back on the
+                // list's slot index.
+                self.delete_party_confirm(false);
+                self.party_cursor = self.party_edit_slot;
                 self.party_focus = PartyFocus::CurrentParty;
                 input_se = Some(match choice {
                     WindowInput::Confirm => (1, WindowSeReason::Confirm),
@@ -2929,7 +3350,7 @@ impl CampStyleWindow {
                 reason,
             });
         }
-        // Only the warning Cross (already joined or out of range) keeps the list.
+        // Only the warning confirm (already joined or out of range) keeps the list.
         let kept = !pushed || matches!(input_se, Some((3, _)));
         if let Some((next, fresh)) = page
             && page_survives(bound, pushed, kept)
@@ -2991,6 +3412,8 @@ impl CampStyleWindow {
             }
             card.accumulate(sync);
         }
+        self.run_select_list(SelectList::Now);
+        self.run_select_list(SelectList::Friends);
     }
 
     pub fn set_parameter(&mut self, param: Option<&super::window::WindowParam>) {
@@ -3066,7 +3489,21 @@ impl CampStyleWindow {
         let row = self.program?;
         let card = self.card?;
         let art = super::camp_windows::card(row.window, variant)?;
-        let component_clock = if self.card_exiting {
+        let deleted = self.party_deleted_clocks(panel);
+        // A deleted list is gone once its exit ends.
+        if let Some((exit, _)) = deleted
+            && self
+                .paf_durations
+                .get(usize::from(variant))
+                .copied()
+                .flatten()
+                .is_none_or(|paf| exit >= f32::from(paf.exit))
+        {
+            return None;
+        }
+        let component_clock = if let Some((exit, _)) = deleted {
+            exit
+        } else if self.card_exiting {
             f32::from_bits(self.card_exit_clock_bits)
         } else {
             match panel {
@@ -3092,9 +3529,21 @@ impl CampStyleWindow {
             self.party_len,
             cursor_row,
         );
-        state.exiting = self.card_exiting
+        state.exiting = deleted.is_some()
+            || self.card_exiting
             || (panel == Some(super::camp_windows::PartyPanel::Confirm)
                 && self.party_confirm_exiting);
+        // A deleted card's entry clock stops where it stood; its exit plays
+        // on from there.
+        if let Some((_, entry)) = deleted {
+            state.set_entry_clock(entry);
+        } else if state.exiting {
+            state.set_entry_clock(match panel {
+                Some(super::camp_windows::PartyPanel::Info) => self.party_info_clock(),
+                Some(super::camp_windows::PartyPanel::Confirm) => self.party_confirm_clock(),
+                _ => card.clock(),
+            });
+        }
         if row.window == 13 || row.window == 20 {
             let (page, first) = self.selector_page();
             state.selector_candidate_len = u8::try_from(
@@ -3121,9 +3570,23 @@ impl CampStyleWindow {
                 self.party_sort_press_clock(),
             );
             state.set_party_cursor_clock(self.party_cursor_clock());
+            state.set_party_arrow_clock(if self.card_exiting {
+                f32::from_bits(self.card_exit_clock_bits)
+            } else {
+                card.clock()
+            });
+            if super::camp_windows::now_list_card(row.window, variant) {
+                state.set_select_paf(self.now_list_select.started());
+            } else if super::camp_windows::friends_list_card(row.window, variant) {
+                state.set_select_paf(self.friends_select.started());
+                state.list_hand = Some(self.friends_hand);
+            }
             state.info = self.party_character_info(self.selected_info_character());
             if panel == Some(super::camp_windows::PartyPanel::Confirm) {
-                state.visible &= self.party_focus == super::camp_windows::PartyFocus::Confirm;
+                // After Yes no live prompt is left.
+                state.visible &= self.party_focus == super::camp_windows::PartyFocus::Confirm
+                    && self.party_handoff != Some(PartyHandoff::Finish)
+                    && self.party_lists_exit.is_none();
             }
         }
         Some(state)
@@ -3272,10 +3735,25 @@ impl CampStyleWindow {
                 })
                 .flatten(),
         ];
+        // Deleted, each child's exit plays on from where its entry stood.
+        let entered = |card: Option<super::camp_windows::CampCardState>, own: f32| {
+            card.map(|mut card| {
+                if card.exiting {
+                    card.set_entry_clock(own);
+                }
+                card
+            })
+        };
         [
-            prompt,
-            from_sheet(member, children.member_face),
-            from_sheet(joiner, children.joiner_face),
+            entered(prompt, children.prompt_clock()),
+            entered(
+                from_sheet(member, children.member_face),
+                children.member_clock(),
+            ),
+            entered(
+                from_sheet(joiner, children.joiner_face),
+                children.joiner_clock(),
+            ),
             arrow,
         ]
     }
@@ -3315,6 +3793,22 @@ impl CampStyleWindow {
             .copied()
             .unwrap_or(0);
         let info_character = self.selected_info_character();
+        // The deleted prompts still exiting, oldest first, then the live one,
+        // in the order they were made.
+        let exits: Vec<_> = self
+            .party_prompt_exits
+            .iter()
+            .flatten()
+            .filter_map(|exit| self.party_prompt_exit_card(*exit))
+            .collect();
+        let skip = exits.len().saturating_sub(2);
+        let live = self.camp_card_for(
+            PARTY_SELECT_CONFIRM_VARIANT,
+            Some(PartyPanel::Confirm),
+            0,
+            self.party_confirm_cursor,
+        );
+        let mut prompts = exits.into_iter().skip(skip).map(Some).chain([live]);
         [
             self.camp_card_for(
                 PARTY_SELECT_CURRENT_PARTY_VARIANT,
@@ -3344,14 +3838,9 @@ impl CampStyleWindow {
                 card.face = self.party_info_face.shown(&self.face_sheet);
                 card
             }),
-            self.camp_card_for(
-                PARTY_SELECT_CONFIRM_VARIANT,
-                Some(PartyPanel::Confirm),
-                0,
-                self.party_confirm_cursor,
-            ),
-            None,
-            None,
+            prompts.next().flatten(),
+            prompts.next().flatten(),
+            prompts.next().flatten(),
         ]
     }
 
@@ -3439,7 +3928,7 @@ impl CampStyleWindow {
     /// select 13, the event chr in/out list and confirm 20, the event item
     /// lists 24) go through the camp cursor
     /// ([`super::list_navigation::camp_cursor_input`]); window 20's notices
-    /// test the manager's copy of new-press Cross (0x4000), the same Cross
+    /// test the manager's copy of new-press confirm, the same confirm
     /// that push names. The warp window takes the free cursor's unmasked
     /// words. The cards read the words themselves ([`CardPad`]), so they get
     /// no push here.
@@ -3457,11 +3946,11 @@ impl CampStyleWindow {
 
     /// The warp push chains on the free cursor's words. A town or castle base:
     /// the castle (region 2) tests new-press Up, new-press Down, then the
-    /// repeat Up/Down, and only otherwise reaches the base display (Circle or
-    /// R1 leaves, else L1 snaps home). The world display tests Circle, else
-    /// Cross, else R1 or L1, R1 first.
+    /// repeat Up/Down, and only otherwise reaches the base display (its close
+    /// buttons leave, else its shortcut snaps home, [`crate::pad::map_buttons`]).
+    /// The world display tests cancel, else confirm, else R1 or L1, R1 first.
     fn warp_pad_input(&self, pressed: u16, repeated: u16) -> Option<WindowInput> {
-        use crate::pad::{CIRCLE, CROSS, DOWN, L1, R1, UP};
+        use crate::pad::{DOWN, L1, R1, UP};
         if self.warp_base.is_some() {
             if self.warp_region == Some(2) {
                 for word in [pressed, repeated] {
@@ -3473,17 +3962,18 @@ impl CampStyleWindow {
                     }
                 }
             }
-            return if pressed & (CIRCLE | R1) != 0 {
+            let (close, jump) = crate::pad::map_buttons();
+            return if pressed & close != 0 {
                 Some(WindowInput::Cancel)
-            } else if pressed & L1 != 0 {
+            } else if pressed & jump != 0 {
                 Some(WindowInput::PreviousTab)
             } else {
                 None
             };
         }
-        if pressed & CIRCLE != 0 {
+        if pressed & crate::pad::cancel_button() != 0 {
             Some(WindowInput::Cancel)
-        } else if pressed & CROSS != 0 {
+        } else if pressed & crate::pad::confirm_button() != 0 {
             Some(WindowInput::Confirm)
         } else if pressed & R1 != 0 {
             Some(WindowInput::NextTab)
@@ -3514,7 +4004,7 @@ impl CampStyleWindow {
         self.closed_by_policy = true;
         // Eligibility is decided before this helper is called. Once due,
         // press the button the class itself reads. This also preserves direct
-        // skip-button probes for card dwell classes, whose real Cross shortcut
+        // skip-button probes for card dwell classes, whose real confirm shortcut
         // exists even though auto-confirm does not target them.
         self.win_run(sync, self.session_input(), se);
         self.closed_by_policy = true;
@@ -4218,3 +4708,7 @@ mod tests;
 #[cfg(test)]
 #[path = "../../tests/unit/message/window_camp/pad_word_tests.rs"]
 mod pad_word_tests;
+
+const fn friends_hand() -> crate::world::camp_equipment::EquipmentScrollHand {
+    crate::world::camp_equipment::EquipmentScrollHand::with_span(288)
+}

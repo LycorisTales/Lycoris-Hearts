@@ -41,6 +41,7 @@ fn pending_stop(controller: &mut BgmController, packed: u32, order: u32) -> io::
                     id: 1,
                     packed,
                     positional: false,
+                    in_world: true,
                     spatial: None,
                     reverb: 0,
                     params: SeParams {

@@ -59,6 +59,7 @@ impl NativeSoundWork for RebindProbe {
                 pcm,
                 alternate_pcm: Default::default(),
                 speech_pcm: None,
+                felt_pcm: None,
                 sounding_se: 0,
                 sounding_voice: 0,
                 writes: Arc::from([]),

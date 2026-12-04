@@ -6,12 +6,21 @@ rust-version.workspace = true
 publish.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_SystemInformation", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_SystemInformation", "Win32_UI_WindowsAndMessaging"] }
 # `present_hold`: the DirectX 12 surface's present interval.
 wgpu = { version = "30.0.1", default-features = false, features = ["dx12", "vulkan"] }
 
+[target.'cfg(unix)'.dependencies]
+# `network`: the interface list.
+libc = "0.2"
+
 [target.'cfg(target_os = "android")'.dependencies]
 # `present_hold`: the Vulkan surface's present hold.
+wgpu = { version = "30.0.1", default-features = false, features = ["vulkan"] }
+
+[target.'cfg(not(target_vendor = "apple"))'.dependencies]
+# `capacity`: Vulkan's memory budget for the graphics device.
+ash = "0.38"
 wgpu = { version = "30.0.1", default-features = false, features = ["vulkan"] }
 
 [target.'cfg(target_vendor = "apple")'.dependencies]

@@ -2783,6 +2783,7 @@ fn archive_executable(root: &Path) -> ExecutableInfo {
                 ));
             }
         } else {
+            evict_archived_builds(&builds, &hash, source_metadata.len(), EXECUTABLE_BUDGET)?;
             if retained_bytes(root, true)?.saturating_add(source_metadata.len()) > EXECUTABLE_BUDGET
             {
                 return Err(io::Error::other(
@@ -2819,6 +2820,45 @@ fn archive_executable(root: &Path) -> ExecutableInfo {
         info.error = Some(error.to_string());
     }
     info
+}
+
+/// Make room for a new build's `needed` bytes: archived builds other than
+/// `keep` go, oldest archive first, until the archive fits the budget. Their
+/// sessions keep their states; only replaying them on their own build ends.
+fn evict_archived_builds(builds: &Path, keep: &str, needed: u64, budget: u64) -> io::Result<()> {
+    let mut archived = Vec::new();
+    let mut total = 0u64;
+    for entry in fs::read_dir(builds)? {
+        let path = entry?.path();
+        if ensure_directory(&path).is_err() {
+            continue;
+        }
+        let archive = path.join(ARCHIVED_EXECUTABLE);
+        let Ok(metadata) = ordinary_file(&archive) else {
+            continue;
+        };
+        total = total.saturating_add(metadata.len());
+        if path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy() == keep)
+        {
+            continue;
+        }
+        let modified = metadata
+            .modified()
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        archived.push((modified, path, archive, metadata.len()));
+    }
+    archived.sort_by_key(|(modified, ..)| *modified);
+    for (_, path, archive, bytes) in archived {
+        if total.saturating_add(needed) <= budget {
+            break;
+        }
+        fs::remove_file(&archive)?;
+        let _ = fs::remove_dir(&path);
+        total = total.saturating_sub(bytes);
+    }
+    Ok(())
 }
 
 fn identity_hash(identity: &str) -> Option<&str> {

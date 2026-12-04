@@ -23,6 +23,43 @@ pub struct CampPartyCard {
     pub ailment: u8,
 }
 
+impl CampPartyCard {
+    /// `character`'s card from their record; `flags` say which skills are known.
+    pub fn from_record(
+        character: u16,
+        bytes: &[u8; 0x84],
+        flags: &crate::flags::EventFlags,
+        leader: bool,
+    ) -> Self {
+        let max_hp = super::party_i32(bytes, 0x04)
+            .saturating_add(super::party_i32(bytes, 0x08))
+            .clamp(0, super::party_i32(bytes, 0x0c).max(0)) as u32;
+        let skill = u32::from(bytes[0x58]);
+        Self {
+            character,
+            name_words: std::array::from_fn(|index| {
+                u16::from_le_bytes([bytes[0x2c + index * 2], bytes[0x2d + index * 2]])
+            }),
+            level: bytes[0x25],
+            experience_group: (bytes[0x11] >> 1) & 3,
+            total_experience: super::party_i32(bytes, 0x50),
+            hp: super::party_i32(bytes, 0).max(0) as u32,
+            max_hp,
+            skill: if (1..=39).contains(&skill) {
+                skill as u16
+            } else {
+                0
+            },
+            skill_rank: bytes[0x59].min(5),
+            skill_known: (1..=39).contains(&skill)
+                && (0..3).any(|flag| flags.get(1800 + 3 * (skill - 1) + flag)),
+            face_variant: bytes[0x77],
+            leader,
+            ailment: bytes[0x54],
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampPresentation {
     /// Preserve all five configured slots; the page chooses visible slots.
@@ -86,34 +123,12 @@ impl super::World {
                 return None;
             }
             let person = seed.state.people.get(u32::from(character))?;
-            let bytes = person.prefix();
-
-            let max_hp = super::party_i32(bytes, 0x04)
-                .saturating_add(super::party_i32(bytes, 0x08))
-                .clamp(0, super::party_i32(bytes, 0x0c).max(0)) as u32;
-            let skill = u32::from(bytes[0x58]);
-            Some(CampPartyCard {
+            Some(CampPartyCard::from_record(
                 character,
-                name_words: std::array::from_fn(|index| {
-                    u16::from_le_bytes([bytes[0x2c + index * 2], bytes[0x2d + index * 2]])
-                }),
-                level: bytes[0x25],
-                experience_group: (bytes[0x11] >> 1) & 3,
-                total_experience: super::party_i32(bytes, 0x50),
-                hp: super::party_i32(bytes, 0).max(0) as u32,
-                max_hp,
-                skill: if (1..=39).contains(&skill) {
-                    skill as u16
-                } else {
-                    0
-                },
-                skill_rank: bytes[0x59].min(5),
-                skill_known: (1..=39).contains(&skill)
-                    && (0..3).any(|flag| seed.state.flags.get(1800 + 3 * (skill - 1) + flag)),
-                face_variant: bytes[0x77],
-                leader: character == leader_character,
-                ailment: bytes[0x54],
-            })
+                person.prefix(),
+                &seed.state.flags,
+                character == leader_character,
+            ))
         });
         Some(CampPresentation {
             party,

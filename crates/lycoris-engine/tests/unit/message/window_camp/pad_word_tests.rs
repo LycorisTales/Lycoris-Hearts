@@ -90,12 +90,14 @@ fn a_message_box_and_the_party_selector_both_take_one_cross() {
         manager.set_held_pad(CROSS);
         manager.run(23, 1.0, derived, None);
         assert_eq!(box_stage_of(&manager), box_stage::CLOSING, "{derived:?}");
+        assert_eq!(sounds_of(&mut manager, PARTY), vec![1], "{derived:?}");
+        manager.set_held_pad(0);
+        manager.run(24, 1.0, None, None);
         assert_eq!(
             camp(&manager, PARTY).party_focus,
             PartyFocus::Friends,
             "{derived:?}"
         );
-        assert_eq!(sounds_of(&mut manager, PARTY), vec![1], "{derived:?}");
     }
 }
 
@@ -110,19 +112,21 @@ fn party_selector_sorts_and_decides_on_one_runs_words() {
     manager.run(23, 1.0, None, None);
     let window = camp(&manager, PARTY);
     assert_eq!(window.party_sort_mode, (mode + 7) % 8, "L1 sorts back one");
-    assert_eq!(window.party_focus, PartyFocus::Friends, "Cross took slot 1");
     assert_eq!(
         sounds_of(&mut manager, PARTY),
         vec![0, 1],
         "sort, then decide"
     );
+    manager.run(24, 1.0, None, None);
+    assert_eq!(camp(&manager, PARTY).party_focus, PartyFocus::Friends);
 
     let mut manager = party_manager(false);
     manager.set_save_load_pad(DOWN | CROSS, DOWN | CROSS);
     manager.run(23, 1.0, None, None);
     let window = camp(&manager, PARTY);
     assert_eq!((window.party_cursor, window.party_edit_slot), (1, 1));
-    assert_eq!(window.party_focus, PartyFocus::Friends);
+    manager.run(24, 1.0, None, None);
+    assert_eq!(camp(&manager, PARTY).party_focus, PartyFocus::Friends);
 }
 
 /// (c) The current-party cursor moves on the repeat word: the first

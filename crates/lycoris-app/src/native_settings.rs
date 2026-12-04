@@ -38,6 +38,9 @@ pub(crate) enum NativeSettingsAction {
     /// Mods: create the mods folder and show it in Explorer or Finder (on
     /// iOS only create it, for the Files app).
     OpenModsFolder,
+    /// Upscaled Textures: carry out a change, confirmed where it restarts
+    /// the loaded game.
+    ApplyUpscaled(screens::UpscaledChange),
     /// Mods' restart prompt, Yes: write the switches, close Settings and
     /// load the current game again from the beginning.
     RestartForMods,
@@ -57,6 +60,8 @@ pub(crate) struct NativeSettingsContext<'a> {
     /// painted that much larger about the frame's centre.
     pub art_extent: [f32; 2],
     pub source: Option<&'a Path>,
+    /// The loaded game's upscaled textures on disk, `None` with no game.
+    pub upscaled_disk: Option<crate::upscaled::DiskUse>,
     pub audio_devices: &'a [String],
     pub audio_output_status: Option<&'a str>,
     pub pending_restart: &'a [SettingId],
@@ -85,6 +90,7 @@ impl Default for NativeSettingsContext<'_> {
             art: None,
             art_extent: [1.0; 2],
             source: None,
+            upscaled_disk: None,
             audio_devices: &[],
             audio_output_status: None,
             pending_restart: &[],
@@ -779,6 +785,10 @@ pub(crate) enum RowAction {
     ChangeGame,
     /// Mods' Open Mods Folder.
     OpenModsFolder,
+    /// Upscaled Textures' Rebuild or Remove.
+    Upscaled(screens::UpscaledChange),
+    /// The restart prompt's Restart: carry the change out.
+    ConfirmUpscaled(screens::UpscaledChange),
     /// Mods' restart prompt: Yes restarts the game with the switches.
     RestartForMods,
     /// Mods' restart prompt: No drops the switches.
@@ -2387,7 +2397,20 @@ impl NativeSettings {
         use crate::settings_audio::MenuSound;
         let page = self.current().clone();
         self.publish(&page, None);
-        self.paint(ui, map, [82.0, 30.0], &page.page.title(), 40.0, 470.0, 255);
+        // Where the option windows have their title.
+        let [title_x, title_y] = self
+            .artwork
+            .as_ref()
+            .map_or(screens::TITLE_AT, |artwork| artwork.layout().option_title);
+        self.paint(
+            ui,
+            map,
+            [title_x, title_y],
+            &page.page.title(),
+            40.0,
+            330.0,
+            255,
+        );
         let mut rows = self.rows(session, controls, devices, context);
         let count = rows.len();
         if let Focus::Row(index) = self.current().focus {
@@ -2500,15 +2523,42 @@ impl NativeSettings {
             } else {
                 215
             };
-            self.paint(
-                ui,
-                map,
-                [208.0, top],
-                &row.label,
-                if bindings { 26.0 } else { 32.0 },
-                if bindings { 195.0 } else { 237.0 },
-                alpha,
-            );
+            // A pad button the game's font has a glyph for is shown as it.
+            let glyph = match &row.action {
+                RowAction::Binding(binding) => match binding.target {
+                    crate::game_settings::BindingEditTarget::Simple(
+                        crate::game_settings::Ps2Target::Button(button),
+                    ) => button.glyph_word(),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let text_alpha = self.text_alpha(alpha);
+            let drawn = glyph.is_some_and(|word| {
+                self.artwork
+                    .as_mut()
+                    .filter(|art| !art.host_latin())
+                    .is_some_and(|artwork| {
+                        artwork.paint_pad_glyph(
+                            ui.painter(),
+                            map.point(208.0, top + 1.0),
+                            word,
+                            map.height(26.0),
+                            text_alpha,
+                        )
+                    })
+            });
+            if !drawn {
+                self.paint(
+                    ui,
+                    map,
+                    [208.0, top],
+                    &row.label,
+                    if bindings { 26.0 } else { 32.0 },
+                    if bindings { 195.0 } else { 237.0 },
+                    alpha,
+                );
+            }
             let response = ui.interact(
                 map.rect(201.0, top + 3.0, 424.0, 29.0),
                 ui.id().with(("settings-row", index)),
@@ -2622,7 +2672,9 @@ impl NativeSettings {
                 }
             }
         }
-        if page.first_row > 0 || rows.len() > PAGE_ROWS {
+        let paged = page.first_row > 0 || rows.len() > PAGE_ROWS;
+        // Binding lists scroll with the cursor and wheel, with no page count.
+        if paged && !bindings {
             let page_number = page.first_row / PAGE_ROWS + 1;
             let pages = rows.len().div_ceil(PAGE_ROWS);
             self.paint(
@@ -2649,20 +2701,21 @@ impl NativeSettings {
                 self.current_mut().focus = Focus::Row(next);
                 sound(actions, MenuSound::Cursor);
             }
-            if armed
-                && !controls.blocks_close()
-                && ui.input(|input| input.smooth_scroll_delta.y != 0.0)
-            {
-                let direction = ui.input(|input| {
-                    if input.smooth_scroll_delta.y > 0.0 {
-                        -1
-                    } else {
-                        1
-                    }
-                });
-                self.move_focus(direction, count);
-                sound(actions, MenuSound::Cursor);
-            }
+        }
+        if paged
+            && armed
+            && !controls.blocks_close()
+            && ui.input(|input| input.smooth_scroll_delta.y != 0.0)
+        {
+            let direction = ui.input(|input| {
+                if input.smooth_scroll_delta.y > 0.0 {
+                    -1
+                } else {
+                    1
+                }
+            });
+            self.move_focus(direction, count);
+            sound(actions, MenuSound::Cursor);
         }
         let mut help = String::new();
         if let Focus::Row(index) = self.current().focus
@@ -2696,7 +2749,7 @@ impl NativeSettings {
         direction: i32,
         session: &mut SettingsSession,
         controls: &mut ControlsEditor,
-        _devices: &[ControllerDeviceView],
+        devices: &[ControllerDeviceView],
         context: &NativeSettingsContext<'_>,
         confirm: bool,
         actions: &mut Vec<NativeSettingsAction>,
@@ -2897,6 +2950,35 @@ impl NativeSettings {
             RowAction::OpenModsFolder if confirm => {
                 actions.push(NativeSettingsAction::OpenModsFolder);
                 sound(actions, MenuSound::Confirm);
+            }
+            RowAction::Upscaled(change) if confirm => {
+                // A change that restarts the loaded game, or deletes its
+                // cache, is confirmed first.
+                if change.restarts(context.source.is_some())
+                    || *change == screens::UpscaledChange::Remove
+                {
+                    self.push_option(
+                        OptionId::UpscaledRestart(*change),
+                        session,
+                        devices,
+                        context,
+                    );
+                } else {
+                    actions.push(NativeSettingsAction::ApplyUpscaled(*change));
+                }
+                sound(actions, MenuSound::Confirm);
+            }
+            RowAction::ConfirmUpscaled(change) if confirm => {
+                let restarts = change.restarts(context.source.is_some());
+                actions.push(NativeSettingsAction::ApplyUpscaled(*change));
+                sound(actions, MenuSound::Confirm);
+                // A change that leaves the game running returns to the
+                // option it was chosen from.
+                if !restarts {
+                    self.nested.pop();
+                    self.input_armed = false;
+                    actions.push(NativeSettingsAction::BlockInputUntilRelease);
+                }
             }
             RowAction::RestartForMods if confirm => {
                 actions.push(NativeSettingsAction::RestartForMods);
@@ -3325,6 +3407,114 @@ mod tests {
                 .iter()
                 .all(|row| !row.comment.english().is_empty())
         );
+    }
+    /// Upscaled Textures is off until chosen, changes nothing by itself
+    /// with no game loaded, and asks before a change restarts a loaded one.
+    #[test]
+    fn upscaled_textures_start_off_and_a_restart_is_confirmed() {
+        use screens::UpscaledChange as C;
+        let mut session = session();
+        assert!(!session.draft.app.upscaled_textures.enabled());
+        assert_eq!(
+            crate::config::UpscaledTextures::parse("ask"),
+            None,
+            "the retired first-load question is no setting"
+        );
+        // With no game loaded nothing restarts: On is only stored.
+        for change in [C::On, C::Off, C::Rebuild, C::Remove] {
+            assert!(!change.restarts(false));
+        }
+        assert!(C::Rebuild.restarts(true));
+        let context = NativeSettingsContext::default();
+        let mut controls = ControlsEditor::default();
+        let applied = screens::choose(
+            OptionId::UpscaledTextures,
+            0,
+            &mut session,
+            &mut controls,
+            &[],
+            &context,
+        );
+        assert!(applied.open.is_none());
+        assert!(session.draft.app.upscaled_textures.enabled());
+        // On needs a game: it prepares the loaded one. Rebuild and Remove
+        // are offered only for a game that has a cache.
+        let window = screens::option_window(OptionId::UpscaledTextures, &session, &[], &context);
+        assert_eq!(
+            window
+                .rows
+                .iter()
+                .map(|row| row.enabled)
+                .collect::<Vec<_>>(),
+            [false, true]
+        );
+        assert_eq!(window.rows[0].comment.english(), "Load a game first.");
+        let cached = NativeSettingsContext {
+            source: Some(std::path::Path::new("game.iso")),
+            upscaled_disk: Some(crate::upscaled::DiskUse {
+                held: 3 * 1024 * 1024 * 1024,
+                to_prepare: 0,
+            }),
+            ..NativeSettingsContext::default()
+        };
+        let window = screens::option_window(OptionId::UpscaledTextures, &session, &[], &cached);
+        assert_eq!(window.rows.len(), 4);
+        let remove =
+            screens::option_window(OptionId::UpscaledRestart(C::Remove), &session, &[], &cached);
+        assert_eq!(
+            remove.rows[0].comment.english(),
+            "Delete the upscaled textures, freeing 3.0 GB of disk space."
+        );
+        // On says what it does; with a game loaded that still draws its own
+        // textures, it also says they are not prepared. Off never does.
+        let loaded = NativeSettingsContext {
+            source: Some(std::path::Path::new("game.iso")),
+            ..NativeSettingsContext::default()
+        };
+        let window = screens::option_window(OptionId::UpscaledTextures, &session, &[], &loaded);
+        assert!(window.rows.iter().all(|row| row.enabled));
+        assert_eq!(
+            window.rows[0].comment.english(),
+            "Sharper textures and text. Not prepared for this game yet."
+        );
+        session.draft.app.upscaled_textures = crate::config::UpscaledTextures::Off;
+        let window = screens::option_window(OptionId::UpscaledTextures, &session, &[], &loaded);
+        assert_eq!(
+            window.rows[0].comment.english(),
+            "Sharper textures and text."
+        );
+        assert_eq!(
+            window.rows[1].comment.english(),
+            "Original textures and text."
+        );
+        let prompt = screens::option_window(
+            OptionId::UpscaledRestart(C::Rebuild),
+            &session,
+            &[],
+            &context,
+        );
+        assert!(matches!(
+            prompt.rows[..],
+            [
+                screens::OptionRow {
+                    kind: OptionKind::Command(RowAction::ConfirmUpscaled(C::Rebuild)),
+                    ..
+                },
+                screens::OptionRow {
+                    kind: OptionKind::Command(RowAction::KeepPlaying),
+                    ..
+                },
+            ]
+        ));
+        // Worded as the mods' restart prompt.
+        assert_eq!(prompt.rows[0].label.english(), "Yes");
+        assert_eq!(
+            prompt.rows[0].comment.english(),
+            "Restart the game and prepare the upscaled textures again. They take about 9.0 GB of \
+             disk space. Any unsaved progress will be lost."
+        );
+        assert_eq!(prompt.rows[1].label.english(), "No");
+        assert_eq!(prompt.rows[1].comment.english(), "Undo the change.");
     }
     /// Restore Defaults is Game's last row, game or not, and opens a window
     /// like the others: Yes restores, No goes back, each with its line.

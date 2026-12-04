@@ -1,5 +1,6 @@
 use super::*;
 use CampCursorPoint::*;
+use lycoris_engine::pad::CROSS;
 
 fn drawn(tick: u64, page: CampPage, current: CampCursorPoint) -> CampTargets {
     CampTargets {

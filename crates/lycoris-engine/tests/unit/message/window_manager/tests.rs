@@ -150,6 +150,9 @@ fn shop_and_gramophone_close_poll_reaches_minus_one_before_script_stop() {
         manager.send(0, 7, 11, None);
         step(&mut manager, 1, 20.0, None);
         manager.run(2, 1.0, Some(WindowInput::Cancel), None);
+        // The manager runs before its list, so it answers the list's
+        // Circle a Run later.
+        step(&mut manager, 2, 1.0, None);
         manager.send(2, 7, message::PUBLISH_RESULT, None);
         assert_eq!(manager.result, 1, "cancel requests close");
         manager.send(3, 7, 12, None);
@@ -217,6 +220,9 @@ fn party_selector_publishes_and_commits_a_changed_party() {
         step(&mut manager, 8, 1.0, None);
     }
     manager.send(9, 13, message::PUBLISH_RESULT, None);
+    assert_eq!(manager.result, 0);
+    step(&mut manager, 9, 1.0, None);
+    manager.send(10, 13, message::PUBLISH_RESULT, None);
     assert_eq!(manager.result, 1, "the party change is reported");
     assert_eq!(manager.take_party_change(), Some([1, 4, 3, 0, 99]));
     assert_eq!(manager.take_party_change(), None, "commit is one-shot");
@@ -559,7 +565,8 @@ fn lottery_card_is_not_starved_by_an_earlier_window() {
 
 /// The scene deletes a window whose Run answers non-zero. The item-get
 /// window answers 1 in the Run its exit animation ends with no failure talk,
-/// and in the Run after the failure talk ended (state 4).
+/// and in the Run after the failure talk ended (state 4). The card closes
+/// itself on Confirm; the failure talk follows only that close.
 #[test]
 fn a_finished_item_get_card_leaves_the_list_in_the_run_it_finishes() {
     use crate::message::field_item_get::TRANSITION_FRAMES;
@@ -575,8 +582,8 @@ fn a_finished_item_get_card_leaves_the_list_in_the_run_it_finishes() {
         manager.resolve_item_get_grant(granted);
         assert!(manager.send(0, 10, message::OPEN, None));
         manager.run(1, TRANSITION_FRAMES, None, None);
-        assert!(manager.send(1, 10, message::CLOSE, None));
-        manager.run(2, TRANSITION_FRAMES - 1.0, None, None);
+        manager.run(2, 1.0, Some(WindowInput::Confirm), None);
+        manager.run(3, TRANSITION_FRAMES - 1.0, None, None);
         assert!(manager.get(10).is_some(), "the exit is still playing");
         manager.run(3, 1.0, None, None);
         if granted {
@@ -600,6 +607,29 @@ fn a_finished_item_get_card_leaves_the_list_in_the_run_it_finishes() {
         assert_eq!(manager.result, WINDOW_RESULT_ABSENT);
         assert!(!manager.send(6, 10, message::STOP, None));
     }
+}
+
+/// A script CLOSE while the card is up deletes it: its exit plays and the
+/// window ends with it, with no failure talk even when the grant failed.
+#[test]
+fn a_closed_item_get_card_ends_with_its_exit_and_no_failure_talk() {
+    use crate::message::field_item_get::TRANSITION_FRAMES;
+    let mut manager = field_manager();
+    assert!(manager.send(0, 10, message::START, None));
+    let param = WindowParam::ItemGet {
+        abstraction: 0,
+        item: 42,
+    };
+    assert!(manager.send(0, 10, message::SET_PARAMETER, Some(&param)));
+    assert!(manager.take_item_get_grant().is_some());
+    manager.resolve_item_get_grant(false);
+    assert!(manager.send(0, 10, message::OPEN, None));
+    manager.run(1, TRANSITION_FRAMES, None, None);
+    assert!(manager.send(1, 10, message::CLOSE, None));
+    manager.run(2, TRANSITION_FRAMES, None, None);
+    manager.run(3, 1.0, None, None);
+    assert!(!manager.take_item_get_failure_talk());
+    assert!(manager.get(10).is_none());
 }
 
 /// A talk's name command: `cmd[4]` bit 3 sends window 5 START, the parameter

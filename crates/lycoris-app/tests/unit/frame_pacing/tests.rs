@@ -414,8 +414,8 @@ fn pictures_held_back_by_the_screen_start_skipping_within_a_few() {
     let held = std::time::Duration::from_millis(29);
     let mut skip = PictureSkip::default();
     let mut now = Clock::default();
-    // The first picture only starts the clock.
-    let first = PictureSkip::SLOW_SHOWS;
+    // The first picture and the run after it settle.
+    let first = PictureSkip::RUN + PictureSkip::SLOW_SHOWS;
     assert!(show_pictures(&mut skip, &mut now, first, HALF_RATE, held).is_empty());
     let changes = show_pictures(&mut skip, &mut now, 1, HALF_RATE, held);
     assert!(matches!(changes[..], [PictureSkipChange::On { .. }]));
@@ -443,13 +443,13 @@ fn pictures_held_back_by_the_screen_start_skipping_within_a_few() {
 fn a_new_session_measures_afresh() {
     let mut skip = PictureSkip::default();
     let mut now = Clock::default();
-    take_pictures(&mut skip, &mut now, 3 * PictureSkip::RUN + 1, HALF_RATE);
+    take_pictures(&mut skip, &mut now, 4 * PictureSkip::RUN + 1, HALF_RATE);
     assert!(!skip.skipping(), "no gain, so skipping stopped");
     assert!(take_pictures(&mut skip, &mut now, 200, HALF_RATE).is_empty());
     now.epoch = 2;
     now.tick = 0;
     assert_eq!(
-        take_pictures(&mut skip, &mut now, PictureSkip::RUN + 2, HALF_RATE).len(),
+        take_pictures(&mut skip, &mut now, 2 * PictureSkip::RUN + 2, HALF_RATE).len(),
         1
     );
     assert!(skip.skipping());
@@ -475,8 +475,9 @@ fn pictures_taken_on_time_are_never_skipped() {
 fn a_slow_screen_turns_skipping_on_and_every_second_picture_is_unseen() {
     let mut skip = PictureSkip::default();
     let mut now = Clock::default();
-    // The first picture starts the run; the run ends twenty pictures on.
-    assert!(take_pictures(&mut skip, &mut now, PictureSkip::RUN, HALF_RATE).is_empty());
+    // The first picture and the run after it settle; the measured run ends
+    // twenty pictures on.
+    assert!(take_pictures(&mut skip, &mut now, 2 * PictureSkip::RUN, HALF_RATE).is_empty());
     let changes = take_pictures(&mut skip, &mut now, 1, HALF_RATE);
     let [PictureSkipChange::On { ticks_per_second }] = changes[..] else {
         panic!("expected skipping to start, got {changes:?}");
@@ -496,7 +497,7 @@ fn skipping_that_gains_nothing_stops_until_the_window_changes() {
     let mut skip = PictureSkip::default();
     let mut now = Clock::default();
     assert_eq!(
-        take_pictures(&mut skip, &mut now, PictureSkip::RUN + 1, HALF_RATE).len(),
+        take_pictures(&mut skip, &mut now, 2 * PictureSkip::RUN + 1, HALF_RATE).len(),
         1
     );
     // One run of grace, then a run that is no faster.
@@ -508,7 +509,7 @@ fn skipping_that_gains_nothing_stops_until_the_window_changes() {
     assert!(!skip.skipping());
     skip.reset();
     assert_eq!(
-        take_pictures(&mut skip, &mut now, PictureSkip::RUN + 1, HALF_RATE).len(),
+        take_pictures(&mut skip, &mut now, 2 * PictureSkip::RUN + 1, HALF_RATE).len(),
         1
     );
     assert!(skip.skipping());
@@ -530,13 +531,35 @@ fn a_load_or_a_pause_is_not_a_slow_screen() {
 }
 
 #[test]
+fn a_screen_still_coming_up_to_speed_after_a_pause_is_not_a_slow_screen() {
+    let held = std::time::Duration::from_millis(29);
+    let prompt = std::time::Duration::from_millis(2);
+    let mut skip = PictureSkip::default();
+    let mut now = Clock::default();
+    for _ in 0..10 {
+        assert!(
+            show_pictures(&mut skip, &mut now, 3 * PictureSkip::RUN, ON_TIME, prompt).is_empty()
+        );
+        let pause = Pace {
+            micros: 1_000_000,
+            ticks: 1,
+        };
+        assert!(show_pictures(&mut skip, &mut now, 1, pause, held).is_empty());
+        // Held pictures for most of a run while the GPU warms up, then on time.
+        let warming = PictureSkip::RUN - 2;
+        assert!(show_pictures(&mut skip, &mut now, warming, HALF_RATE, held).is_empty());
+    }
+    assert!(!skip.skipping());
+}
+
+#[test]
 fn quick_shows_try_every_picture_again_and_a_failed_try_waits_longer() {
     let quick = std::time::Duration::from_millis(2);
     let slow = std::time::Duration::from_millis(29);
     let mut skip = PictureSkip::default();
     let mut now = Clock::default();
     assert_eq!(skip.shown_after(quick), None);
-    take_pictures(&mut skip, &mut now, PictureSkip::RUN + 1, HALF_RATE);
+    take_pictures(&mut skip, &mut now, 2 * PictureSkip::RUN + 1, HALF_RATE);
     assert!(skip.skipping());
     // A slow show starts the count again.
     for _ in 0..PictureSkip::QUICK_SHOWS - 1 {

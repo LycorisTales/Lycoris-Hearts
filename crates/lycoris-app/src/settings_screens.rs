@@ -95,7 +95,7 @@ pub(crate) const TITLE_AT: [f32; 2] = [291.0, 30.0];
 pub(crate) const COMMENT_AT: [f32; 2] = [156.0, 282.0];
 /// The option comment's line pitch, 0x1C.
 pub(crate) const COMMENT_PITCH: f32 = 28.0;
-pub(crate) const COMMENT_LINES: usize = 3;
+pub(crate) const COMMENT_LINES: usize = 5;
 /// Where a step row's value starts, right of its label.
 pub(crate) const VALUE_OFFSET: f32 = 170.0;
 /// Custom Voices' value column: past "Light Guardsman".
@@ -338,6 +338,71 @@ impl VoiceShortcut {
 /// Rows of the Custom Voices window above the cast: the shortcuts.
 pub(crate) const VOICE_CUSTOM_SHORTCUTS: usize = VoiceShortcut::ALL.len();
 
+/// What an Upscaled Textures row asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpscaledChange {
+    On,
+    Off,
+    Rebuild,
+    Remove,
+}
+
+impl UpscaledChange {
+    /// Whether the change loads the loaded game again: every change to what
+    /// it draws its textures from does, and a rebuild always.
+    pub(crate) fn restarts(self, loaded: bool) -> bool {
+        let drawn = crate::upscaled::active().is_some();
+        loaded
+            && match self {
+                Self::On => !drawn,
+                Self::Off | Self::Remove => drawn,
+                Self::Rebuild => true,
+            }
+    }
+}
+
+/// The Yes and No rows confirming an Upscaled Textures change, with the
+/// disk space it takes or frees where it writes or deletes the cache.
+fn upscaled_confirm_rows(
+    change: UpscaledChange,
+    context: &NativeSettingsContext,
+) -> Vec<OptionRow> {
+    let disk = context.upscaled_disk.unwrap_or(crate::upscaled::DiskUse {
+        held: 0,
+        to_prepare: crate::upscaled::BAKE_BYTES,
+    });
+    let restarts = change.restarts(context.source.is_some());
+    let sized = |key: &str, bytes: u64| {
+        ScreenText::Plain(words::fill(
+            key,
+            &[("size", &crate::upscaled::gigabytes(bytes))],
+        ))
+    };
+    let mut yes = OptionRow::keyed_command(
+        "upscaled_restart.restart",
+        RowAction::ConfirmUpscaled(change),
+    );
+    let mut no = OptionRow::keyed_command("upscaled_restart.keep", RowAction::KeepPlaying);
+    match change {
+        UpscaledChange::On if disk.to_prepare > 0 => {
+            yes.comment = sized("upscaled_restart.prepare_help", disk.to_prepare);
+        }
+        UpscaledChange::Rebuild => {
+            yes.comment = sized("upscaled_restart.rebuild_help", crate::upscaled::BAKE_BYTES);
+        }
+        UpscaledChange::Remove => {
+            yes.comment = if restarts {
+                sized("upscaled_remove.restart_help", disk.held)
+            } else {
+                sized("upscaled_remove.remove_help", disk.held)
+            };
+            no.comment = words::screen("upscaled_remove.keep_help");
+        }
+        _ => {}
+    }
+    vec![yes, no]
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OptionId {
     Screen,
@@ -347,6 +412,11 @@ pub(crate) enum OptionId {
     Resolution,
     AntiAliasing,
     TextureQuality,
+    /// The textures upscaled for the loaded game: on, off, made again or
+    /// removed.
+    UpscaledTextures,
+    /// A change to them that restarts the loaded game: restart, or cancel.
+    UpscaledRestart(UpscaledChange),
     DepthOfField,
     BlackBars,
     SoundMode,
@@ -366,11 +436,15 @@ pub(crate) enum OptionId {
     Controller,
     /// The controller works while the window is not in focus, or not.
     BackgroundInput,
+    /// Which of Cross and Circle confirms in menus.
+    ConfirmButton,
     StickDeadzone,
     BattleCamera,
     TextFont,
     /// What the save and load lists name each save by.
     SavePlaceNames,
+    /// Progress for apps on this device or the local network, or none.
+    DataFeed,
     /// The mods in the mods folder, each with its switch.
     Mods,
     /// Leaving Mods with switches changed while a game is loaded: restart
@@ -394,6 +468,9 @@ impl OptionId {
             Self::Resolution => "resolution.title",
             Self::AntiAliasing => "anti_aliasing.title",
             Self::TextureQuality => "texture_quality.title",
+            Self::UpscaledTextures => "upscaled_textures.title",
+            Self::UpscaledRestart(UpscaledChange::Remove) => "upscaled_remove.title",
+            Self::UpscaledRestart(_) => "upscaled_restart.title",
             Self::DepthOfField => "depth_of_field.title",
             Self::BlackBars => "black_bars.title",
             Self::SoundMode => "sound_mode.title",
@@ -408,9 +485,11 @@ impl OptionId {
             Self::TouchControls => "touch_controls.title",
             Self::Controller => "controller.title",
             Self::BackgroundInput => "background_input.title",
+            Self::ConfirmButton => "confirm_button.title",
             Self::StickDeadzone => "stick_deadzone.title",
             Self::TextFont => "text_font.title",
             Self::SavePlaceNames => "save_place_names.title",
+            Self::DataFeed => "data_feed.title",
             Self::Mods => "mods.title",
             Self::ModsRestart => "mods_restart.title",
             Self::ChangeGame => "change_game.title",
@@ -460,6 +539,7 @@ pub(crate) fn category_rows(
             OptionId::Resolution,
             OptionId::AntiAliasing,
             OptionId::TextureQuality,
+            OptionId::UpscaledTextures,
             OptionId::DepthOfField,
             OptionId::BlackBars,
         ]
@@ -505,6 +585,7 @@ pub(crate) fn category_rows(
             // The touch controls send pad buttons directly: no bindings to
             // remap and no stick to calibrate, only their own rows.
             if game.selected_device.as_deref() == Some(crate::touch_overlay::DEVICE_ID) {
+                rows.push(CategoryRow::option(OptionId::ConfirmButton));
                 rows.push(CategoryRow::option(OptionId::TouchControls));
             } else {
                 rows.extend([
@@ -513,6 +594,7 @@ pub(crate) fn category_rows(
                         Page::SimpleBindings { details: false },
                     ),
                     CategoryRow::option(OptionId::StickDeadzone),
+                    CategoryRow::option(OptionId::ConfirmButton),
                 ]);
                 // A phone or tablet has no window that loses focus.
                 if !crate::touch_overlay::TOUCH_CONTROLS {
@@ -532,6 +614,9 @@ pub(crate) fn category_rows(
                 // With a game or without one: changes apply at the next load.
                 CategoryRow::option(OptionId::Mods),
             ];
+            if !cfg!(target_os = "ios") {
+                rows.insert(3, CategoryRow::option(OptionId::DataFeed));
+            }
             // Back to the startup screen's game list, while a game is up.
             if game_loaded {
                 rows.push(CategoryRow::option(OptionId::ChangeGame));
@@ -859,6 +944,27 @@ pub(crate) fn option_window(
             ],
             on_off(game.background_input),
         ),
+        OptionId::ConfirmButton => {
+            // Each choice names the button it confirms with on the loaded disc.
+            let (default_help, swap_help) = if lycoris_engine::pad::circle_default() {
+                ("confirm_button.circle", "confirm_button.cross")
+            } else {
+                ("confirm_button.cross", "confirm_button.circle")
+            };
+            (
+                vec![
+                    OptionRow {
+                        comment: words::screen(default_help),
+                        ..OptionRow::keyed("confirm_button.default")
+                    },
+                    OptionRow {
+                        comment: words::screen(swap_help),
+                        ..OptionRow::keyed("confirm_button.swap")
+                    },
+                ],
+                Some(usize::from(game.confirm_swapped)),
+            )
+        }
         OptionId::MovieAspect => (
             vec![
                 OptionRow::keyed("movie_aspect.4:3"),
@@ -924,6 +1030,36 @@ pub(crate) fn option_window(
                 *filter == app.texture_filter && *filtering == app.texture_filtering
             }),
         ),
+        OptionId::UpscaledTextures => {
+            // Making the cache again or removing it is offered only for a
+            // loaded game that has one: the cache is the game's own.
+            let held = context
+                .source
+                .and(context.upscaled_disk)
+                .is_some_and(|disk| disk.held > 0);
+            // On prepares the loaded game, so it needs one. On, with a game
+            // loaded that still draws its own textures: its pictures are not
+            // prepared, and the row says so.
+            let mut on = OptionRow::keyed("upscaled_textures.on");
+            if context.source.is_none() {
+                on = on.disabled(Some("upscaled_textures.unavailable_help"));
+            } else if app.upscaled_textures.enabled() && crate::upscaled::active().is_none() {
+                on.comment = words::screen("upscaled_textures.on_unprepared_help");
+            }
+            let mut rows = vec![on, OptionRow::keyed("upscaled_textures.off")];
+            if held {
+                rows.push(OptionRow::keyed_command(
+                    "upscaled_textures.rebuild",
+                    RowAction::Upscaled(UpscaledChange::Rebuild),
+                ));
+                rows.push(OptionRow::keyed_command(
+                    "upscaled_textures.remove",
+                    RowAction::Upscaled(UpscaledChange::Remove),
+                ));
+            }
+            (rows, on_off(app.upscaled_textures.enabled()))
+        }
+        OptionId::UpscaledRestart(change) => (upscaled_confirm_rows(change, context), None),
         OptionId::DepthOfField => (
             vec![
                 OptionRow::keyed("depth_of_field.on"),
@@ -1295,6 +1431,7 @@ pub(crate) fn option_window(
             ],
             Some(usize::from(app.save_place_names.location())),
         ),
+        OptionId::DataFeed => (data_feed_rows(app.data_feed), Some(app.data_feed.index())),
         OptionId::Mods => (mods_rows(&crate::mods_page::view()), None),
         OptionId::ModsRestart => (
             vec![
@@ -1334,10 +1471,48 @@ const MOD_LABEL_CHARS: usize = 26;
 
 /// Mods: Open Mods Folder, then each mod in the folder (in the order they
 /// apply) with its switch, or No Mods Found. A mod's description is its
-/// manifest's own `description`; the comment shows three lines of it, about
-/// 100 characters (roughly 35 to 40 a line), and cuts the rest. A mod that
+/// manifest's own `description`; the comment shows five lines of it, about
+/// 175 characters (roughly 35 to 40 a line), and cuts the rest. A mod that
 /// cannot be read says why instead, and a switched-on mod the last game
 /// load could not apply says so above its description.
+/// Off, This Device and Local Network, each of the last two with the address
+/// the feed listens on (or the port range it will try, while it is not the
+/// one running).
+fn data_feed_rows(setting: crate::config::DataFeedSetting) -> Vec<OptionRow> {
+    let ports = crate::data_feed::PORTS;
+    let status = crate::data_feed::status();
+    let comment = |host: &str, running: bool| match status {
+        crate::data_feed::FeedStatus::Listening(port) if running => words::fill(
+            "data_feed.this_device_help",
+            &[("address", &format!("{host}:{port}"))],
+        ),
+        crate::data_feed::FeedStatus::NoFreePort if running => {
+            words::text("data_feed.no_port_help")
+        }
+        _ => words::fill(
+            "data_feed.this_device_help",
+            &[(
+                "address",
+                &format!("{host}:{}-{}", ports.start(), ports.end()),
+            )],
+        ),
+    };
+    let network_host = crate::data_feed::network_address()
+        .unwrap_or(std::net::Ipv4Addr::UNSPECIFIED)
+        .to_string();
+    vec![
+        OptionRow::keyed("data_feed.off"),
+        OptionRow {
+            comment: ScreenText::Plain(comment("127.0.0.1", !setting.network())),
+            ..OptionRow::keyed("data_feed.this_device")
+        },
+        OptionRow {
+            comment: ScreenText::Plain(comment(&network_host, setting.network())),
+            ..OptionRow::keyed("data_feed.local_network")
+        },
+    ]
+}
+
 fn mods_rows(view: &crate::mods_page::ModsView) -> Vec<OptionRow> {
     let mut rows = Vec::new();
     // iOS cannot open a Files folder: the row creates it and says where it is.
@@ -1452,6 +1627,10 @@ pub(crate) fn choose(
             game.background_input = index == 0;
             edit(SettingId::BackgroundInput);
         }
+        OptionId::ConfirmButton => {
+            game.confirm_swapped = index == 1;
+            edit(SettingId::ConfirmButton);
+        }
         OptionId::MovieAspect => {
             game.movie_aspect = Some(
                 [
@@ -1486,6 +1665,20 @@ pub(crate) fn choose(
                 app.texture_filtering = *filtering;
                 edit(SettingId::TextureFilter);
                 edit(SettingId::TextureSampling);
+            }
+        }
+        OptionId::UpscaledTextures => {
+            let (change, value) = if index == 0 {
+                (UpscaledChange::On, crate::config::UpscaledTextures::On)
+            } else {
+                (UpscaledChange::Off, crate::config::UpscaledTextures::Off)
+            };
+            // A change that restarts the loaded game is confirmed first.
+            if change.restarts(context.source.is_some()) {
+                open = Some(OptionId::UpscaledRestart(change));
+            } else {
+                app.upscaled_textures = value;
+                edit(SettingId::UpscaledTextures);
             }
         }
         OptionId::DepthOfField => {
@@ -1601,6 +1794,14 @@ pub(crate) fn choose(
             };
             edit(SettingId::MessageFont);
         }
+        OptionId::DataFeed => {
+            app.data_feed = match index {
+                1 => crate::config::DataFeedSetting::ThisDevice,
+                2 => crate::config::DataFeedSetting::LocalNetwork,
+                _ => crate::config::DataFeedSetting::Off,
+            };
+            edit(SettingId::DataFeed);
+        }
         OptionId::SavePlaceNames => {
             app.save_place_names = if index == 1 {
                 crate::config::SavePlaceNames::Location
@@ -1616,6 +1817,7 @@ pub(crate) fn choose(
         | OptionId::StickDeadzone
         | OptionId::ChangeGame
         | OptionId::RestoreDefaults
+        | OptionId::UpscaledRestart(_)
         | OptionId::Mods
         | OptionId::ModsRestart
         | OptionId::VoiceCustom

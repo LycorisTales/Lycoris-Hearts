@@ -72,6 +72,7 @@ pub enum SettingId {
     Fullscreen,
     TextureFilter,
     TextureSampling,
+    UpscaledTextures,
     DepthOfField,
     BlackBars,
     AntiAliasing,
@@ -86,6 +87,7 @@ pub enum SettingId {
     AlternateAudioSource,
     ControllerDevice,
     BackgroundInput,
+    ConfirmButton,
     ControlBindings,
     Vibration,
     DualSenseFeedback,
@@ -103,16 +105,18 @@ pub enum SettingId {
     RecordingTracks,
     WaitAllVoices,
     SavePlaceNames,
+    DataFeed,
 }
 
 impl SettingId {
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 40] = [
         Self::AspectRatio,
         Self::KeepEventsFramed,
         Self::MovieAspect,
         Self::Fullscreen,
         Self::TextureFilter,
         Self::TextureSampling,
+        Self::UpscaledTextures,
         Self::DepthOfField,
         Self::BlackBars,
         Self::AntiAliasing,
@@ -127,6 +131,7 @@ impl SettingId {
         Self::AlternateAudioSource,
         Self::ControllerDevice,
         Self::BackgroundInput,
+        Self::ConfirmButton,
         Self::ControlBindings,
         Self::Vibration,
         Self::DualSenseFeedback,
@@ -144,6 +149,7 @@ impl SettingId {
         Self::RecordingTracks,
         Self::WaitAllVoices,
         Self::SavePlaceNames,
+        Self::DataFeed,
     ];
 
     pub const fn stable_id(self) -> &'static str {
@@ -154,6 +160,7 @@ impl SettingId {
             Self::Fullscreen => "screen.fullscreen",
             Self::TextureFilter => "screen.texture_filter",
             Self::TextureSampling => "screen.texture_sampling",
+            Self::UpscaledTextures => "screen.upscaled_textures",
             Self::DepthOfField => "screen.depth_of_field",
             Self::BlackBars => "screen.black_bars",
             Self::AntiAliasing => "screen.anti_aliasing",
@@ -168,6 +175,7 @@ impl SettingId {
             Self::AlternateAudioSource => "sound.alternate_source",
             Self::ControllerDevice => "controls.device",
             Self::BackgroundInput => "controls.background_input",
+            Self::ConfirmButton => "controls.confirm_button",
             Self::ControlBindings => "controls.bindings",
             Self::Vibration => "controls.vibration",
             Self::DualSenseFeedback => "controls.dualsense_feedback",
@@ -185,6 +193,7 @@ impl SettingId {
             Self::RecordingTracks => "application.recording_tracks",
             Self::WaitAllVoices => "application.wait_all_voices",
             Self::SavePlaceNames => "game.save_place_names",
+            Self::DataFeed => "game.data_feed",
         }
     }
 
@@ -196,6 +205,7 @@ impl SettingId {
             | Self::Fullscreen
             | Self::TextureFilter
             | Self::TextureSampling
+            | Self::UpscaledTextures
             | Self::DepthOfField
             | Self::BlackBars
             | Self::AntiAliasing
@@ -210,6 +220,7 @@ impl SettingId {
             | Self::AlternateAudioSource => SettingsTab::Sound,
             Self::ControllerDevice
             | Self::BackgroundInput
+            | Self::ConfirmButton
             | Self::ControlBindings
             | Self::Vibration
             | Self::DualSenseFeedback
@@ -221,7 +232,8 @@ impl SettingId {
             | Self::MessageFontScale
             | Self::MessageFontPath
             | Self::BattleCamera
-            | Self::SavePlaceNames => SettingsTab::Game,
+            | Self::SavePlaceNames
+            | Self::DataFeed => SettingsTab::Game,
             _ => SettingsTab::Application,
         }
     }
@@ -1542,6 +1554,9 @@ fn copy_setting(id: SettingId, source: &SettingsBundle, target: &mut SettingsBun
         }
         SettingId::TextureFilter => target.app.texture_filter = source.app.texture_filter,
         SettingId::TextureSampling => target.app.texture_filtering = source.app.texture_filtering,
+        SettingId::UpscaledTextures => {
+            target.app.upscaled_textures = source.app.upscaled_textures;
+        }
         SettingId::DepthOfField => target.app.depth_of_field = source.app.depth_of_field,
         SettingId::BlackBars => target.app.black_bars = source.app.black_bars,
         SettingId::AntiAliasing => target.app.anti_aliasing = source.app.anti_aliasing,
@@ -1577,6 +1592,7 @@ fn copy_setting(id: SettingId, source: &SettingsBundle, target: &mut SettingsBun
                 source.app.audio.alternate_voice_source.clone()
         }
         SettingId::BackgroundInput => target.game.background_input = source.game.background_input,
+        SettingId::ConfirmButton => target.game.confirm_swapped = source.game.confirm_swapped,
         SettingId::ControllerDevice => {
             target.game.selected_device = source.game.selected_device.clone();
             target.game.controls_initialized = source.game.controls_initialized;
@@ -1624,6 +1640,7 @@ fn copy_setting(id: SettingId, source: &SettingsBundle, target: &mut SettingsBun
             target.game.battle_camera_homing = source.game.battle_camera_homing
         }
         SettingId::SavePlaceNames => target.app.save_place_names = source.app.save_place_names,
+        SettingId::DataFeed => target.app.data_feed = source.app.data_feed,
     }
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::pad::{CIRCLE, CROSS};
 
 fn flags() -> EventFlags {
     EventFlags::from_words([0; 256])
@@ -190,4 +191,102 @@ fn link_list_cross_on_a_high_id_opens_the_rank_window() {
     assert!(flags == before, "only the slot id was written");
     assert_eq!(read_ranks(&flags, 14), [0; 4]);
     assert_eq!(read_ranks(&flags, 0), [-1; 4]);
+}
+
+// The working PAFs queue behind the windows' entry: the navi gives up working
+// (616) when the List opens and takes it back (614) when the List returns,
+// which deletes the List into its exit; the rank window shows 620 once its
+// entry ends. Deleting the page starts the exits; it closes when they end.
+#[test]
+fn link_working_pafs_queue_and_deleted_windows_exit() {
+    let mut flags = flags();
+    let mut link = LinkState::new();
+    press(&mut link, &mut flags, CROSS); // the List, during the entry
+    assert_eq!(link.navi_working_paf(), None);
+    assert_eq!(link.rank_working_paf(), None);
+    link.tick_animation(10.0);
+    assert_eq!(link.navi_working_paf(), Some(NAVI_IDLE_PAF));
+    assert_eq!(link.rank_working_paf(), Some(RANK_IDLE_PAF));
+    press(&mut link, &mut flags, CIRCLE);
+    assert!(link.advance_parent(&mut flags));
+    assert_eq!(link.navi_working_paf(), Some(NAVI_WORKING_PAF));
+    assert_eq!(link.list_exit_clock(), Some(0.0));
+    link.tick_animation(9.0);
+    assert_eq!(link.list_exit_clock(), None);
+    link.delete_windows();
+    assert_eq!(link.closing_clock(), Some(0.0));
+    assert!(!link.closed());
+    link.tick_animation(9.0);
+    assert!(link.closed());
+}
+
+// Deleting the page mid-entry stops each entry where it stood; the exits play
+// on from there.
+#[test]
+fn link_exits_start_from_the_entry_pose_they_cut() {
+    let mut flags = flags();
+    let mut link = LinkState::new();
+    link.tick_animation(4.0);
+    press(&mut link, &mut flags, CROSS); // the List opens
+    link.tick_animation(3.0);
+    let list_entry = link.child_clock();
+    link.delete_windows();
+    assert_eq!(link.list_exit_entry(), list_entry);
+    link.tick_animation(5.0);
+    assert_eq!(link.base_clock(), 7.0);
+    assert_eq!(link.child_clock(), list_entry);
+    assert_eq!(link.closing_clock(), Some(5.0));
+}
+
+// A rank row's select (600 for userdata 1) and deselect (608) PAFs queue in the
+// rank window; once both have played out they cancel and leave the queue.
+#[test]
+fn link_rank_row_select_and_deselect_queue_then_cancel() {
+    let mut flags = flags();
+    let mut link = LinkState::new();
+    link.tick_animation(10.0); // the entry and the init 620 have played
+    link.stage = LinkStage::Rank;
+    link.rank_cursor = 0;
+    press(&mut link, &mut flags, CROSS);
+    assert_eq!(link.rank_row_pafs(), vec![(600u16, 0.0f32)]);
+    press(&mut link, &mut flags, CIRCLE); // deselect, behind the select
+    assert_eq!(link.rank_row_pafs(), vec![(600u16, 0.0f32)]);
+    link.tick_animation(7.0);
+    assert_eq!(link.rank_row_pafs(), vec![(600u16, 7.0f32), (608, 0.0)]);
+    link.tick_animation(7.0);
+    assert!(link.rank_row_pafs().is_empty());
+}
+
+// Each replaced rank diagram plays its own four-frame exit: two refreshes a
+// frame apart keep both exits, and deleting the page adds the current one.
+#[test]
+fn link_rank_diagram_exits_overlap_until_each_ends() {
+    let mut flags = flags();
+    write_bits(&mut flags, SLOT_FIRST_FLAG, 8, 1);
+    write_bits(&mut flags, SLOT_FIRST_FLAG + 8, 8, 2);
+    let mut link = LinkState::from_flags(&flags);
+    link.tick_animation(10.0); // the entry and the init 620 have played
+    assert_eq!(link.diagram_id, Some(1));
+    let exits = |link: &LinkState| {
+        link.diagram_exits()
+            .iter()
+            .map(|exit| (exit.id, exit.clock(), exit.entry()))
+            .collect::<Vec<_>>()
+    };
+    link.run_input(0, UP, 4, &mut flags).unwrap(); // slot 1
+    link.tick_animation(1.0);
+    assert_eq!(link.diagram_id, Some(2));
+    link.run_input(0, LEFT, 4, &mut flags).unwrap(); // back to slot 0
+    link.tick_animation(1.0);
+    assert_eq!(link.diagram_id, Some(1));
+    assert_eq!(exits(&link), vec![(1, 2.0, 1.0), (2, 1.0, 2.0)]);
+    link.delete_windows();
+    assert_eq!(
+        exits(&link),
+        vec![(1, 2.0, 1.0), (2, 1.0, 2.0), (1, 0.0, 1.0)]
+    );
+    link.tick_animation(2.0);
+    assert_eq!(exits(&link), vec![(2, 3.0, 2.0), (1, 2.0, 1.0)]);
+    link.tick_animation(2.0);
+    assert!(exits(&link).is_empty());
 }

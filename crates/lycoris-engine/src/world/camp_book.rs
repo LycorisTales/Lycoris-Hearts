@@ -6,7 +6,7 @@
 //! hidden, the cursor is held and the view is created: page 0, texture files
 //! 0x2B..0x2D into slots 13..15, talk slot 3 loading message data index + 10.
 //! Loading takes the page count from the talk data, sets up PAF 0x1D6 and
-//! fades in; while reading, L1/R1 turn the page and Circle fades out. Text
+//! fades in; while reading, L1/R1 turn the page and cancel fades out. Text
 //! object 4 shows the page, and arrows 0x1DA/0x1D8 exist while a previous or
 //! next page does. When the view stops working and the fade stops, it is
 //! deleted, the windows are shown, the cursor released and the screen fades in.
@@ -38,7 +38,7 @@ pub enum CampBookStage {
     Loading,
     /// Reading pages.
     Reading,
-    /// Circle pressed: fading out, the view no longer working.
+    /// Cancel pressed: fading out, the view no longer working.
     Closing,
 }
 
@@ -155,7 +155,7 @@ impl CampBook {
             CampBookStage::Loading => {
                 // Loading stores the packet count without a test and goes on
                 // to reading. With 0 pages neither arrow shows (page < -1 is
-                // false), R1 never turns and Circle closes.
+                // false), R1 never turns and cancel closes.
                 if !fade_working && self.pages.is_some() {
                     self.stage = CampBookStage::Reading;
                     self.update_arrows();
@@ -168,7 +168,7 @@ impl CampBook {
             CampBookStage::Reading => {
                 if !fade_working {
                     let pages = self.pages.unwrap_or(1);
-                    if pressed & crate::pad::CIRCLE != 0 {
+                    if pressed & crate::pad::cancel_button() != 0 {
                         self.stage = CampBookStage::Closing;
                         effects.push(CampBookEffect::Fade {
                             from: 0,

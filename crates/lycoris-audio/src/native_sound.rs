@@ -75,6 +75,21 @@ impl Speech {
     }
 }
 
+/// The dry shares of one credit's main bus that the listener handles apart:
+/// speech for the Voices gain, world sounds for HD haptics.
+struct ListenerShares {
+    speech: Vec<[i16; 2]>,
+    felt: Vec<[i16; 2]>,
+}
+
+/// A share that stayed silent all credit is not delivered.
+fn silent_or(share: Vec<[i16; 2]>) -> Option<Arc<[[i16; 2]]>> {
+    share
+        .iter()
+        .any(|frame| *frame != [0, 0])
+        .then(|| share.into())
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Binding {
     slot: i32,
@@ -155,6 +170,12 @@ struct SoundLane {
     /// sound-data lookup failed. Held only while a queued Play still names one;
     /// that Play retires with no handle.
     absent_files: Vec<(i32, u32)>,
+    /// Sequence slots a world sound started, and the voices they keyed on,
+    /// for the haptic share. Listener-only: no voice or sample depends on them.
+    #[serde(default)]
+    world_sequences: Vec<bool>,
+    #[serde(default)]
+    world_voices: u64,
 }
 
 impl SoundLane {
@@ -236,6 +257,8 @@ impl SoundLane {
             handles: BTreeMap::new(),
             pending_events: Vec::new(),
             absent_files: Vec::new(),
+            world_sequences: Vec::new(),
+            world_voices: 0,
         };
         for core in &mut lane.cores {
             // Sound-module init: HALL, depth zero until the
@@ -451,6 +474,10 @@ impl SoundLane {
         {
             self.handles.retain(|_, old| *old != slot);
             self.handles.insert(native_handle, slot);
+            if self.world_sequences.len() <= slot {
+                self.world_sequences.resize(slot + 1, false);
+            }
+            self.world_sequences[slot] = request.in_world;
             Ok(true)
         } else {
             Ok(false)
@@ -482,13 +509,25 @@ impl SoundLane {
         self.pending_events.extend_from_slice(events);
     }
     fn publish_frame(&mut self) {
+        for event in &self.pending_events {
+            if let VoiceEvent::KeyOn {
+                voice, sequence, ..
+            } = *event
+                && voice < 64
+            {
+                let world = self.world_sequences.get(sequence).copied().unwrap_or(false);
+                self.world_voices =
+                    (self.world_voices & !(1 << voice)) | (u64::from(world) << voice);
+            }
+        }
         self.mixer.apply(&self.pending_events);
         self.pending_events.clear();
         self.handles
             .retain(|_, slot| self.synth.native_handle_active(*slot));
-        // Voices start only here, so the speech slots are settled until the
-        // next publication.
-        let mut mask = 0u64;
+        // Voices start only here, so the speech and world slots are settled
+        // until the next publication.
+        let mut speech = 0u64;
+        let mut world = 0u64;
         for (index, voice) in self.mixer.voices().iter().enumerate().take(64) {
             let Some(voice) = voice else { continue };
             let key = voice.key();
@@ -498,16 +537,20 @@ impl SoundLane {
                 .find(|binding| binding.index == key.body_bank)
                 .is_some_and(|binding| binding.speech.covers(key.body_start))
             {
-                mask |= 1 << index;
+                speech |= 1 << index;
+            } else if self.world_voices & (1 << index) != 0 {
+                world |= 1 << index;
             }
         }
-        self.mixer.set_speech_mask(mask);
+        self.mixer.set_speech_mask(speech);
+        self.mixer.set_haptic_mask(world);
     }
-    /// One driver sample and the dry speech share already inside it.
-    fn render_sample(&mut self, wet_mask: bool) -> io::Result<([i16; 2], [i16; 2])> {
+    /// One driver sample and the dry speech and world shares already inside it.
+    fn render_sample(&mut self, wet_mask: bool) -> io::Result<([i16; 2], [[i16; 2]; 2])> {
         let buses = self.mixer.render_buses(&self.banks, &mut self.synth, 1)?;
         let clamp = |value: i32| value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
         let speech = [clamp(buses.speech[0]), clamp(buses.speech[1])];
+        let felt = [clamp(buses.haptic[0]), clamp(buses.haptic[1])];
         let mut output = [buses.dry[0], buses.dry[1]];
         for core in 0..2 {
             let input = if wet_mask {
@@ -520,7 +563,7 @@ impl SoundLane {
                 output[channel] = output[channel].saturating_add(wet[channel]);
             }
         }
-        Ok((output.map(clamp), speech))
+        Ok((output.map(clamp), [speech, felt]))
     }
     /// [`Self::render_sample`] for `frames` consecutive samples, while no
     /// voice, bank, effect register or wet mask changes in between: one
@@ -530,7 +573,7 @@ impl SoundLane {
         wet_mask: bool,
         frames: usize,
         pcm: &mut Vec<[i16; 2]>,
-        mut speech: Option<&mut Vec<[i16; 2]>>,
+        mut shares: Option<&mut ListenerShares>,
     ) -> io::Result<()> {
         let clamp = |value: i32| value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
         let mut left = frames;
@@ -542,8 +585,13 @@ impl SoundLane {
             let taps = [self.cores[0].taps(), self.cores[1].taps()];
             for frame in 0..chunk {
                 let at = frame * 2;
-                if let Some(speech) = speech.as_deref_mut() {
-                    speech.push([clamp(buses.speech[at]), clamp(buses.speech[at + 1])]);
+                if let Some(shares) = shares.as_deref_mut() {
+                    shares
+                        .speech
+                        .push([clamp(buses.speech[at]), clamp(buses.speech[at + 1])]);
+                    shares
+                        .felt
+                        .push([clamp(buses.haptic[at]), clamp(buses.haptic[at + 1])]);
                 }
                 let mut output = [buses.dry[at], buses.dry[at + 1]];
                 for core in 0..2 {
@@ -1300,7 +1348,10 @@ impl NativeSoundDriver {
         // later Play of the same alias asks its preparation again.
         next.primary.retain_absent(&next.deferred_plays);
         let mut pcm = Vec::with_capacity(800);
-        let mut speech = Vec::with_capacity(800);
+        let mut shares = ListenerShares {
+            speech: Vec::with_capacity(800),
+            felt: Vec::with_capacity(800),
+        };
         let mut alternate: [Option<Vec<[i16; 2]>>; RECORDING_LANES] = std::array::from_fn(|lane| {
             next.secondary[lane]
                 .as_ref()
@@ -1313,7 +1364,7 @@ impl NativeSoundDriver {
                 // share no state.
                 let frames = usize::from(800 - sample);
                 next.primary
-                    .render_block(next.wet_mask, frames, &mut pcm, Some(&mut speech))?;
+                    .render_block(next.wet_mask, frames, &mut pcm, Some(&mut shares))?;
                 for (lane, output) in next.secondary.iter_mut().zip(&mut alternate) {
                     if let (Some(lane), Some(output)) = (lane, output) {
                         lane.render_block(next.wet_mask, frames, output, None)?;
@@ -1321,9 +1372,10 @@ impl NativeSoundDriver {
                 }
                 break;
             }
-            let (frame, spoken) = next.primary.render_sample(next.wet_mask)?;
+            let (frame, [spoken, felt]) = next.primary.render_sample(next.wet_mask)?;
             pcm.push(frame);
-            speech.push(spoken);
+            shares.speech.push(spoken);
+            shares.felt.push(felt);
             for (lane, output) in next.secondary.iter_mut().zip(&mut alternate) {
                 if let (Some(lane), Some(output)) = (lane, output) {
                     output.push(lane.render_sample(next.wet_mask)?.0);
@@ -1365,10 +1417,8 @@ impl NativeSoundDriver {
             service_serial: credit.serial,
             pcm: pcm.into(),
             alternate_pcm: alternate.map(|pcm| pcm.map(Into::into)),
-            speech_pcm: speech
-                .iter()
-                .any(|frame| *frame != [0, 0])
-                .then(|| speech.into()),
+            speech_pcm: silent_or(shares.speech),
+            felt_pcm: silent_or(shares.felt),
             sounding_se,
             sounding_voice,
             writes: writes.into(),

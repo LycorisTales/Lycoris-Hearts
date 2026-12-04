@@ -3746,6 +3746,7 @@ impl Presenter {
             .filter(|menu| menu.active && book.is_none())
         {
             if menu.page == lycoris_engine::world::game_mode::CampPage::Items
+                || menu.items_closing.is_some()
                 || menu
                     .status_personal
                     .is_some_and(|p| p.equipment.is_some() || p.info.detail.is_some())

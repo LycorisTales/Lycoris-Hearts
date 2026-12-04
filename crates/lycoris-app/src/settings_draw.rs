@@ -59,6 +59,8 @@ pub(crate) struct SettingsArtwork {
     /// The text atlas being built off the frame: the Smooth font's cells take
     /// longer to draw than a frame lasts.
     text_build: Option<std::thread::JoinHandle<BitmapTextImage>>,
+    /// Whether the text was drawn for upscaled textures.
+    text_sharp: bool,
     /// The disc's character roster, for [`ScreenText::Name`].
     roster: Option<lycoris_session_assets::item_window::CharaNameWords>,
     surface: Option<SaveLoadSurface>,
@@ -68,7 +70,15 @@ pub(crate) struct SettingsArtwork {
     /// The session's overlay assets: with the Smooth text font on, every
     /// text here is drawn with it, as the game's own windows are.
     glyphs: Option<std::sync::Arc<crate::live_message::OverlayAssets>>,
+    /// The font's pad button glyphs in one strip, made when first drawn.
+    pad_glyphs: Option<(egui::TextureHandle, [bool; PAD_GLYPH_COUNT as usize])>,
 }
+/// The font's pad button glyphs, in the order of their words from
+/// [`PAD_GLYPH_FIRST`]: ○ × □ △ R1 R2 L1 L2.
+pub(crate) const PAD_GLYPH_FIRST: u16 = 0xC010;
+pub(crate) const PAD_GLYPH_COUNT: u16 = 8;
+/// The GS colour that leaves a glyph's own colours as they are.
+const NEUTRAL_COLOUR: u32 = 0x8080_8080;
 /// Speaker Settings over the room: the title where the floor's own title
 /// sat, as an anchor from its object. The floor's prompts say the rest.
 #[derive(Clone, Copy)]
@@ -140,10 +150,12 @@ impl SettingsArtwork {
             layout,
             text: None,
             text_build: None,
+            text_sharp: false,
             roster,
             surface: None,
             room,
             glyphs: None,
+            pad_glyphs: None,
         })
     }
     /// Follow the session's text font. A change redraws every text.
@@ -167,6 +179,15 @@ impl SettingsArtwork {
     /// Starts building the text atlas on a worker unless it exists or is
     /// on its way, so the first page that draws text finds it ready.
     fn prepare_text(&mut self) {
+        // Upscaled textures were turned on or off since the text was drawn:
+        // it is drawn again, from the other kind of glyph.
+        let sharp = crate::upscaled::active().is_some();
+        if sharp != self.text_sharp {
+            self.text_sharp = sharp;
+            self.text = None;
+            self.text_build = None;
+            self.text_images.clear();
+        }
         if self.text.is_some() || self.text_build.is_some() {
             return;
         }
@@ -633,7 +654,7 @@ impl SettingsArtwork {
         let width = |words: &[u16]| -> io::Result<i32> {
             Ok(crate::item_window_draw::lay_words(words, style, &metrics)?.extent[0])
         };
-        // Comments wrap at word boundaries into the comment's three lines.
+        // Comments wrap at word boundaries into the comment's lines.
         let mut lines: Vec<Vec<u16>> = Vec::new();
         for paragraph in text.english().split('\n') {
             let mut line: Vec<u16> = Vec::new();
@@ -707,6 +728,28 @@ impl SettingsArtwork {
             .glyphs
             .as_deref()
             .and_then(crate::live_message::OverlayAssets::glyph_raster);
+        // Pad glyphs keep their own colours; the rest take the object's.
+        let mut laid = laid;
+        let pad = |word: u16| (PAD_GLYPH_FIRST..PAD_GLYPH_FIRST + PAD_GLYPH_COUNT).contains(&word);
+        let message_colour = if laid
+            .lines
+            .iter()
+            .any(|line| line.glyphs.iter().any(|glyph| pad(glyph.word)))
+            && let Some(object) = crate::item_window_draw::primitives(pose)
+                .get(index)
+                .map(|primitive| primitive.colour)
+        {
+            for glyph in laid.lines.iter_mut().flat_map(|line| &mut line.glyphs) {
+                glyph.colour = if pad(glyph.word) {
+                    NEUTRAL_COLOUR
+                } else {
+                    object
+                };
+            }
+            Some(NEUTRAL_COLOUR)
+        } else {
+            None
+        };
         crate::camp_dynamic_draw::draw_laid_with_local(
             items,
             &mut self.text_images,
@@ -718,7 +761,7 @@ impl SettingsArtwork {
             anchor,
             laid,
             key,
-            None,
+            message_colour,
             crate::item_window_draw::camp_text_bank(),
             sequence,
             &mut diagnostics,
@@ -740,6 +783,67 @@ impl SettingsArtwork {
                 });
             BitmapText::upload(ctx, image)
         })
+    }
+    /// Draw the pad glyph `word` in a cell `height` tall at `position`, in its
+    /// own colours. `false` when the font has no such glyph.
+    pub(crate) fn paint_pad_glyph(
+        &mut self,
+        painter: &egui::Painter,
+        position: egui::Pos2,
+        word: u16,
+        height: f32,
+        alpha: u8,
+    ) -> bool {
+        let Some(index) = word
+            .checked_sub(PAD_GLYPH_FIRST)
+            .filter(|index| *index < PAD_GLYPH_COUNT)
+        else {
+            return false;
+        };
+        let font = &self.font;
+        let (texture, present) = self.pad_glyphs.get_or_insert_with(|| {
+            let width = 32 * usize::from(PAD_GLYPH_COUNT);
+            let mut pixels = vec![egui::Color32::TRANSPARENT; width * 32];
+            let mut present = [false; PAD_GLYPH_COUNT as usize];
+            for cell in 0..PAD_GLYPH_COUNT {
+                let Some(image) = bitmap_glyph(font, PAD_GLYPH_FIRST + cell) else {
+                    continue;
+                };
+                present[usize::from(cell)] = ink_bounds(&image.pixels).is_some();
+                for (at, pixel) in image.pixels.iter().enumerate().take(32 * 32) {
+                    pixels[at / 32 * width + usize::from(cell) * 32 + at % 32] =
+                        egui::Color32::from_rgba_unmultiplied(
+                            pixel[0], pixel[1], pixel[2], pixel[3],
+                        );
+                }
+            }
+            let texture = painter.ctx().load_texture(
+                "native-settings-pad-glyphs",
+                egui::ColorImage::new([width, 32], pixels),
+                egui::TextureOptions::LINEAR,
+            );
+            (texture, present)
+        });
+        if !present[usize::from(index)] {
+            return false;
+        }
+        let step = 1.0 / f32::from(PAD_GLYPH_COUNT);
+        // Cells draw at half width, as the English text's do.
+        let width = if font.fixed_pitch() {
+            height
+        } else {
+            height * 0.5
+        };
+        painter.image(
+            texture.id(),
+            egui::Rect::from_min_size(position, egui::vec2(width, height)),
+            egui::Rect::from_min_max(
+                egui::pos2(f32::from(index) * step, 0.0),
+                egui::pos2(f32::from(index + 1) * step, 1.0),
+            ),
+            egui::Color32::from_white_alpha(alpha),
+        );
+        true
     }
     pub(crate) fn retire(&mut self, render: &egui_wgpu::RenderState) {
         if let Some(mut surface) = self.surface.take() {
@@ -833,15 +937,22 @@ fn plain_words(font: &Font, text: &str) -> Vec<u16> {
         .filter_map(|ch| match ch {
             ' ' => Some(1),
             ch if ch.is_ascii_graphic() => source_word(font, ch as u8),
-            // The pad symbols in the font's own SJIS row (low byte first,
-            // as the scroll triangles are looked up).
-            '\u{25B3}' => font.glyph_for_shift_jis(0xA281),
-            '\u{25CB}' => font.glyph_for_shift_jis(0x9B81),
-            '\u{00D7}' => font.glyph_for_shift_jis(0x7E81),
-            '\u{25A1}' => font.glyph_for_shift_jis(0xA081),
+            // The pad buttons as the font's button glyphs, else the plain
+            // symbols in its own SJIS row (low byte first, as the scroll
+            // triangles are looked up).
+            '\u{25CB}' => pad_word(font, 0).or_else(|| font.glyph_for_shift_jis(0x9B81)),
+            '\u{00D7}' => pad_word(font, 1).or_else(|| font.glyph_for_shift_jis(0x7E81)),
+            '\u{25A1}' => pad_word(font, 2).or_else(|| font.glyph_for_shift_jis(0xA081)),
+            '\u{25B3}' => pad_word(font, 3).or_else(|| font.glyph_for_shift_jis(0xA281)),
             _ => None,
         })
         .collect()
+}
+
+/// The pad glyph `index` from [`PAD_GLYPH_FIRST`], when the font holds it.
+fn pad_word(font: &Font, index: u16) -> Option<u16> {
+    let word = PAD_GLYPH_FIRST + index;
+    font.glyph_tile(word, 1).map(|_| word)
 }
 
 fn emit(
@@ -980,6 +1091,12 @@ impl BitmapText {
                 Ok(text) => return text,
                 Err(error) => eprintln!("settings.text-font: Smooth text unavailable: {error}"),
             }
+        } else if !font.fixed_pitch() && crate::upscaled::active().is_some() {
+            // With upscaled textures the disc's own glyphs are redrawn sharp.
+            match Self::build_fields(font) {
+                Ok(text) => return text,
+                Err(error) => eprintln!("settings.text-font: sharp text unavailable: {error}"),
+            }
         }
         let mut pixels = vec![egui::Color32::TRANSPARENT; 512 * 192];
         let mut glyphs = BTreeMap::new();
@@ -1090,12 +1207,82 @@ impl BitmapText {
         raster: &crate::live_message::GlyphRaster<'_>,
     ) -> io::Result<BitmapTextImage> {
         use lycoris_render::font_glyphs::{AtlasRequest, CellFormat, font_page_atlas_scaled};
+        Self::build_cells(
+            font,
+            raster.cell_scale,
+            "native-settings-smooth-latin",
+            |tiles, clut, bank, index| {
+                let request = AtlasRequest {
+                    bank,
+                    first: index,
+                    count: 1,
+                    columns: 1,
+                    key: TextureKey { id: 0, revision: 0 },
+                    cell_scale: raster.cell_scale,
+                    format: CellFormat::Colour,
+                };
+                // Locked per glyph: the game's own text shares this font.
+                let mut outline = raster
+                    .font
+                    .lock()
+                    .map_err(|_| io::Error::other("the Smooth font's lock was poisoned"))?;
+                let (cell, _) = font_page_atlas_scaled(tiles, clut, &request, Some(&mut outline))?;
+                Ok(cell.pixels.to_vec())
+            },
+        )
+    }
+    /// The same layout with the disc's own glyphs redrawn from their
+    /// distance fields, as the game's text is with upscaled textures. A tile
+    /// with no fill keeps its texels, enlarged.
+    fn build_fields(font: &Font) -> io::Result<BitmapTextImage> {
+        use lycoris_render::font_glyphs::{BankPalette, tile_colour_cell};
+        /// Texels per cell unit: the settings text is drawn large.
+        const SCALE: [u32; 2] = [4, 8];
+        Self::build_cells(
+            font,
+            SCALE,
+            "native-settings-sharp-latin",
+            |tiles, clut, bank, index| {
+                let palette = BankPalette::from_clut(clut, bank)?;
+                if let Some(cell) = tiles
+                    .tile(index)
+                    .and_then(|tile| tile_colour_cell(tile, SCALE, palette))
+                {
+                    return Ok(cell);
+                }
+                let tile = tiles.image(
+                    index,
+                    clut,
+                    bank,
+                    lycoris_formats::fis::AlphaScale::GsStored,
+                )?;
+                let (across, down) = (SCALE[0] as usize, SCALE[1] as usize);
+                Ok((0..32 * down)
+                    .flat_map(|y| (0..32 * across).map(move |x| (x / across, y / down)))
+                    .map(|(x, y)| tile.pixels[y * 32 + x])
+                    .collect())
+            },
+        )
+    }
+    /// The English path's layout with one cell a glyph from `cell_of`, which
+    /// is given the glyph's page, the font's colours, its bank and its tile.
+    fn build_cells(
+        font: &Font,
+        cell_scale: [u32; 2],
+        name: &'static str,
+        cell_of: impl Fn(
+            &lycoris_formats::font::TilePage,
+            &lycoris_formats::font::Clut,
+            usize,
+            usize,
+        ) -> io::Result<Vec<[u8; 4]>>,
+    ) -> io::Result<BitmapTextImage> {
         const COLUMNS: usize = 16;
         const ROWS: usize = 6;
         let clut = font
             .clut()
             .ok_or_else(|| io::Error::other("the source font carries no CLUT"))?;
-        let [across, down] = raster.cell_scale;
+        let [across, down] = cell_scale;
         let (cell_w, cell_h) = (32 * across as usize, 32 * down as usize);
         let (width, height) = (COLUMNS * cell_w, ROWS * cell_h);
         let mut pixels = vec![egui::Color32::TRANSPARENT; width * height];
@@ -1110,35 +1297,20 @@ impl BitmapText {
             let Some(tiles) = font.page(slot.page, slot.half) else {
                 continue;
             };
-            let request = AtlasRequest {
-                bank: lycoris_formats::font::glyph_clut_bank(
-                    slot,
-                    crate::item_window_draw::camp_text_bank(),
-                ),
-                first: slot.index,
-                count: 1,
-                columns: 1,
-                key: TextureKey { id: 0, revision: 0 },
-                cell_scale: raster.cell_scale,
-                format: CellFormat::Colour,
-            };
-            // Locked per glyph: the game's own text shares this font.
-            let (cell, _) = {
-                let mut outline = raster
-                    .font
-                    .lock()
-                    .map_err(|_| io::Error::other("the Smooth font's lock was poisoned"))?;
-                font_page_atlas_scaled(tiles, clut, &request, Some(&mut outline))?
-            };
-            if cell.dimensions != [cell_w as u32, cell_h as u32] {
-                return Err(io::Error::other("a Smooth glyph cell has the wrong size"));
+            let bank = lycoris_formats::font::glyph_clut_bank(
+                slot,
+                crate::item_window_draw::camp_text_bank(),
+            );
+            let cell = cell_of(tiles, clut, bank, slot.index)?;
+            if cell.len() != cell_w * cell_h {
+                return Err(io::Error::other("a glyph cell has the wrong size"));
             }
             let mut ink = [cell_w, cell_h, 0, 0];
             let left = index % COLUMNS * cell_w;
             let top = index / COLUMNS * cell_h;
             for y in 0..cell_h {
                 for x in 0..cell_w {
-                    let [r, g, b, a] = cell.pixels[y * cell_w + x];
+                    let [r, g, b, a] = cell[y * cell_w + x];
                     // GS alpha: 0x80 is opaque.
                     let alpha = (u16::from(a) * 255 / 128).min(255) as u8;
                     if alpha != 0 {
@@ -1188,7 +1360,7 @@ impl BitmapText {
             );
         }
         Ok(BitmapTextImage {
-            name: "native-settings-smooth-latin",
+            name,
             size: [width, height],
             pixels,
             glyphs,
@@ -1352,7 +1524,7 @@ impl BitmapText {
         }
     }
 }
-fn bitmap_glyph(font: &Font, word: u16) -> Option<lycoris_formats::fis::RgbaImage> {
+pub(crate) fn bitmap_glyph(font: &Font, word: u16) -> Option<lycoris_formats::fis::RgbaImage> {
     let slot = font.resolve(word, 1)?;
     font.glyph_image(
         word,
@@ -1362,7 +1534,7 @@ fn bitmap_glyph(font: &Font, word: u16) -> Option<lycoris_formats::fis::RgbaImag
     )
     .ok()
 }
-fn ink_bounds(pixels: &[[u8; 4]]) -> Option<[usize; 4]> {
+pub(crate) fn ink_bounds(pixels: &[[u8; 4]]) -> Option<[usize; 4]> {
     let mut bounds = [32, 32, 0, 0];
     for (index, pixel) in pixels.iter().enumerate() {
         if pixel[3] == 0 {

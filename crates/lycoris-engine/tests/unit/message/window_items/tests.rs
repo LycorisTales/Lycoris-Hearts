@@ -8,6 +8,7 @@ fn items_cursor_ring_and_scroll_boundaries() {
         first_visible_row: 0,
         special_bank: false,
         phase: ItemsPhase::Active,
+        hand: Default::default(),
     };
     assert!(!child.move_row(true, 1));
     assert!(!child.move_row(false, 1));

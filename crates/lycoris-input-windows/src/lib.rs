@@ -25,7 +25,7 @@ pub struct HapticOutput {
 }
 #[cfg(not(windows))]
 impl HapticOutput {
-    pub fn open() -> Result<Self, InputError> {
+    pub fn open(_: haptics::SoundSource) -> Result<Self, InputError> {
         Err(InputError("DualSense haptics require Windows".into()))
     }
     pub fn set(&self, _: haptics::HapticTarget) {}

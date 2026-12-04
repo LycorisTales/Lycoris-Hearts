@@ -345,3 +345,27 @@ fn the_system_texture_page_decodes_as_the_cursor_reads_it() -> io::Result<()> {
     assert_ne!(low.pixels[128 * 512 + 472], rgba.pixels[128 * 512 + 472]);
     Ok(())
 }
+
+/// The system page's 128 colours are eight sixteen-colour palettes, and its
+/// body is two four-bit pictures: sixteen readings, the cursor's among them,
+/// and none as a whole eight-bit picture.
+#[test]
+fn a_page_lists_every_reading_its_palette_upload_can_serve() -> io::Result<()> {
+    let budget = 8 * 1024 * 1024;
+    let page = paf::read_system_page(lycoris_core::GameBuild::Usa, budget)?;
+    assert!(page.readings(false, budget)?.is_empty());
+    let readings = page.readings(true, budget)?;
+    assert_eq!(readings.len(), 16);
+    let cursor = paf::TexturePage::from_word(0x0001_2CFF).binding(paf::PSMT8H);
+    assert!(readings.iter().any(|reading| {
+        reading.nibble == cursor.nibble
+            && reading.csa == cursor.csa
+            && reading.clut_block == cursor.clut_block
+    }));
+    for reading in &readings {
+        assert!(reading.four_bit);
+        let rgba = page.rgba(reading, budget, 1 << 20, budget)?;
+        assert_eq!(rgba.pixels.len(), 512 * 256);
+    }
+    Ok(())
+}

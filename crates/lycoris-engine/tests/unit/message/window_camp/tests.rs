@@ -731,7 +731,7 @@ fn party_select_opens_on_second_slot_and_shows_the_unlisted_hero() {
 #[test]
 fn reward_cards_read_held_cross_only_once_settled() {
     let held = CardPad {
-        held: CARD_SKIP_PAD_BIT,
+        held: crate::pad::CROSS,
         pressed: 0,
     };
     for id in [23, 24] {
@@ -801,11 +801,11 @@ fn reward_card_dwell_counts_600_from_the_settle() {
 fn money_card_snaps_its_roll_on_new_press_cross() {
     use super::super::camp_windows::money_status;
     let cross = CardPad {
-        held: CARD_SKIP_PAD_BIT,
-        pressed: CARD_SKIP_PAD_BIT,
+        held: crate::pad::CROSS,
+        pressed: crate::pad::CROSS,
     };
     let held = CardPad {
-        held: CARD_SKIP_PAD_BIT,
+        held: crate::pad::CROSS,
         pressed: 0,
     };
     let mut window = CampStyleWindow::for_window(2);
@@ -1136,4 +1136,295 @@ fn the_party_info_card_shows_a_new_face_from_the_run_after_its_update() {
     assert_eq!(shown(&window), None, "the switch's Run: 2 -> 1");
     window.run_input(1.0, None, &mut se);
     assert_eq!(shown(&window), Some((3, 0)), "1 -> 0 shows it");
+}
+
+/// The current-party list's select PAF waits behind its entry; handing the
+/// cursor to the friends list starts the deselect PAF, and taking it back the
+/// select PAF.
+#[test]
+fn the_current_party_list_plays_select_and_deselect_pafs() {
+    use super::super::camp_windows::{
+        NOW_LIST_DESELECT_PAF, NOW_LIST_SELECT_PAF, PARTY_SELECT_CURRENT_PARTY_VARIANT, PartyFocus,
+    };
+    let mut window = CampStyleWindow::for_window(13);
+    window.set_session(&[1, 2, 0, 0, 0], 0);
+    window.paf_durations[usize::from(PARTY_SELECT_CURRENT_PARTY_VARIANT)] =
+        Some(CampPafDuration { entry: 9, exit: 9 });
+    window.now_list_select_durations = [Some(1), Some(1)];
+    window.flags = 1;
+    window.send(11);
+    let started =
+        |window: &CampStyleWindow| window.camp_cards()[0].and_then(|card| card.select_paf());
+    assert_eq!(started(&window), None, "waits behind the entry");
+
+    window.state = BaseState::Run;
+    window.frame = camp_state::ON;
+    let mut se = Vec::new();
+    window.run_input(1.0, None, &mut se);
+    assert_eq!(started(&window), None, "the entry still moves");
+    for _ in 0..12 {
+        window.run_input(1.0, None, &mut se);
+    }
+    assert_eq!(
+        started(&window).map(|(id, _)| id),
+        Some(NOW_LIST_SELECT_PAF)
+    );
+
+    let turn = |window: &CampStyleWindow| {
+        let card = window.camp_cards()[0].unwrap();
+        (card.party_focus_turn, card.party_focus_turn_clock())
+    };
+    window.run_input(1.0, Some(WindowInput::Confirm), &mut se);
+    assert_eq!(window.party_focus, PartyFocus::CurrentParty);
+    assert_eq!(
+        started(&window).map(|(id, _)| id),
+        Some(NOW_LIST_SELECT_PAF)
+    );
+    assert_eq!(turn(&window).0, 0);
+    window.run_input(1.0, None, &mut se);
+    assert_eq!(window.party_focus, PartyFocus::Friends);
+    assert_eq!(started(&window), Some((NOW_LIST_DESELECT_PAF, 0.0)));
+    assert_eq!(turn(&window), (-1, 0.0));
+
+    window.run_input(1.0, Some(WindowInput::Cancel), &mut se);
+    assert_eq!(window.party_focus, PartyFocus::Friends);
+    assert_eq!(started(&window), Some((NOW_LIST_DESELECT_PAF, 1.0)));
+    window.run_input(1.0, None, &mut se);
+    assert_eq!(window.party_focus, PartyFocus::CurrentParty);
+    assert_eq!(started(&window), Some((NOW_LIST_SELECT_PAF, 0.0)));
+    assert_eq!(turn(&window), (1, 0.0));
+}
+
+/// The friends list is not selected at the frame-in; taking the cursor
+/// starts its select PAF and handing it back its deselect PAF.
+#[test]
+fn the_friends_list_plays_select_and_deselect_pafs() {
+    use super::super::camp_windows::{
+        FRIENDS_DESELECT_PAF, FRIENDS_SELECT_PAF, PARTY_SELECT_FRIENDS_VARIANT, PartyFocus,
+    };
+    let mut window = CampStyleWindow::for_window(13);
+    window.set_session(&[1, 2, 0, 0, 0], 0);
+    window.paf_durations[usize::from(PARTY_SELECT_FRIENDS_VARIANT)] =
+        Some(CampPafDuration { entry: 9, exit: 9 });
+    window.friends_select_durations = [Some(1), Some(1)];
+    window.flags = 1;
+    window.send(11);
+    let started =
+        |window: &CampStyleWindow| window.camp_cards()[1].and_then(|card| card.select_paf());
+
+    window.state = BaseState::Run;
+    window.frame = camp_state::ON;
+    let mut se = Vec::new();
+    for _ in 0..12 {
+        window.run_input(1.0, None, &mut se);
+    }
+    assert_eq!(started(&window), None, "not selected by the frame-in");
+
+    window.run_input(1.0, Some(WindowInput::Confirm), &mut se);
+    assert_eq!(started(&window), None);
+    window.run_input(1.0, None, &mut se);
+    assert_eq!(window.party_focus, PartyFocus::Friends);
+    assert_eq!(started(&window), Some((FRIENDS_SELECT_PAF, 0.0)));
+
+    window.run_input(1.0, Some(WindowInput::Cancel), &mut se);
+    assert_eq!(started(&window), Some((FRIENDS_SELECT_PAF, 1.0)));
+    window.run_input(1.0, None, &mut se);
+    assert_eq!(window.party_focus, PartyFocus::CurrentParty);
+    assert_eq!(started(&window), Some((FRIENDS_DESELECT_PAF, 0.0)));
+}
+
+/// Back from the friends list the cursor stands on the first empty slot, or
+/// on End with a full party; No on the leave prompt returns it to the list's
+/// slot index, which End leaves at 0 and a refused slot push still sets.
+#[test]
+fn the_current_party_cursor_returns_to_the_first_empty_slot() {
+    use super::super::camp_windows::PartyFocus;
+    let open = |party: &[u16; 5]| {
+        let mut window = CampStyleWindow::for_window(13);
+        window.set_session(party, 0);
+        window.flags = 1;
+        window.send(11);
+        window.state = BaseState::Run;
+        window.frame = camp_state::ON;
+        window
+    };
+    let mut se = Vec::new();
+
+    let mut window = open(&[1, 2, 0, 0, 0]);
+    window.run_input(1.0, Some(WindowInput::Confirm), &mut se);
+    window.run_input(1.0, Some(WindowInput::Cancel), &mut se);
+    assert_eq!(window.party_focus, PartyFocus::Friends);
+    assert_eq!(window.party_cursor, 1);
+    window.run_input(1.0, None, &mut se);
+    assert_eq!(window.party_focus, PartyFocus::CurrentParty);
+    assert_eq!((window.party_cursor, window.party_edit_slot), (2, 2));
+    window.current_character = 1;
+    window.run_input(1.0, Some(WindowInput::Up), &mut se);
+    window.run_input(1.0, Some(WindowInput::Up), &mut se);
+    assert_eq!(window.party_cursor, 0);
+    window.run_input(1.0, Some(WindowInput::Confirm), &mut se);
+    window.run_input(1.0, None, &mut se);
+    assert_eq!(window.party_focus, PartyFocus::CurrentParty);
+    assert_eq!(window.party_edit_slot, 0);
+
+    let mut window = open(&[1, 2, 3, 4, 0]);
+    window.run_input(1.0, Some(WindowInput::Confirm), &mut se);
+    window.run_input(1.0, Some(WindowInput::Cancel), &mut se);
+    window.run_input(1.0, None, &mut se);
+    assert_eq!((window.party_cursor, window.party_edit_slot), (4, 0));
+    window.run_input(1.0, Some(WindowInput::Confirm), &mut se);
+    assert_eq!(window.party_focus, PartyFocus::Confirm);
+    window.run_input(1.0, Some(WindowInput::Cancel), &mut se);
+    assert_eq!(
+        (window.party_focus, window.party_cursor),
+        (PartyFocus::CurrentParty, 0)
+    );
+}
+
+/// No and Yes on the leave prompt delete it in the press Run, its exit playing
+/// from its entry pose. Yes answers in the next Run and deletes both lists,
+/// whose exits play while nothing takes input; the info card stays.
+#[test]
+fn the_leave_prompt_exits_on_no_and_yes() {
+    use super::super::camp_windows::{
+        CampCardState, PARTY_SELECT_CONFIRM_VARIANT, PARTY_SELECT_CURRENT_PARTY_VARIANT,
+        PARTY_SELECT_FRIENDS_VARIANT, PartyFocus,
+    };
+    let mut window = CampStyleWindow::for_window(13);
+    window.set_session(&[1, 2, 0, 0, 0], 0);
+    for variant in [
+        PARTY_SELECT_CONFIRM_VARIANT,
+        PARTY_SELECT_CURRENT_PARTY_VARIANT,
+        PARTY_SELECT_FRIENDS_VARIANT,
+    ] {
+        window.paf_durations[usize::from(variant)] = Some(CampPafDuration { entry: 3, exit: 2 });
+    }
+    window.flags = 1;
+    window.send(11);
+    window.state = BaseState::Run;
+    window.frame = camp_state::ON;
+    let mut se = Vec::new();
+    let prompt = |window: &CampStyleWindow| window.camp_cards()[3].filter(|card| card.visible);
+    let clocks = |card: CampCardState| (card.exiting, card.clock(), card.entry_clock());
+
+    window.run_input(1.0, Some(WindowInput::Cancel), &mut se);
+    window.run_input(1.0, None, &mut se);
+    window.run_input(1.0, Some(WindowInput::Cancel), &mut se);
+    assert_eq!(
+        (window.party_focus, window.party_cursor),
+        (PartyFocus::CurrentParty, 0)
+    );
+    assert_eq!(prompt(&window).map(clocks), Some((true, 0.0, 2.0)));
+    window.run_input(1.0, None, &mut se);
+    assert_eq!(prompt(&window).map(clocks), Some((true, 1.0, 2.0)));
+    window.run_input(1.0, None, &mut se);
+    assert_eq!(prompt(&window), None);
+
+    window.run_input(1.0, Some(WindowInput::Cancel), &mut se);
+    window.run_input(1.0, None, &mut se);
+    window.run_input(1.0, Some(WindowInput::Confirm), &mut se);
+    assert_eq!(prompt(&window).map(clocks), Some((true, 0.0, 2.0)));
+    assert_eq!(window.result, CAMP_RESULT_RUNNING);
+    assert!(!window.camp_cards()[0].unwrap().exiting);
+    let entry = window.card.unwrap().clock();
+
+    window.run_input(1.0, None, &mut se);
+    assert_eq!(window.result, 2);
+    assert_eq!(prompt(&window).map(clocks), Some((true, 1.0, 2.0)));
+    assert!(prompt(&window).is_some_and(|card| card.prompt_held && !card.cursor_only));
+    for list in [0, 1] {
+        assert_eq!(
+            window.camp_cards()[list].map(clocks),
+            Some((true, 0.0, entry))
+        );
+    }
+
+    window.run_input(1.0, Some(WindowInput::Down), &mut se);
+    assert_eq!(window.party_confirm_cursor, 0);
+    assert_eq!(
+        prompt(&window).map(|card| (card.cursor_only, card.cursor_cleared, card.clock())),
+        Some((true, true, 2.0)),
+        "the cursor follows the destroyed prompt once"
+    );
+    assert_eq!(window.camp_cards()[0].map(clocks), Some((true, 1.0, entry)));
+    window.run_input(1.0, None, &mut se);
+    assert!(prompt(&window).is_some_and(|card| card.cursor_only && !card.cursor_cleared));
+    let cards = window.camp_cards();
+    assert!(cards[0].is_none() && cards[1].is_none());
+    assert!(cards[2].is_some_and(|card| card.visible));
+}
+
+fn open_party_select_with_prompt_durations() -> CampStyleWindow {
+    use super::super::camp_windows::PARTY_SELECT_CONFIRM_VARIANT;
+    let mut window = CampStyleWindow::for_window(13);
+    window.set_session(&[1, 2, 0, 0, 0], 0);
+    window.paf_durations[usize::from(PARTY_SELECT_CONFIRM_VARIANT)] =
+        Some(CampPafDuration { entry: 3, exit: 2 });
+    window.flags = 1;
+    window.send(11);
+    window.state = BaseState::Run;
+    window.frame = camp_state::ON;
+    window
+}
+
+/// A prompt opened while the one No deleted still exits enters beside it;
+/// the older draws first.
+#[test]
+fn a_new_leave_prompt_enters_beside_an_exiting_one() {
+    let mut window = open_party_select_with_prompt_durations();
+    let mut se = Vec::new();
+    window.run_input(1.0, Some(WindowInput::Cancel), &mut se);
+    window.run_input(1.0, None, &mut se);
+    window.run_input(1.0, Some(WindowInput::Cancel), &mut se);
+    window.run_input(1.0, Some(WindowInput::Cancel), &mut se);
+    let cards = window.camp_cards();
+    let old = cards[3].unwrap();
+    assert!(old.visible && old.exiting && old.prompt_deleted && !old.prompt_held);
+    assert_eq!((old.clock(), old.entry_clock()), (1.0, 2.0));
+    let live = cards[4].unwrap();
+    assert!(live.visible && !live.exiting);
+    assert_eq!(live.clock(), 0.0);
+
+    window.run_input(1.0, None, &mut se);
+    let cards = window.camp_cards();
+    assert!(cards[3].is_some_and(|card| card.visible && !card.exiting && card.clock() == 1.0));
+    assert!(cards[4].is_none());
+}
+
+/// A frame-out between the Yes press and the manager's next Run leaves the
+/// answer unset: the lists go with the frame-out.
+#[test]
+fn a_frame_out_before_the_yes_run_sets_no_answer() {
+    let mut window = open_party_select_with_prompt_durations();
+    let mut se = Vec::new();
+    window.run_input(1.0, Some(WindowInput::Cancel), &mut se);
+    window.run_input(1.0, None, &mut se);
+    window.run_input(1.0, Some(WindowInput::Confirm), &mut se);
+    window.send(12);
+    for _ in 0..2 {
+        window.run_input(1.0, None, &mut se);
+        assert_eq!(window.result, CAMP_RESULT_RUNNING);
+    }
+    assert!(window.camp_cards()[0].is_some_and(|card| card.exiting && !card.prompt_deleted));
+}
+
+/// A frame-out during a card's entry stops the entry where it stood; the exit
+/// plays on from there.
+#[test]
+fn a_card_cut_mid_entry_exits_from_its_entry_pose() {
+    let mut window = CampStyleWindow::for_window(23);
+    window.paf_durations[0] = Some(CampPafDuration { entry: 9, exit: 5 });
+    window.send(11);
+    let mut sounds = Vec::new();
+    for _ in 0..3 {
+        window.run_input(1.0, None, &mut sounds);
+    }
+    let entry = window.camp_card().unwrap().clock();
+    assert!(entry < 9.0);
+    window.send(12);
+    window.run_input(1.0, None, &mut sounds);
+    let card = window.camp_card().expect("the exit still draws");
+    assert!(card.exiting);
+    assert_eq!(card.entry_clock(), entry);
+    assert_eq!(card.clock(), 1.0);
 }
