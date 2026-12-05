@@ -2,10 +2,16 @@
 //! Steam Deck desktop mode each provide one), reached over the session bus
 //! with only `std`. The portal shows the dialog; this file frames the few
 //! D-Bus messages that asks for, and accepts the answer only from the
-//! connection the bus names as the portal. A worker thread owns the connection, so the
-//! UI polls, and dropping the picker closes the connection, which makes the
-//! portal close the dialog. Without a session bus or a portal (Steam Deck
-//! game mode) the failure message points to Recent or `--game-path`.
+//! connection the bus names as the portal. A worker thread owns the
+//! connection, so the UI polls, and dropping the picker closes the connection,
+//! which makes the portal close the dialog. Without a session bus or a portal
+//! (Steam Deck game mode) the failure message of a dialog that picks the game
+//! points to Recent or `--game-path`.
+//!
+//! A dialog can be attached to the game's window on X11 only (`x11_parent`).
+//! On native Wayland the portal needs an xdg-foreign handle, which this file
+//! does not obtain, so such a dialog has no parent and the desktop may place it
+//! behind a fullscreen game.
 use super::SourceKind;
 use std::{
     ffi::OsString,
@@ -21,7 +27,7 @@ use std::{
     },
     path::{Path, PathBuf},
     sync::{
-        OnceLock,
+        Mutex, PoisonError,
         mpsc::{self, Receiver, TryRecvError},
     },
     thread,
@@ -44,11 +50,15 @@ const STATE_GLOB: &str = "*.[lL][yY][cC][oO][sS][tT][aA][tT][eE]";
 /// Added to a missing-portal failure of a dialog that picks the game itself:
 /// choosing a font or a save-state file has no such way around.
 const GAME_PATH_HINT: &str = "use Recent or --game-path";
-/// The window every dialog belongs to; see `SourcePicker::set_parent_window`.
-static PARENT_WINDOW: OnceLock<String> = OnceLock::new();
+/// The window `SourcePicker::open` attaches dialogs to; see
+/// `SourcePicker::set_parent_window`.
+static PARENT_WINDOW: Mutex<String> = Mutex::new(String::new());
 
-fn parent_window() -> &'static str {
-    PARENT_WINDOW.get().map_or("", String::as_str)
+fn parent_window() -> String {
+    PARENT_WINDOW
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 /// What one kind of picker asks the portal for.
@@ -111,18 +121,19 @@ pub struct SourcePicker {
 }
 
 impl SourcePicker {
-    /// A dialog that belongs to the window named by `set_parent_window`, or to
-    /// none before that: the desktop may then place it anywhere, and over a
+    /// A dialog that belongs to the window last given to `set_parent_window`,
+    /// or to none: the desktop may then place it anywhere, and over a
     /// fullscreen game that can be behind it.
     pub fn open(initial: &Path, kind: SourceKind) -> io::Result<Self> {
-        Self::open_for_window(initial, kind, parent_window())
+        Self::open_for_window(initial, kind, &parent_window())
     }
 
-    /// Names the game's window (`x11_parent`) for every dialog `open` shows from
-    /// now on, so callers need not carry it. The first call counts.
+    /// The default parent of every later `open`, so callers need not carry it.
+    /// A later call replaces it (a new window has a new id), and an empty one
+    /// clears it. `open_for_window` names the parent for one dialog instead.
     #[allow(dead_code)] // called by the windowing layer
     pub fn set_parent_window(parent: String) {
-        let _ = PARENT_WINDOW.set(parent);
+        *PARENT_WINDOW.lock().unwrap_or_else(PoisonError::into_inner) = parent;
     }
 
     /// A dialog that belongs to the game's window, as the portal's

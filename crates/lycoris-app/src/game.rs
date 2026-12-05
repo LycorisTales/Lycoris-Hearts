@@ -462,16 +462,20 @@ pub(crate) fn apply_window_mode(window: &Window, settings: &crate::game_settings
     window.set_fullscreen(mode);
 }
 /// This window as the file chooser portal names an X11 window: `x11:` and its
-/// id in hex. `None` on Wayland, where the portal wants an xdg-foreign handle
-/// that winit does not provide, and anywhere else.
+/// id in hex. Otherwise why not: on Wayland the portal wants an xdg-foreign
+/// handle that winit does not provide.
 #[cfg(target_os = "linux")]
-fn portal_parent(window: &Window) -> Option<String> {
-    let xid = match window.window_handle().ok()?.as_raw() {
-        RawWindowHandle::Xlib(handle) => u32::try_from(handle.window).ok()?,
+fn portal_parent(window: &Window) -> Result<String, &'static str> {
+    let handle = window.window_handle().map_err(|_| "no window handle")?;
+    let xid = match handle.as_raw() {
+        RawWindowHandle::Xlib(handle) => {
+            u32::try_from(handle.window).map_err(|_| "an X11 window id out of range")?
+        }
         RawWindowHandle::Xcb(handle) => handle.window.get(),
-        _ => return None,
+        RawWindowHandle::Wayland(_) => return Err("a Wayland window"),
+        _ => return Err("not an X11 window"),
     };
-    Some(source_picker::SourcePicker::x11_parent(xid))
+    Ok(source_picker::SourcePicker::x11_parent(xid))
 }
 /// The controller a refresh switches to: the newest one plugged in, else the
 /// first one left when the selected controller was unplugged. The first
@@ -4392,10 +4396,15 @@ impl ApplicationHandler for Game {
             Ok(state) => {
                 // Portal dialogs belong to this window, so the desktop keeps
                 // them above it (X11 only, see `portal_parent`). Every picker
-                // opened later takes it from here.
+                // opened later takes it from here. The window is made once, so
+                // this says once when dialogs will not be attached.
                 #[cfg(target_os = "linux")]
-                if let Some(parent) = portal_parent(&state.window) {
-                    source_picker::SourcePicker::set_parent_window(parent);
+                match portal_parent(&state.window) {
+                    Ok(parent) => source_picker::SourcePicker::set_parent_window(parent),
+                    Err(why) => eprintln!(
+                        "game: file dialogs are not attached to the window ({why}); \
+                            one can open behind a fullscreen game"
+                    ),
                 }
                 // DirectInput needs the window; Apple's GameController and
                 // Linux's evdev need none.
