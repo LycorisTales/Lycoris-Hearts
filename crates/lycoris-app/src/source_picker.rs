@@ -218,7 +218,7 @@ fn command(initial: &Path, kind: &str) -> io::Result<Command> {
 /// and a suggested file name go in as arguments.
 #[cfg(target_os = "macos")]
 fn command(initial: &Path, kind: &str) -> io::Result<Command> {
-    let (folder, name) = macos_start(initial, std::env::var_os("HOME").map(PathBuf::from));
+    let (folder, name) = unix_start(initial, std::env::var_os("HOME").map(PathBuf::from));
     let mut command = Command::new("/usr/bin/osascript");
     command
         .arg("-e")
@@ -232,7 +232,7 @@ fn command(initial: &Path, kind: &str) -> io::Result<Command> {
 /// Where a macOS or Linux dialog opens, and the file name a save suggests: the
 /// `initial` folder, the folder holding `initial`, else the home folder.
 #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
-pub(crate) fn macos_start(initial: &Path, home: Option<PathBuf>) -> (PathBuf, String) {
+pub(crate) fn unix_start(initial: &Path, home: Option<PathBuf>) -> (PathBuf, String) {
     let name = initial
         .file_name()
         .filter(|_| !initial.is_dir())

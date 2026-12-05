@@ -13,7 +13,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
-TARBALL="dist/linux/lycoris-tales-linux-x64.tar.gz"
+OUT="$ROOT/target/test-pipeline"
+TARBALL="$OUT/lycoris-tales-linux-x64.tar.gz"
 mode="container"
 case "${1:-}" in
     "") ;;
@@ -83,29 +84,32 @@ rootless() {
 chown_back=1
 if rootless; then chown_back=0; fi
 
+mkdir -p "$OUT"
 log "Building in $image with $engine"
 # --platform: only x86-64 is packaged, so an Arm host must run the amd64 image.
-# :Z relabels the repository for SELinux hosts and does nothing elsewhere.
+# :Z relabels the mounts for SELinux hosts and does nothing elsewhere. The
+# checkout is read-only; the container copies it to /work and builds there.
 # shellcheck disable=SC2016
 "$engine" run --rm --platform linux/amd64 \
-    -v "$ROOT:/src:Z" -w /src \
+    -v "$ROOT:/repo:ro,Z" -v "$OUT:/out:Z" -w /work \
     -v lycoris-linux-cargo:/cache/cargo \
     -v lycoris-linux-rustup:/cache/rustup \
     -v lycoris-linux-target:/cache/target \
     -e CARGO_HOME=/cache/cargo -e RUSTUP_HOME=/cache/rustup \
-    -e CARGO_TARGET_DIR=/cache/target \
+    -e CARGO_TARGET_DIR=/cache/target -e OUT_DIR=/out \
     -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e CHOWN_BACK="$chown_back" \
     ${MAX_GLIBC:+-e MAX_GLIBC="$MAX_GLIBC"} \
     "$image" bash -c '
         set -euo pipefail
-        # Hand the generated files back to the user who started this, also
-        # when the build fails part-way.
         handback() {
             [[ "$CHOWN_BACK" == 1 ]] || return 0
-            chown -R "$HOST_UID:$HOST_GID" dist THIRD_PARTY_LICENSES.md licensing 2> /dev/null || true
+            chown -R "$HOST_UID:$HOST_GID" /out 2> /dev/null || true
         }
         trap handback EXIT
+        # The target directory and any earlier dist/ stay behind.
+        tar -C /repo --exclude=./target --exclude=./dist -cf - . | tar -C /work --no-same-owner -xf -
         bash platform/linux/install-deps.sh
+        bash platform/linux/run-tests.sh
         bash platform/linux/build-tarball.sh
     '
 

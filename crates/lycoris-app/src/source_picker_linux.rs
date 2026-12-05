@@ -1,7 +1,8 @@
 //! The Linux source picker: the XDG desktop portal's FileChooser (GTK, KDE and
 //! Steam Deck desktop mode each provide one), reached over the session bus
 //! with only `std`. The portal shows the dialog; this file frames the few
-//! D-Bus messages that asks for. A worker thread owns the connection, so the
+//! D-Bus messages that asks for, and accepts the answer only from the
+//! connection the bus names as the portal. A worker thread owns the connection, so the
 //! UI polls, and dropping the picker closes the connection, which makes the
 //! portal close the dialog. Without a session bus or a portal (Steam Deck
 //! game mode) the failure message points to Recent or `--game-path`.
@@ -34,6 +35,9 @@ const MESSAGE_RETURN: u8 = 2;
 const MESSAGE_ERROR: u8 = 3;
 const MESSAGE_SIGNAL: u8 = 4;
 const ALL_FILES: (&str, &[&str]) = ("All files", &["*"]);
+/// `*.lycostate` in any case (see `dialog`).
+const STATE_GLOB: &str = "*.[lL][yY][cC][oO][sS][tT][aA][tT][eE]";
+/// Ends every failure that means there is no usable portal here.
 const GAME_PATH_HINT: &str = "use Recent or --game-path";
 
 /// What one kind of picker asks the portal for.
@@ -44,18 +48,22 @@ struct Dialog {
     filters: &'static [(&'static str, &'static [&'static str])],
 }
 
+/// Filter globs are matched case-sensitively by the GTK portal backend (GTK
+/// ignores case in `fnmatch` only on Windows), so `*.iso` would hide `GAME.ISO`
+/// there. A bracket set per letter matches every case; other backends have not
+/// been checked against it.
 fn dialog(kind: SourceKind) -> Dialog {
-    let open = |title: &'static str,
-                filters: &'static [(&'static str, &'static [&'static str])]| Dialog {
-        save: false,
-        directory: false,
-        title,
-        filters,
-    };
+    let open =
+        |title: &'static str, filters: &'static [(&'static str, &'static [&'static str])]| Dialog {
+            save: false,
+            directory: false,
+            title,
+            filters,
+        };
     match kind {
         SourceKind::Iso => open(
             "Open Lycoris Tales ISO",
-            &[("ISO disc images", &["*.iso", "*.ISO"])],
+            &[("ISO disc images", &["*.[iI][sS][oO]"])],
         ),
         SourceKind::Folder => Dialog {
             directory: true,
@@ -63,18 +71,21 @@ fn dialog(kind: SourceKind) -> Dialog {
         },
         SourceKind::TitleSave => open(
             "Import extracted Lycoris Tales title payload",
-            &[("Extracted title payload", &["*.bin", "*.dat"])],
+            &[(
+                "Extracted title payload",
+                &["*.[bB][iI][nN]", "*.[dD][aA][tT]"],
+            )],
         ),
         SourceKind::MessageFont => open(
             "Choose a message font",
-            &[("Font files", &["*.ttf", "*.otf", "*.TTF", "*.OTF"])],
+            &[("Font files", &["*.[tT][tT][fF]", "*.[oO][tT][fF]"])],
         ),
         SourceKind::LycoStateSave => Dialog {
             save: true,
-            ..open("Save Lycoris state", &[("Lycoris state", &["*.lycostate"])])
+            ..open("Save Lycoris state", &[("Lycoris state", &[STATE_GLOB])])
         },
         SourceKind::LycoStateLoad => {
-            open("Load Lycoris state", &[("Lycoris state", &["*.lycostate"])])
+            open("Load Lycoris state", &[("Lycoris state", &[STATE_GLOB])])
         }
     }
 }
@@ -89,23 +100,50 @@ pub struct SourcePicker {
 }
 
 impl SourcePicker {
+    /// A dialog with no parent window: the desktop may place it anywhere, and
+    /// over a fullscreen game that can be behind it. Prefer `open_for_window`.
     pub fn open(initial: &Path, kind: SourceKind) -> io::Result<Self> {
+        Self::open_for_window(initial, kind, "")
+    }
+
+    /// A dialog that belongs to the game's window, as the portal's
+    /// `parent_window` string: `x11_parent(xid)` on X11, `wayland_parent(handle)`
+    /// with an exported xdg-foreign handle on Wayland, or empty for none.
+    pub fn open_for_window(
+        initial: &Path,
+        kind: SourceKind,
+        parent_window: &str,
+    ) -> io::Result<Self> {
         let (folder, name) =
-            super::macos_start(initial, std::env::var_os("HOME").map(PathBuf::from));
+            super::unix_start(initial, std::env::var_os("HOME").map(PathBuf::from));
         let stream = connect().map_err(complaint)?;
         let worker = stream.try_clone()?;
         let dialog = dialog(kind);
+        let parent = parent_window.to_owned();
         let (sender, reply) = mpsc::sync_channel(1);
         thread::Builder::new()
             .name("source-picker-portal".into())
             .spawn(move || {
-                let _ = sender.send(ask(worker, &dialog, &folder, &name).map_err(complaint));
+                let _ =
+                    sender.send(ask(worker, &dialog, &parent, &folder, &name).map_err(complaint));
             })?;
         Ok(Self {
             stream,
             reply,
             finished: false,
         })
+    }
+
+    /// `parent_window` for an X11 window: `x11:` and its id in hex.
+    #[allow(dead_code)] // for the windowing layer, which supplies the id
+    pub fn x11_parent(xid: u32) -> String {
+        format!("x11:{xid:x}")
+    }
+
+    /// `parent_window` for a Wayland window, from an xdg-foreign export handle.
+    #[allow(dead_code)] // for the windowing layer, which supplies the handle
+    pub fn wayland_parent(handle: &str) -> String {
+        format!("wayland:{handle}")
     }
 
     /// None means the dialog is still open; Ok(None) is an ordinary cancel.
@@ -148,6 +186,7 @@ fn bad() -> io::Error {
 fn ask(
     stream: UnixStream,
     dialog: &Dialog,
+    parent: &str,
     folder: &Path,
     name: &str,
 ) -> io::Result<Option<PathBuf>> {
@@ -166,10 +205,16 @@ fn ask(
     let unique = loop {
         let message = bus.read_message()?;
         if message.reply_serial == Some(hello) {
-            message.expect_return()?;
+            message.expect_return("the session bus refused the connection")?;
             break Reader::new(message.body()).string()?;
         }
     };
+
+    // Who the portal is, by the bus's own word. Only that connection may answer
+    // the dialog: a signal sent straight to this one is delivered whatever the
+    // match rule says, so without the check any program in the session could
+    // pick the file.
+    let owner = portal_owner(&mut bus)?;
 
     // The portal answers on a request path both sides can compute, so the
     // match goes in before the call and a fast answer cannot be missed. The
@@ -181,7 +226,7 @@ fn ask(
     );
     let mut rule = Writer::default();
     rule.string(&format!(
-        "type='signal',sender='{PORTAL}',interface='org.freedesktop.portal.Request',\
+        "type='signal',sender='{owner}',interface='org.freedesktop.portal.Request',\
          member='Response',path='{expected}'"
     ));
     let add_match = bus.call(
@@ -198,7 +243,7 @@ fn ask(
         "org.freedesktop.portal.FileChooser",
         if dialog.save { "SaveFile" } else { "OpenFile" },
         "ssa{sv}",
-        &request_body(dialog, &token, folder, name),
+        &request_body(dialog, parent, &token, folder, name),
     )?;
 
     loop {
@@ -225,12 +270,42 @@ fn ask(
                 // The dialog is up; from here the person sets the pace.
                 bus.stream.set_read_timeout(None)?;
             }
-            MESSAGE_SIGNAL if message.path == expected && message.member == "Response" => {
+            MESSAGE_SIGNAL
+                if message.sender == owner
+                    && message.path == expected
+                    && message.member == "Response" =>
+            {
                 return outcome(&message, dialog.save);
             }
             _ => {}
         }
     }
+}
+
+/// The unique name of the connection that owns the portal's name. A portal
+/// the bus starts on demand has a name but no owner until it is started, so
+/// that is asked for only when the lookup finds nobody: a portal started some
+/// other way may have no service file for it.
+fn portal_owner(bus: &mut Bus) -> io::Result<String> {
+    const BUS: (&str, &str) = ("org.freedesktop.DBus", "/org/freedesktop/DBus");
+    let mut wanted = Writer::default();
+    wanted.string(PORTAL);
+    let lookup =
+        |bus: &mut Bus| bus.round_trip(BUS.0, BUS.1, BUS.0, "GetNameOwner", "s", &wanted.buf);
+    let mut reply = lookup(bus)?;
+    if reply.kind == MESSAGE_ERROR && reply.error == "org.freedesktop.DBus.Error.NameHasNoOwner" {
+        let mut start = Writer::default();
+        start.string(PORTAL);
+        start.u32(0);
+        bus.round_trip(BUS.0, BUS.1, BUS.0, "StartServiceByName", "su", &start.buf)?
+            .expect_return("the session bus could not start the desktop portal")?;
+        reply = lookup(bus)?;
+    }
+    reply.expect_return("the session bus does not know the desktop portal")?;
+    if reply.signature != "s" {
+        return Err(bad());
+    }
+    Reader::new(reply.body()).string()
 }
 
 /// `Response(u response, a{sv} results)`: 0 chose, 1 cancelled, 2 anything else.
@@ -321,7 +396,12 @@ fn path_from_uri(uri: &str) -> io::Result<PathBuf> {
 }
 
 fn with_state_extension(path: PathBuf) -> PathBuf {
-    if path.as_os_str().as_bytes().ends_with(b".lycostate") {
+    const EXTENSION: &[u8] = b".lycostate";
+    // The filter lists any case, so `SLOT.LYCOSTATE` is already named.
+    let bytes = path.as_os_str().as_bytes();
+    if bytes.len() >= EXTENSION.len()
+        && bytes[bytes.len() - EXTENSION.len()..].eq_ignore_ascii_case(EXTENSION)
+    {
         return path;
     }
     let mut path = path.into_os_string();
@@ -480,6 +560,25 @@ impl Bus {
         Ok(self.serial)
     }
 
+    /// Sends a method call and waits for its reply, which can be an error.
+    fn round_trip(
+        &mut self,
+        destination: &str,
+        path: &str,
+        interface: &str,
+        member: &str,
+        signature: &str,
+        body: &[u8],
+    ) -> io::Result<Message> {
+        let serial = self.call(destination, path, interface, member, signature, body)?;
+        loop {
+            let message = self.read_message()?;
+            if message.reply_serial == Some(serial) {
+                return Ok(message);
+            }
+        }
+    }
+
     fn read_exact(&mut self, buffer: &mut [u8]) -> io::Result<()> {
         self.stream
             .read_exact(buffer)
@@ -498,14 +597,20 @@ impl Bus {
         let mut fixed = [0u8; 16];
         self.read_exact(&mut fixed)?;
         if fixed[0] != b'l' {
-            return Err(io::Error::other("the session bus sent a big-endian message"));
+            return Err(io::Error::other(
+                "the session bus sent a big-endian message",
+            ));
         }
-        let word = |at: usize| u32::from_le_bytes([fixed[at], fixed[at + 1], fixed[at + 2], fixed[at + 3]]);
+        let word = |at: usize| {
+            u32::from_le_bytes([fixed[at], fixed[at + 1], fixed[at + 2], fixed[at + 3]])
+        };
         let (body_length, fields_length) = (word(4) as usize, word(12) as usize);
         let body_at = (16usize.saturating_add(fields_length).saturating_add(7)) & !7;
         let total = body_at.saturating_add(body_length);
         if total > MAX_MESSAGE_BYTES {
-            return Err(io::Error::other("the session bus sent an oversized message"));
+            return Err(io::Error::other(
+                "the session bus sent an oversized message",
+            ));
         }
         let mut data = vec![0u8; total];
         data[..16].copy_from_slice(&fixed);
@@ -521,6 +626,8 @@ struct Message {
     path: String,
     member: String,
     error: String,
+    /// The connection the bus says sent it; senders cannot choose this.
+    sender: String,
     signature: String,
     data: Vec<u8>,
     body_at: usize,
@@ -534,6 +641,7 @@ impl Message {
             path: String::new(),
             member: String::new(),
             error: String::new(),
+            sender: String::new(),
             signature: String::new(),
             data: Vec::new(),
             body_at,
@@ -550,8 +658,10 @@ impl Message {
                 (3, b"s") => message.member = reader.string()?,
                 (4, b"s") => message.error = reader.string()?,
                 (5, b"u") => message.reply_serial = Some(reader.u32()?),
+                (7, b"s") => message.sender = reader.string()?,
                 (8, b"g") => {
-                    message.signature = String::from_utf8(reader.signature()?).map_err(|_| bad())?;
+                    message.signature =
+                        String::from_utf8(reader.signature()?).map_err(|_| bad())?;
                 }
                 (_, other) => {
                     reader.skip(other)?;
@@ -566,9 +676,9 @@ impl Message {
         self.data.get(self.body_at..).unwrap_or_default()
     }
 
-    fn expect_return(&self) -> io::Result<()> {
+    fn expect_return(&self, what: &str) -> io::Result<()> {
         if self.kind == MESSAGE_ERROR {
-            Err(self.failure("the session bus refused the connection"))
+            Err(self.failure(what))
         } else {
             Ok(())
         }
@@ -601,15 +711,11 @@ fn portal_missing(error: &str) -> bool {
 }
 
 /// `a{sv}` options of `OpenFile`/`SaveFile`.
-fn request_body(dialog: &Dialog, token: &str, folder: &Path, name: &str) -> Vec<u8> {
-    let filters: Vec<(&str, &[&str])> = dialog
-        .filters
-        .iter()
-        .copied()
-        .chain([ALL_FILES])
-        .collect();
+/// `parent` is the window the dialog belongs to, or empty.
+fn request_body(dialog: &Dialog, parent: &str, token: &str, folder: &Path, name: &str) -> Vec<u8> {
+    let filters: Vec<(&str, &[&str])> = dialog.filters.iter().copied().chain([ALL_FILES]).collect();
     let mut body = Writer::default();
-    body.string(""); // no parent window to attach to
+    body.string(parent);
     body.string(dialog.title);
     body.array(8, |options| {
         options.entry("handle_token", "s", |w| w.string(token));

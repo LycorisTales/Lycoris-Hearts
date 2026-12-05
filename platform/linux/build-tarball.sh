@@ -8,8 +8,8 @@
 # Run it from anywhere; it works from the repository root. The Rust toolchain
 # and the system libraries must already be installed (install-deps.sh).
 #
-# MAX_GLIBC  newer versions of glibc break builds for older systems; in particular,
-#            some steam decks, so the build fails if the image changes. (2.36)
+# MAX_GLIBC  the newest glibc symbol version the binary may need; the build
+#            fails if it needs a newer one.                              (2.36)
 # OUT_DIR    where the tarball goes                           (<repo>/dist/linux)
 #
 # Run natively on a distribution newer than the CI image, the glibc check below

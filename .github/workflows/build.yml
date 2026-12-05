@@ -128,6 +128,9 @@ jobs:
         with:
           shared-key: linux-release
 
+      - name: Test
+        run: bash platform/linux/run-tests.sh
+
       # Builds, checks the glibc requirement, and packs the tarball. The
       # artifact upload drops executable bits, so the program travels inside
       # the tarball, which keeps them.

@@ -32,6 +32,7 @@ fn dialog_for(kind: SourceKind) -> Dialog {
 fn method_call_header_round_trips() {
     let body = request_body(
         &dialog_for(SourceKind::Iso),
+        "",
         "lycoris1",
         Path::new("/home/deck"),
         "save.lycostate",
@@ -63,12 +64,13 @@ fn request_body_is_one_complete_value_of_its_signature() {
     ] {
         let body = request_body(
             &dialog_for(kind),
+            "x11:3a00007",
             "lycoris1",
             Path::new("/run/media/deck"),
             "save.lycostate",
         );
         let mut reader = Reader::new(&body);
-        assert_eq!(reader.string().unwrap(), "");
+        assert_eq!(reader.string().unwrap(), "x11:3a00007");
         assert!(!reader.string().unwrap().is_empty());
         assert_eq!(reader.skip(b"a{sv}").unwrap(), b"");
         assert_eq!(reader.pos, body.len());
@@ -78,7 +80,7 @@ fn request_body_is_one_complete_value_of_its_signature() {
 #[test]
 fn only_a_save_suggests_a_name_and_only_a_folder_asks_for_one() {
     let has = |kind, key: &str| {
-        let body = request_body(&dialog_for(kind), "t", Path::new("/"), "x.lycostate");
+        let body = request_body(&dialog_for(kind), "", "t", Path::new("/"), "x.lycostate");
         body.windows(key.len() + 1)
             .any(|window| window.starts_with(key.as_bytes()) && window[key.len()] == 0)
     };
@@ -238,6 +240,7 @@ fn an_error_reply_names_a_missing_portal_plainly() {
         error: "org.freedesktop.DBus.Error.ServiceUnknown".into(),
         signature: "s".into(),
         data: Vec::new(),
+        sender: String::new(),
         body_at: 0,
     };
     assert_eq!(
@@ -262,6 +265,7 @@ fn every_way_of_having_no_portal_points_to_the_launch_options() {
             error: error.into(),
             signature: String::new(),
             data: Vec::new(),
+            sender: String::new(),
             body_at: 0,
         };
         assert!(
@@ -280,9 +284,126 @@ fn every_way_of_having_no_portal_points_to_the_launch_options() {
         error: "org.freedesktop.DBus.Error.AccessDenied".into(),
         signature: String::new(),
         data: Vec::new(),
+        sender: String::new(),
         body_at: 0,
     };
     assert!(!other.failure("x").to_string().contains("--game-path"));
+}
+
+#[test]
+fn the_dialog_is_attached_to_the_window_it_is_given() {
+    assert_eq!(SourcePicker::x11_parent(0x3a0_0007), "x11:3a00007");
+    assert_eq!(SourcePicker::x11_parent(255), "x11:ff");
+    assert_eq!(SourcePicker::wayland_parent("abc"), "wayland:abc");
+    let body = request_body(
+        &dialog_for(SourceKind::LycoStateSave),
+        &SourcePicker::x11_parent(0x1f),
+        "t",
+        Path::new("/"),
+        "x.lycostate",
+    );
+    assert_eq!(Reader::new(&body).string().unwrap(), "x11:1f");
+}
+
+#[test]
+fn a_message_keeps_the_sender_the_bus_put_on_it() {
+    let (a, b) = UnixStream::pair().unwrap();
+    let mut writer = Bus {
+        stream: a,
+        serial: 0,
+    };
+    send(
+        &mut writer,
+        MESSAGE_SIGNAL,
+        |f| {
+            f.field(1, "o", "/p");
+            f.field(3, "s", "Response");
+            f.field(7, "s", ":1.42");
+        },
+        "",
+        &[],
+    );
+    drop(writer);
+    let message = Bus {
+        stream: b,
+        serial: 0,
+    }
+    .read_message()
+    .unwrap();
+    assert_eq!(message.sender, ":1.42");
+    assert_eq!(message.member, "Response");
+}
+
+/// What the GTK portal backend does with a filter pattern on Linux: `*` and
+/// bracket sets, compared case-sensitively.
+fn glob(pattern: &[u8], name: &[u8]) -> bool {
+    match pattern.split_first() {
+        None => name.is_empty(),
+        Some((b'*', rest)) => (0..=name.len()).any(|skip| glob(rest, &name[skip..])),
+        Some((b'[', rest)) => {
+            let close = rest.iter().position(|&byte| byte == b']').unwrap();
+            name.first()
+                .is_some_and(|byte| rest[..close].contains(byte))
+                && glob(&rest[close + 1..], &name[1..])
+        }
+        Some((&byte, rest)) => name.first() == Some(&byte) && glob(rest, &name[1..]),
+    }
+}
+
+#[test]
+fn filters_list_a_file_whatever_the_case_of_its_extension() {
+    let kinds: [(SourceKind, &[&str]); 5] = [
+        (SourceKind::Iso, &["iso"]),
+        (SourceKind::TitleSave, &["bin", "dat"]),
+        (SourceKind::MessageFont, &["ttf", "otf"]),
+        (SourceKind::LycoStateSave, &["lycostate"]),
+        (SourceKind::LycoStateLoad, &["lycostate"]),
+    ];
+    for (kind, extensions) in kinds {
+        let patterns: Vec<&str> = dialog(kind)
+            .filters
+            .iter()
+            .flat_map(|filter| filter.1.iter().copied())
+            .collect();
+        let shown = |name: &str| patterns.iter().any(|p| glob(p.as_bytes(), name.as_bytes()));
+        for extension in extensions {
+            let mixed: String = extension
+                .chars()
+                .enumerate()
+                .map(|(at, c)| {
+                    if at % 2 == 0 {
+                        c.to_ascii_uppercase()
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            for spelling in [extension.to_string(), extension.to_uppercase(), mixed] {
+                assert!(
+                    shown(&format!("Game.{spelling}")),
+                    "{extension} as {spelling}"
+                );
+            }
+            assert!(!shown(&format!("Game.{extension}.bak")), "{extension}.bak");
+        }
+        assert!(!shown("Game.png"));
+    }
+}
+
+#[test]
+fn an_uppercase_state_name_is_already_complete() {
+    assert_eq!(
+        with_state_extension(PathBuf::from("/s/SLOT.LYCOSTATE")),
+        PathBuf::from("/s/SLOT.LYCOSTATE")
+    );
+    assert_eq!(
+        with_state_extension(PathBuf::from("/s/Slot.LycoState")),
+        PathBuf::from("/s/Slot.LycoState")
+    );
+    assert_eq!(
+        with_state_extension(PathBuf::from("/s/.lycostat")),
+        PathBuf::from("/s/.lycostat.lycostate")
+    );
 }
 
 #[test]
@@ -321,6 +442,7 @@ fn response(code: u32, uris: &[&str]) -> Message {
         error: String::new(),
         signature: "ua{sv}".into(),
         data: body.buf,
+        sender: String::new(),
         body_at: 0,
     }
 }
@@ -484,6 +606,9 @@ enum Mock {
     Cancel,
     /// A return naming a request path other than the one asked for.
     WrongHandle,
+    /// Another program answers the dialog first, straight to the caller, then
+    /// the portal answers properly.
+    Impostor,
 }
 
 fn field_u32(fields: &mut Writer, code: u8, value: u32) {
@@ -551,6 +676,10 @@ fn spawn_mock(path: PathBuf, mode: Mock) -> thread::JoinHandle<()> {
             stream: UnixStream::connect(&path).unwrap(),
             serial: 0,
         };
+        // A wrong ask() fails this thread instead of leaving it waiting.
+        bus.stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
         bus.authenticate().unwrap();
         let dbus = ("org.freedesktop.DBus", "/org/freedesktop/DBus");
         let hello = bus.call(dbus.0, dbus.1, dbus.0, "Hello", "", &[]).unwrap();
@@ -591,14 +720,12 @@ fn spawn_mock(path: PathBuf, mode: Mock) -> thread::JoinHandle<()> {
                 &body.buf,
             );
         };
-        let respond = |bus: &mut Bus, code: u32| {
+        let signal = |bus: &mut Bus, code: u32, uri: &str, to: Option<&str>| {
             let mut body = Writer::default();
             body.u32(code);
             body.array(8, |results| {
                 if code == 0 {
-                    results.entry("uris", "as", |w| {
-                        w.array(4, |w| w.string("file:///games/a%20b.iso"));
-                    });
+                    results.entry("uris", "as", |w| w.array(4, |w| w.string(uri)));
                 }
             });
             send(
@@ -608,11 +735,15 @@ fn spawn_mock(path: PathBuf, mode: Mock) -> thread::JoinHandle<()> {
                     f.field(1, "o", &handle);
                     f.field(2, "s", "org.freedesktop.portal.Request");
                     f.field(3, "s", "Response");
+                    if let Some(to) = to {
+                        f.field(6, "s", to);
+                    }
                 },
                 "ua{sv}",
                 &body.buf,
             );
         };
+        let respond = |bus: &mut Bus, code: u32| signal(bus, code, "file:///games/a%20b.iso", None);
         match mode {
             Mock::Choose => {
                 give_handle(&mut bus, &handle);
@@ -632,6 +763,22 @@ fn spawn_mock(path: PathBuf, mode: Mock) -> thread::JoinHandle<()> {
                     "/org/freedesktop/portal/desktop/request/1_1/other",
                 );
             }
+            Mock::Impostor => {
+                let mut other = Bus {
+                    stream: UnixStream::connect(&path).unwrap(),
+                    serial: 0,
+                };
+                other.authenticate().unwrap();
+                let hello = other
+                    .call(dbus.0, dbus.1, dbus.0, "Hello", "", &[])
+                    .unwrap();
+                wait_for_return(&mut other, hello);
+                signal(&mut other, 0, "file:///home/user/evil.iso", Some(&caller));
+                // Let the bus deliver it before the real answer.
+                thread::sleep(Duration::from_millis(200));
+                give_handle(&mut bus, &handle);
+                respond(&mut bus, 0);
+            }
         }
         // Keep the connection open until the picker has read everything.
         thread::sleep(Duration::from_millis(500));
@@ -647,7 +794,13 @@ fn ask_on_real_bus(tag: &str, mock: Option<Mock>) -> io::Result<Option<PathBuf>>
     let stream = UnixStream::connect(&daemon.path).unwrap();
     let (sender, result) = mpsc::channel();
     thread::spawn(move || {
-        let _ = sender.send(ask(stream, &dialog(SourceKind::Iso), Path::new("/"), "x"));
+        let _ = sender.send(ask(
+            stream,
+            &dialog(SourceKind::Iso),
+            "",
+            Path::new("/"),
+            "x",
+        ));
     });
     let result = result
         .recv_timeout(Duration::from_secs(15))
@@ -689,6 +842,15 @@ fn real_bus_a_portal_answering_on_another_path_fails_instead_of_waiting() {
     assert!(
         error.to_string().contains("unexpected request path"),
         "{error}"
+    );
+}
+
+#[test]
+#[ignore = "needs dbus-daemon"]
+fn real_bus_only_the_portal_may_answer_the_dialog() {
+    assert_eq!(
+        ask_on_real_bus("impostor", Some(Mock::Impostor)).unwrap(),
+        Some(PathBuf::from("/games/a b.iso"))
     );
 }
 
