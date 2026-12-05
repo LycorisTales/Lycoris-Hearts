@@ -230,64 +230,86 @@ fn bus_addresses_prefer_the_environment_then_the_runtime_socket() {
     );
 }
 
-#[test]
-fn an_error_reply_names_a_missing_portal_plainly() {
-    let message = Message {
+fn error_reply(error: &str) -> Message {
+    Message {
         kind: MESSAGE_ERROR,
         reply_serial: Some(3),
         path: String::new(),
         member: String::new(),
-        error: "org.freedesktop.DBus.Error.ServiceUnknown".into(),
-        signature: "s".into(),
-        data: Vec::new(),
+        error: error.into(),
         sender: String::new(),
+        signature: String::new(),
+        data: Vec::new(),
         body_at: 0,
-    };
+    }
+}
+
+#[test]
+fn an_error_reply_names_a_missing_portal_plainly() {
+    let error = error_reply("org.freedesktop.DBus.Error.ServiceUnknown").failure("x");
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
     assert_eq!(
-        message.failure("x").to_string(),
-        "no desktop portal is running on the session bus; use Recent or --game-path"
+        error.to_string(),
+        "no desktop portal is running on the session bus"
     );
 }
 
 #[test]
-fn every_way_of_having_no_portal_points_to_the_launch_options() {
-    for error in [
+fn every_way_of_having_no_portal_is_reported_as_one() {
+    for name in [
         "org.freedesktop.DBus.Error.ServiceUnknown",
         "org.freedesktop.DBus.Error.NameHasNoOwner",
         "org.freedesktop.DBus.Error.Spawn.ChildExited",
         "org.freedesktop.DBus.Error.Spawn.ExecFailed",
     ] {
-        let message = Message {
-            kind: MESSAGE_ERROR,
-            reply_serial: Some(3),
-            path: String::new(),
-            member: String::new(),
-            error: error.into(),
-            signature: String::new(),
-            data: Vec::new(),
-            sender: String::new(),
-            body_at: 0,
-        };
-        assert!(
-            message
-                .failure("x")
-                .to_string()
-                .ends_with("use Recent or --game-path"),
-            "{error}"
-        );
+        let error = error_reply(name).failure("x");
+        assert_eq!(error.kind(), io::ErrorKind::NotFound, "{name}");
     }
-    let other = Message {
-        kind: MESSAGE_ERROR,
-        reply_serial: Some(3),
-        path: String::new(),
-        member: String::new(),
-        error: "org.freedesktop.DBus.Error.AccessDenied".into(),
-        signature: String::new(),
-        data: Vec::new(),
-        sender: String::new(),
-        body_at: 0,
-    };
-    assert!(!other.failure("x").to_string().contains("--game-path"));
+    let other = error_reply("org.freedesktop.DBus.Error.AccessDenied").failure("x");
+    assert_ne!(other.kind(), io::ErrorKind::NotFound);
+}
+
+#[test]
+fn only_a_dialog_that_picks_the_game_points_to_the_launch_options() {
+    let missing = || io::Error::new(io::ErrorKind::NotFound, "no desktop portal");
+    // Choosing the game: Recent and --game-path are a way around.
+    assert_eq!(
+        complaint(missing(), true).to_string(),
+        "the system could not open the source picker (no desktop portal; use Recent or --game-path)"
+    );
+    // A font or a save-state file has no such way around.
+    assert_eq!(
+        complaint(missing(), false).to_string(),
+        "the system could not open the source picker (no desktop portal)"
+    );
+    // Other failures never carry it.
+    let broken = io::Error::other("the desktop portal did not answer");
+    assert!(!complaint(broken, true).to_string().contains("--game-path"));
+}
+
+#[test]
+fn no_session_bus_at_all_is_reported_as_a_missing_portal() {
+    let error = connect_to(vec![
+        BusAddress::Path(PathBuf::from("/nonexistent/lycoris/bus")),
+        BusAddress::Abstract(b"lycoris-no-such-bus".to_vec()),
+    ])
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert!(
+        complaint(error, true)
+            .to_string()
+            .ends_with("use Recent or --game-path)")
+    );
+}
+
+#[test]
+fn dialogs_use_the_window_set_once() {
+    // The only test that touches the process-wide setting.
+    assert_eq!(parent_window(), "");
+    SourcePicker::set_parent_window(SourcePicker::x11_parent(0x3a0_0007));
+    assert_eq!(parent_window(), "x11:3a00007");
+    SourcePicker::set_parent_window("x11:1".into());
+    assert_eq!(parent_window(), "x11:3a00007");
 }
 
 #[test]
@@ -465,7 +487,7 @@ fn a_save_never_replaces_a_file_the_portal_did_not_confirm() {
     );
     // The refusal reaches the person in its own words.
     assert!(
-        complaint(refused)
+        complaint(refused, true)
             .to_string()
             .starts_with("slot1.lycostate already exists")
     );
@@ -856,10 +878,12 @@ fn real_bus_only_the_portal_may_answer_the_dialog() {
 
 #[test]
 #[ignore = "needs dbus-daemon"]
-fn real_bus_without_a_portal_points_to_the_launch_options() {
+fn real_bus_without_a_portal_is_reported_as_missing() {
     let error = ask_on_real_bus("none", None).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
     assert!(
-        error.to_string().contains("use Recent or --game-path"),
-        "{error}"
+        complaint(error, true)
+            .to_string()
+            .ends_with("use Recent or --game-path)")
     );
 }

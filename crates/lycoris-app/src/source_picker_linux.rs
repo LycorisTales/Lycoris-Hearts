@@ -20,7 +20,10 @@ use std::{
         },
     },
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::{
+        OnceLock,
+        mpsc::{self, Receiver, TryRecvError},
+    },
     thread,
     time::Duration,
 };
@@ -37,8 +40,15 @@ const MESSAGE_SIGNAL: u8 = 4;
 const ALL_FILES: (&str, &[&str]) = ("All files", &["*"]);
 /// `*.lycostate` in any case (see `dialog`).
 const STATE_GLOB: &str = "*.[lL][yY][cC][oO][sS][tT][aA][tT][eE]";
-/// Ends every failure that means there is no usable portal here.
+/// Added to a missing-portal failure of a dialog that picks the game itself:
+/// choosing a font or a save-state file has no such way around.
 const GAME_PATH_HINT: &str = "use Recent or --game-path";
+/// The window every dialog belongs to; see `SourcePicker::set_parent_window`.
+static PARENT_WINDOW: OnceLock<String> = OnceLock::new();
+
+fn parent_window() -> &'static str {
+    PARENT_WINDOW.get().map_or("", String::as_str)
+}
 
 /// What one kind of picker asks the portal for.
 struct Dialog {
@@ -100,10 +110,18 @@ pub struct SourcePicker {
 }
 
 impl SourcePicker {
-    /// A dialog with no parent window: the desktop may place it anywhere, and
-    /// over a fullscreen game that can be behind it. Prefer `open_for_window`.
+    /// A dialog that belongs to the window named by `set_parent_window`, or to
+    /// none before that: the desktop may then place it anywhere, and over a
+    /// fullscreen game that can be behind it.
     pub fn open(initial: &Path, kind: SourceKind) -> io::Result<Self> {
-        Self::open_for_window(initial, kind, "")
+        Self::open_for_window(initial, kind, parent_window())
+    }
+
+    /// Names the game's window (`x11_parent`) for every dialog `open` shows from
+    /// now on, so callers need not carry it. The first call counts.
+    #[allow(dead_code)] // called by the windowing layer
+    pub fn set_parent_window(parent: String) {
+        let _ = PARENT_WINDOW.set(parent);
     }
 
     /// A dialog that belongs to the game's window, as the portal's
@@ -116,7 +134,8 @@ impl SourcePicker {
     ) -> io::Result<Self> {
         let (folder, name) =
             super::unix_start(initial, std::env::var_os("HOME").map(PathBuf::from));
-        let stream = connect().map_err(complaint)?;
+        let hint = matches!(kind, SourceKind::Iso | SourceKind::Folder);
+        let stream = connect().map_err(|error| complaint(error, hint))?;
         let worker = stream.try_clone()?;
         let dialog = dialog(kind);
         let parent = parent_window.to_owned();
@@ -124,8 +143,8 @@ impl SourcePicker {
         thread::Builder::new()
             .name("source-picker-portal".into())
             .spawn(move || {
-                let _ =
-                    sender.send(ask(worker, &dialog, &parent, &folder, &name).map_err(complaint));
+                let result = ask(worker, &dialog, &parent, &folder, &name);
+                let _ = sender.send(result.map_err(|error| complaint(error, hint)));
             })?;
         Ok(Self {
             stream,
@@ -170,12 +189,18 @@ impl Drop for SourcePicker {
 }
 
 /// The same failure message the other platforms show. A refusal already worded
-/// for the person (`AlreadyExists`, see `outcome`) is not a picker failure.
-fn complaint(error: io::Error) -> io::Error {
+/// for the person (`AlreadyExists`, see `outcome`) is not a picker failure. A
+/// missing bus or portal (`NotFound`) points a game-picking dialog (`hint`) to
+/// the ways of starting a game without one.
+fn complaint(error: io::Error, hint: bool) -> io::Error {
     if error.kind() == io::ErrorKind::AlreadyExists {
         return error;
     }
-    io::Error::other(super::failure_message(&error.to_string()))
+    let mut text = error.to_string();
+    if hint && error.kind() == io::ErrorKind::NotFound {
+        text = format!("{text}; {GAME_PATH_HINT}");
+    }
+    io::Error::other(super::failure_message(&text))
 }
 
 fn bad() -> io::Error {
@@ -469,11 +494,15 @@ fn bus_addresses(session: Option<&str>, runtime: Option<PathBuf>, uid: u32) -> V
 
 fn connect() -> io::Result<UnixStream> {
     let uid = std::fs::metadata("/proc/self")?.uid();
-    let addresses = bus_addresses(
+    connect_to(bus_addresses(
         std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().as_deref(),
         std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
         uid,
-    );
+    ))
+}
+
+/// The first of `addresses` that accepts a connection.
+fn connect_to(addresses: Vec<BusAddress>) -> io::Result<UnixStream> {
     let mut last = io::Error::other("no address");
     for address in addresses {
         let stream = match address {
@@ -487,9 +516,10 @@ fn connect() -> io::Result<UnixStream> {
             Err(error) => last = error,
         }
     }
-    Err(io::Error::other(format!(
-        "no session bus for the desktop portal: {last}; {GAME_PATH_HINT}"
-    )))
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        format!("no session bus for the desktop portal: {last}"),
+    ))
 }
 
 /// One connection to the session bus, past authentication.
@@ -688,9 +718,10 @@ impl Message {
     /// case and gets its own words.
     fn failure(&self, what: &str) -> io::Error {
         if portal_missing(&self.error) {
-            return io::Error::other(format!(
-                "no desktop portal is running on the session bus; {GAME_PATH_HINT}"
-            ));
+            return io::Error::new(
+                io::ErrorKind::NotFound,
+                "no desktop portal is running on the session bus",
+            );
         }
         let text = if self.signature.starts_with('s') {
             Reader::new(self.body()).string().unwrap_or_default()
