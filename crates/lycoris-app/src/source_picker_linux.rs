@@ -32,7 +32,7 @@ use std::{
 const MAX_MESSAGE_BYTES: usize = 128 * 1024;
 /// How long the handshake and the portal's immediate reply may take. The
 /// dialog itself, which waits for the person, has no limit.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(25);
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const MESSAGE_RETURN: u8 = 2;
 const MESSAGE_ERROR: u8 = 3;
