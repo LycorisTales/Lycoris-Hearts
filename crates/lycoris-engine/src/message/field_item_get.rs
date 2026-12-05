@@ -128,6 +128,14 @@ pub struct ItemGetSnapshot {
     pub phase: ItemGetPhase,
     clock_bits: u32,
     dwell_bits: u32,
+    #[serde(default = "settled_entry_bits")]
+    exit_entry_bits: u32,
+    #[serde(default)]
+    earlier_exit_bits: Vec<u32>,
+}
+/// An entry clock past its end: the card stands settled.
+fn settled_entry_bits() -> u32 {
+    f32::MAX.to_bits()
 }
 impl ItemGetSnapshot {
     #[must_use]
@@ -137,6 +145,15 @@ impl ItemGetSnapshot {
     #[must_use]
     pub fn dwell(&self) -> f32 {
         f32::from_bits(self.dwell_bits)
+    }
+    /// Where the card's entry stood when its exit started.
+    #[must_use]
+    pub fn exit_entry(&self) -> f32 {
+        f32::from_bits(self.exit_entry_bits)
+    }
+    /// Where each earlier exit stood when a delete played the exit again.
+    pub fn earlier_exits(&self) -> impl Iterator<Item = f32> + '_ {
+        self.earlier_exit_bits.iter().copied().map(f32::from_bits)
     }
 }
 
@@ -154,6 +171,19 @@ pub struct ItemGetWindow {
     suspended: bool,
     visible: bool,
     pending_sounds: Vec<u16>,
+    /// The card's entry clock when it was deleted: its exit plays on from
+    /// that pose.
+    #[serde(default = "settled_entry_bits")]
+    exit_entry_bits: u32,
+    /// The exit clocks at which deletes played the exit again from its pose.
+    #[serde(default)]
+    earlier_exit_bits: Vec<u32>,
+    /// Deleted while it ran: the window ends with the exit, no failure talk.
+    #[serde(default)]
+    deleted: bool,
+    /// Deleted once opened but before the card entered.
+    #[serde(default)]
+    delete_pending: bool,
 }
 impl Default for ItemGetWindow {
     fn default() -> Self {
@@ -170,6 +200,10 @@ impl Default for ItemGetWindow {
             suspended: false,
             visible: true,
             pending_sounds: Vec::new(),
+            exit_entry_bits: settled_entry_bits(),
+            earlier_exit_bits: Vec::new(),
+            deleted: false,
+            delete_pending: false,
         }
     }
 }
@@ -208,14 +242,43 @@ impl ItemGetWindow {
                     self.begin_entering();
                 }
             }
-            12 => {
-                self.phase = ItemGetPhase::Exiting;
-                self.clock_bits = 0;
-            }
+            12 => match self.phase {
+                // An opened card that has not entered yet leaves as it enters.
+                ItemGetPhase::WaitingParameter => self.delete_pending = self.opened,
+                ItemGetPhase::Entering | ItemGetPhase::Active => {
+                    self.deleted = true;
+                    self.begin_exit();
+                }
+                // The exit plays again from where the card stands.
+                ItemGetPhase::Exiting | ItemGetPhase::FailureTalk => {
+                    self.earlier_exit_bits
+                        .push(if self.phase == ItemGetPhase::Exiting {
+                            self.clock_bits
+                        } else {
+                            f32::MAX.to_bits()
+                        });
+                    if self.phase == ItemGetPhase::FailureTalk {
+                        self.deleted = true;
+                    }
+                    self.phase = ItemGetPhase::Exiting;
+                    self.clock_bits = 0;
+                }
+                ItemGetPhase::Finished => {}
+            },
             2 | 5 | 6 | 7 | 10 | 13 | 1000 | 1001 => {}
             _ => return false,
         }
         true
+    }
+    /// Deleted mid-entry, the card stops where it stands.
+    fn begin_exit(&mut self) {
+        self.exit_entry_bits = if self.phase == ItemGetPhase::Entering {
+            self.clock_bits
+        } else {
+            settled_entry_bits()
+        };
+        self.phase = ItemGetPhase::Exiting;
+        self.clock_bits = 0;
     }
     fn begin_entering(&mut self) {
         if self.phase == ItemGetPhase::Entering {
@@ -224,8 +287,14 @@ impl ItemGetWindow {
         self.phase = ItemGetPhase::Entering;
         self.clock_bits = 0;
         self.dwell_bits = 0;
+        self.earlier_exit_bits.clear();
+        self.deleted = false;
 
         self.pending_sounds.push(6);
+        if std::mem::take(&mut self.delete_pending) {
+            self.deleted = true;
+            self.begin_exit();
+        }
     }
     /// Drain the bank-0 KEEPSE ids emitted since the previous drain.
     pub fn take_sounds(&mut self) -> Vec<u16> {
@@ -236,10 +305,10 @@ impl ItemGetWindow {
     pub const fn window_status(&self) -> i32 {
         self.visible as i32 | ((self.suspended as i32) << 1)
     }
-    /// `cross_held` is Cross in the update's held pad word: the card reads the
+    /// `confirm_held` is confirm in the update's held pad word: the card reads the
     /// held word itself, so a press another window also reads (the money card
     /// snapping its roll) still closes it.
-    pub fn run(&mut self, sync: f32, input: Option<WindowInput>, cross_held: bool) {
+    pub fn run(&mut self, sync: f32, input: Option<WindowInput>, confirm_held: bool) {
         if self.suspended {
             return;
         }
@@ -249,7 +318,7 @@ impl ItemGetWindow {
                 if f32::from_bits(self.clock_bits) >= TRANSITION_FRAMES {
                     self.phase = match self.phase {
                         ItemGetPhase::Entering => ItemGetPhase::Active,
-                        _ if self.result == 2 => {
+                        _ if self.result == 2 && !self.deleted => {
                             self.pending_failure_talk = true;
                             ItemGetPhase::FailureTalk
                         }
@@ -263,11 +332,10 @@ impl ItemGetWindow {
             }
             ItemGetPhase::Active => {
                 if input == Some(WindowInput::Confirm)
-                    || cross_held
+                    || confirm_held
                     || f32::from_bits(self.dwell_bits) >= DWELL_FRAMES
                 {
-                    self.phase = ItemGetPhase::Exiting;
-                    self.clock_bits = 0;
+                    self.begin_exit();
                 } else {
                     self.dwell_bits = (f32::from_bits(self.dwell_bits) + sync.max(0.0)).to_bits();
                 }
@@ -296,13 +364,15 @@ impl ItemGetWindow {
                 self.phase,
                 ItemGetPhase::Entering | ItemGetPhase::Active | ItemGetPhase::Exiting
             ))
-        .then_some(ItemGetSnapshot {
+        .then(|| ItemGetSnapshot {
             abstraction: self.abstraction,
             item: self.item,
             result: self.result,
             phase: self.phase,
             clock_bits: self.clock_bits,
             dwell_bits: self.dwell_bits,
+            exit_entry_bits: self.exit_entry_bits,
+            earlier_exit_bits: self.earlier_exit_bits.clone(),
         })
     }
 }

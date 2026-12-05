@@ -95,6 +95,8 @@ pub struct FriendDictionaryPage {
     members: BTreeMap<u16, paf::Paf>,
     aliases: Vec<i16>,
     sheets: [paf::TexturePageImage; 2],
+    /// The camp sheet the list's scroll hand samples (slot 10).
+    hand_sheet: paf::TexturePageImage,
     tops: [paf::TexturePageImage; 2],
     completion: [paf::TexturePageImage; 3],
     names: CharaNameWords,
@@ -121,7 +123,7 @@ impl FriendDictionaryPage {
             })
             .collect::<io::Result<Vec<_>>>()?;
         let mut members = BTreeMap::new();
-        for id in 700..=727 {
+        for id in (700..=727).chain([2, 360, 362, 364]) {
             if let Some(member) = archive.member(id, &paf::Limits::default())? {
                 members.insert(id as u16, member);
             }
@@ -150,6 +152,7 @@ impl FriendDictionaryPage {
                 read_texture_page(source, 0, 46)?,
                 read_texture_page(source, 0, 47)?,
             ],
+            hand_sheet: read_texture_page(source, 0, 31)?,
             tops: [
                 read_texture_page(source, 3, 1003)?,
                 read_texture_page(source, 3, 1004)?,
@@ -327,6 +330,74 @@ fn art(
     }
     Ok(())
 }
+/// The list's scroll hand: PAF 364, with 360/362 replayed while it moves,
+/// 10 left of the list window's (object 1) right edge and level with row 8.
+fn list_hand(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &FriendDictionaryPage,
+    list: &paf::Paf,
+    state: &lycoris_engine::world::camp_equipment::EquipmentScrollHand,
+    offset: [i16; 2],
+    sequence: &mut u32,
+) -> io::Result<()> {
+    let x = f32::from_bits(state.x_bits);
+    if x == -42.0 {
+        return Ok(());
+    }
+    let (Some(base), Some(cursor)) = (page.members.get(&364), page.members.get(&2)) else {
+        return Ok(());
+    };
+    let mut hand = base.clone();
+    if state.animation != 4
+        && let Some(animation) = page.members.get(&(360 + u16::from(state.animation)))
+    {
+        crate::item_window_draw::replay_paf_animation(
+            &mut hand,
+            animation,
+            f32::from_bits(state.clock_bits) % 4.0,
+        );
+    }
+    let list_prims = primitives(list);
+    let (Some(window), Some(first)) = (list_prims.first(), list_prims.get(7)) else {
+        return Ok(());
+    };
+    let position = [
+        (f32::from(window.position[0]) + f32::from(window.size[0]) * window.scale[0] - 10.0 + x)
+            .trunc() as i16,
+        (f32::from(first.position[1])
+            - (((f32::from(first.size[1]) * first.scale[1]) as i32) >> 2) as f32
+            + f32::from_bits(state.y_bits))
+        .trunc() as i16,
+    ];
+    let alpha = cursor
+        .evaluate(0.0, [0, 0])
+        .primitives
+        .first()
+        .and_then(|primitive| primitive.colours)
+        .map_or(0x8000_0000, |colours| colours[0] & 0xff00_0000);
+    let pool = hand.evaluate(0.0, [0, 0]);
+    let Some(mut sprite_primitive) = pool.primitives.get(1).copied() else {
+        return Ok(());
+    };
+    sprite_primitive.position = Some(position);
+    if let Some(colours) = sprite_primitive.colours.as_mut() {
+        for colour in colours {
+            *colour = (*colour & 0x00ff_ffff) | alpha;
+        }
+    }
+    sprite_primitive.depth = Some(window.depth + 2);
+    sprite(
+        items,
+        images,
+        &page.hand_sheet,
+        10,
+        &sprite_primitive,
+        offset,
+        sequence,
+    )
+}
+
 fn words_run(
     runs: &mut Vec<CardRun>,
     font: &Font,
@@ -672,6 +743,7 @@ pub fn draw_friend_dictionary_pooled(
             if let Some(list) = page.posed(714, clock, exiting, widescreen) {
                 let offset = page.offset(714, widescreen);
                 art(items, images, page, &list, &[1, 2, 3], offset, &mut seq)?;
+                list_hand(items, images, page, &list, &state.hand, offset, &mut seq)?;
                 let settle = page.entry_frames(714, widescreen);
                 if !exiting && clock >= settle {
                     let anchors = list.evaluate(0.0, [0, 0]).primitives;

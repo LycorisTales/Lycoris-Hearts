@@ -25,6 +25,7 @@ fn title_sound_publication_preserves_order_and_operands() {
                 id: index as u32,
                 packed: 0,
                 positional: false,
+                in_world: false,
                 spatial: None,
                 params: SeParams {
                     p5: 0,

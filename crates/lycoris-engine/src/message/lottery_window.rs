@@ -41,6 +41,8 @@ pub struct LotteryWindow {
     pub result: i32,
     pub idle_runs: u32,
     open_requested: bool,
+    /// Deleted before its outcome: the card plays on, and once settled it
+    /// goes without its exit.
     close_requested: bool,
 }
 pub type LotterySnapshot = LotteryWindow;
@@ -78,6 +80,12 @@ impl LotteryWindow {
     pub fn has_drawable(&self) -> bool {
         self.shown && !matches!(self.phase, LotteryPhase::Waiting | LotteryPhase::Finished)
     }
+    /// A card deleted before its outcome has gone; only the hit card plays
+    /// its exit.
+    #[must_use]
+    pub fn card_left(&self) -> bool {
+        self.phase == LotteryPhase::Exiting && self.close_requested
+    }
     pub fn send(&mut self, message: i32) -> bool {
         match message {
             3 => self.shown = true,
@@ -90,14 +98,20 @@ impl LotteryWindow {
                 self.phase = LotteryPhase::Waiting;
                 self.result = 0;
                 self.open_requested = true;
+                self.close_requested = false;
             }
+            // The card keeps running until its outcome; once it plays its own
+            // exit a delete changes nothing.
             12 if self.open_requested
-                || !matches!(self.phase, LotteryPhase::Waiting | LotteryPhase::Finished) =>
+                || matches!(
+                    self.phase,
+                    LotteryPhase::Entering
+                        | LotteryPhase::Active
+                        | LotteryPhase::Revealing
+                        | LotteryPhase::Hit
+                ) =>
             {
                 self.close_requested = true;
-                if self.phase != LotteryPhase::Waiting {
-                    self.phase(LotteryPhase::Exiting);
-                }
             }
             1 | 2 | 5 | 6 | 7 | 10 | 11 | 12 | 13 | 1000 | 1001 => {}
             _ => return false,
@@ -128,12 +142,7 @@ impl LotteryWindow {
                 }
             }
         }
-        self.phase = if self.close_requested {
-            LotteryPhase::Exiting
-        } else {
-            LotteryPhase::Entering
-        };
-        self.close_requested = false;
+        self.phase = LotteryPhase::Entering;
         self.clock_bits = 0f32.to_bits();
         LotteryEffects {
             played: true,
@@ -156,18 +165,18 @@ impl LotteryWindow {
         input: Option<WindowInput>,
         random: &mut EngineRandom,
     ) -> LotteryEffects {
-        self.run_with_cross(sync, input, false, random)
+        self.run_with_confirm(sync, input, false, random)
     }
 
-    /// `cross_pressed` is Cross in the Run's new-press pad word, which the
+    /// `confirm_pressed` is confirm in the Run's new-press pad word, which the
     /// card reads itself once its state is 0 and no animation moves, so a
     /// press another window also reads still reaches it. `input` stays for the
     /// queued and policy press.
-    pub fn run_with_cross(
+    pub fn run_with_confirm(
         &mut self,
         sync: f32,
         input: Option<WindowInput>,
-        cross_pressed: bool,
+        confirm_pressed: bool,
         random: &mut EngineRandom,
     ) -> LotteryEffects {
         let mut effects = self.start(false, random);
@@ -182,7 +191,7 @@ impl LotteryWindow {
             | LotteryPhase::Hit
             | LotteryPhase::Exiting => {
                 self.clock_bits = (self.phase_clock() + sync).to_bits();
-                // Durations read from archive 8:192/194=11,196..202=21,206=36.
+                // Durations read from archive 8:192/194=11,196..202=21,206=36, 208=11.
                 let duration = match self.phase {
                     LotteryPhase::Revealing => 21.0,
                     LotteryPhase::Hit => 36.0,
@@ -195,12 +204,16 @@ impl LotteryWindow {
                         _ => LotteryPhase::Active,
                     };
                     self.phase(next);
+                    if self.card_left() {
+                        // The deleted card goes at once; the script wait ends.
+                        self.result = -1;
+                    }
                 }
             }
             LotteryPhase::Active => {
                 self.idle_runs = self.idle_runs.saturating_add(1);
-                // The card tests only Cross, and only after all movement settles.
-                if input != Some(WindowInput::Confirm) && !cross_pressed {
+                // The card tests only confirm, and only after all movement settles.
+                if input != Some(WindowInput::Confirm) && !confirm_pressed {
                     return effects;
                 }
                 if self.revealed < 4 {
@@ -233,7 +246,12 @@ impl LotteryWindow {
                 } else {
                     self.result = 1;
                     effects.sound = Some(LotterySound::Lose);
-                    self.phase(LotteryPhase::Exiting);
+                    // A deleted card goes without its exit.
+                    self.phase(if self.close_requested {
+                        LotteryPhase::Finished
+                    } else {
+                        LotteryPhase::Exiting
+                    });
                 }
             }
         }

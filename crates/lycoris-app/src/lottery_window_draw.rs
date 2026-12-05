@@ -30,6 +30,55 @@ pub fn draw_lottery(
             id
         }
     };
+    let mut seq = CARD_FIRST_SEQUENCE + 0x30000;
+    // A card deleted before its outcome has gone without its exit.
+    if !state.card_left() {
+        draw_card(items, images, page, state, widescreen, &mut seq)?;
+    }
+    if state.phase == LotteryPhase::Hit
+        || (state.phase == LotteryPhase::Exiting && (state.result >= 2 || state.card_left()))
+    {
+        if let Some(hit) = page.member(revise(204)) {
+            let hit = animated_setup(
+                page,
+                hit,
+                revise(206),
+                revise(208),
+                state.phase_clock(),
+                state.phase == LotteryPhase::Exiting,
+            );
+            draw_pool(
+                items,
+                images,
+                page,
+                &hit,
+                page.setup_offset(revise(204), widescreen),
+                &mut seq,
+            )?;
+        }
+    }
+    diagnostics.push(format!(
+        "[overlay.lottery] revealed {} phase {:?} result {}",
+        state.revealed, state.phase, state.result
+    ));
+    Ok(())
+}
+/// The card with its flipped faces.
+fn draw_card(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &CampCardPage,
+    state: &LotterySnapshot,
+    widescreen: bool,
+    seq: &mut u32,
+) -> io::Result<()> {
+    let revise = |id| {
+        if widescreen && page.member(id + 1).is_some_and(|p| p.duration != u16::MAX) {
+            id + 1
+        } else {
+            id
+        }
+    };
     let Some(base) = page.member(revise(190)) else {
         return Ok(());
     };
@@ -69,42 +118,14 @@ pub fn draw_lottery(
             }
         }
     }
-    let mut seq = CARD_FIRST_SEQUENCE + 0x30000;
     draw_pool(
         items,
         images,
         page,
         &setup,
         page.setup_offset(revise(190), widescreen),
-        &mut seq,
-    )?;
-    if state.phase == LotteryPhase::Hit
-        || (state.phase == LotteryPhase::Exiting && state.result >= 2)
-    {
-        if let Some(hit) = page.member(revise(204)) {
-            let hit = animated_setup(
-                page,
-                hit,
-                revise(206),
-                revise(208),
-                state.phase_clock(),
-                state.phase == LotteryPhase::Exiting,
-            );
-            draw_pool(
-                items,
-                images,
-                page,
-                &hit,
-                page.setup_offset(revise(204), widescreen),
-                &mut seq,
-            )?;
-        }
-    }
-    diagnostics.push(format!(
-        "[overlay.lottery] revealed {} phase {:?} result {}",
-        state.revealed, state.phase, state.result
-    ));
-    Ok(())
+        seq,
+    )
 }
 fn append(setup: &mut paf::Paf, animation: Option<&paf::Paf>, clock: f32) {
     if let Some(animation) = animation {

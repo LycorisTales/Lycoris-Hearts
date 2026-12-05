@@ -1,7 +1,7 @@
 use crate::item_window_draw::{
     CARD_FIRST_SEQUENCE, CampCardPage, CardRun, animated_setup, camp_text_style, draw_card_runs,
     draw_select_number, draw_select_primitive, lay_words_dropping, primitives,
-    select_asset_run_pooled,
+    replay_paf_animation, select_asset_run_pooled,
 };
 use crate::live_message::{GlyphRaster, PAGE_FIRST_KEY};
 use lycoris_core::GameBuild;
@@ -86,19 +86,22 @@ pub fn draw_field_item_get_pooled(
     let Some(base) = page.member(revise(180)) else {
         return Ok(());
     };
-    let clock = if state.phase == ItemGetPhase::Active {
-        f32::MAX
-    } else {
-        state.clock()
+    // Deleted, the card's exit plays on from where its entry stood.
+    let entry = match state.phase {
+        ItemGetPhase::Active => f32::MAX,
+        ItemGetPhase::Exiting => state.exit_entry(),
+        _ => state.clock(),
     };
-    let setup = animated_setup(
-        page,
-        base,
-        revise(182),
-        revise(184),
-        clock,
-        state.phase == ItemGetPhase::Exiting,
-    );
+    let mut setup = animated_setup(page, base, revise(182), revise(184), entry, false);
+    if state.phase == ItemGetPhase::Exiting
+        && let Some(exit) = page.member(revise(184))
+    {
+        // A delete during the exit plays it again from where it stood.
+        for earlier in state.earlier_exits() {
+            replay_paf_animation(&mut setup, exit, earlier);
+        }
+        replay_paf_animation(&mut setup, exit, state.clock());
+    }
     let prims = primitives(&setup);
     let shift = page.setup_offset(revise(180), widescreen);
     let mut seq = CARD_FIRST_SEQUENCE + 0x70000;

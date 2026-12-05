@@ -4,7 +4,9 @@
 
 #[allow(unsafe_code)]
 pub mod audio_session;
+pub mod capacity;
 pub mod console;
+pub mod disk;
 #[cfg(target_os = "ios")]
 pub mod haptics;
 #[cfg(target_os = "ios")]
@@ -20,6 +22,8 @@ pub mod memory;
 #[cfg(target_vendor = "apple")]
 #[allow(unsafe_code)]
 pub mod metal;
+#[allow(unsafe_code)]
+pub mod network;
 #[cfg(any(windows, target_os = "android"))]
 #[allow(unsafe_code)]
 pub mod present_hold;

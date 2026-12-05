@@ -53,8 +53,16 @@ impl KeyboardNavigation {
             (64, egui::Key::ArrowDown, "ArrowDown"),
             (128, egui::Key::ArrowLeft, "ArrowLeft"),
             (32, egui::Key::ArrowRight, "ArrowRight"),
-            (16384, egui::Key::Enter, "Enter"),
-            (8192, egui::Key::Escape, "Escape"),
+            (
+                lycoris_engine::pad::confirm_button(),
+                egui::Key::Enter,
+                "Enter",
+            ),
+            (
+                lycoris_engine::pad::cancel_button(),
+                egui::Key::Escape,
+                "Escape",
+            ),
             (1024, egui::Key::PageUp, "PageUp"),
             (2048, egui::Key::PageDown, "PageDown"),
             (256, egui::Key::Home, "Home"),

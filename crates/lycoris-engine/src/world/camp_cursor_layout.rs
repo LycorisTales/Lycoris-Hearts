@@ -67,7 +67,8 @@ impl CampCursorLayout {
             494, 496, 498, // Kind 6 tactics book window: setup, entry, exit.
             460, 462, 464, // Item warning window: setup 0x2F6, entry/exit 0x2F8.
             758, 760, // Ability window: setup 0x1C2, entry 0x1C4, exit 0x1C6.
-            450, 452, 454,
+            450, 452, 454, // Character tag face swap.
+            56, 58, 60, 62, 64,
         ]) {
             if let Some(member) = archive.member(usize::from(id), &paf::Limits::default())? {
                 members.insert(id, Arc::new(member));

@@ -61,6 +61,7 @@ fn play(bank: i32, alias: u32) -> NativeSePlay {
             0x3000_0000 | alias
         },
         positional: false,
+        in_world: true,
         spatial: None,
         params: lycoris_engine::world::audio::SeParams {
             p5: 0,
@@ -855,3 +856,40 @@ mod rebind_tests;
 
 #[path = "snapshot_tests.rs"]
 mod snapshot_tests;
+
+#[test]
+fn world_plays_carry_a_haptic_share_and_interface_plays_none() -> io::Result<()> {
+    let run = |in_world: bool| -> io::Result<(Vec<[i16; 2]>, bool)> {
+        let mut work = driver(false)?.bind_bank(&bank(0, 0, [0x77, 0x25, 0xb3]))?;
+        let mut pcm = Vec::new();
+        let mut felt = false;
+        for frame in 1..=6 {
+            let commands = if frame == 1 {
+                vec![(
+                    1,
+                    NativeSoundCommand::Play {
+                        admin: 100,
+                        request: NativeSePlay {
+                            in_world,
+                            ..play(0, 0)
+                        },
+                    },
+                )]
+            } else {
+                Vec::new()
+            };
+            let step = work.advance(&credit(frame), &commands)?;
+            pcm.extend_from_slice(&step.output.pcm);
+            felt |= step.output.felt_pcm.is_some();
+            work = step.next;
+        }
+        Ok((pcm, felt))
+    };
+    let (world, world_felt) = run(true)?;
+    let (interface, interface_felt) = run(false)?;
+    assert!(world.iter().any(|frame| *frame != [0, 0]));
+    assert!(world_felt);
+    assert!(!interface_felt);
+    assert_eq!(world, interface, "the share never changes the mix");
+    Ok(())
+}

@@ -8,7 +8,7 @@
 //! what the player sees. The game's L1/R1 prompts are tagged with their
 //! button as they are drawn.
 use crate::camp_menu_draw::CampMenuPage;
-use lycoris_engine::pad::{CROSS, DOWN, LEFT, RIGHT, UP};
+use lycoris_engine::pad::{DOWN, LEFT, RIGHT, UP};
 use lycoris_engine::world::camp_presentation::CampPresentation;
 use lycoris_engine::world::game_mode::{CampCursorPoint, CampMenu, CampPage};
 use lycoris_render::view::{DisplayMode, OVERLAY_WIDE_HORIZONTAL_SCALE};
@@ -473,7 +473,7 @@ impl Walk {
                         self.goal = Goal::Point {
                             target: next,
                             then: None,
-                            confirm: CROSS,
+                            confirm: lycoris_engine::pad::confirm_button(),
                         };
                         self.page = targets.page;
                         self.last = None;

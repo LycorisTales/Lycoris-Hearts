@@ -521,6 +521,7 @@ fn item_list_and_simple_info_take_ids_and_slots_in_order() -> io::Result<()> {
         first_visible_row: 0,
         special_bank: false,
         phase: ItemsPhase::Active,
+        hand: Default::default(),
     });
     menu.items_rows = Some(vec![row(0x10), row(0x11)]);
     menu.items_focus = Some(crate::world::game_mode::CampItemsFocus::List);

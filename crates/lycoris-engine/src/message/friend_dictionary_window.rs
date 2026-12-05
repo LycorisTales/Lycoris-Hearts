@@ -61,6 +61,9 @@ pub struct FriendDictionarySnapshot {
     pub cursor_from: Option<u8>,
     cursor_move_bits: u32,
     pub native_cursor: crate::cursor_orbit::CampCursor,
+    /// The list's scroll hand: rows 8..0x27 of PAF 714 travel 311.
+    #[serde(default = "dictionary_hand")]
+    pub hand: crate::world::camp_equipment::EquipmentScrollHand,
     /// The detail's text objects 4..7 and 11 are empty (after a page change,
     /// until the texts are refilled).
     #[serde(default)]
@@ -127,7 +130,10 @@ pub struct FriendDictionaryWindow {
     cursor_from: Option<u8>,
     cursor_move_bits: u32,
     pub native_cursor: crate::cursor_orbit::CampCursor,
-    /// The list cursor has a point and stands off the screen (a new Cross is
+    /// The list's scroll hand: rows 8..0x27 of PAF 714 travel 311.
+    #[serde(default = "dictionary_hand")]
+    pub hand: crate::world::camp_equipment::EquipmentScrollHand,
+    /// The list cursor has a point and stands off the screen (a new confirm is
     /// dropped then).
     #[serde(default)]
     cursor_offscreen: bool,
@@ -190,6 +196,7 @@ impl Default for FriendDictionaryWindow {
             cursor_from: None,
             cursor_move_bits: 0.0f32.to_bits(),
             native_cursor: Default::default(),
+            hand: dictionary_hand(),
             cursor_offscreen: false,
             detail_texture_state: 0,
             detail_texture_alpha: 0,
@@ -268,25 +275,25 @@ impl FriendDictionaryWindow {
 
     /// What this Run's real pad words do.
     /// - List: a new button in 0xFF0F drops the directions; the new press
-    ///   takes Cross, else L1/R1 (either one changes the sort), else Circle;
+    ///   takes confirm, else L1/R1 (either one changes the sort), else cancel;
     ///   otherwise the cursor moves on repeat Up, else Down.
-    /// - Detail: the new-press word alone, with no direction mask: Circle,
+    /// - Detail: the new-press word alone, with no direction mask: Cancel,
     ///   else Up, else Down (so a held direction does not repeat).
-    /// - Complete: ends on new-press Cross or Circle (0x6000).
+    /// - Complete: ends on new-press confirm or cancel (0x6000).
     ///
     /// L2/R2 stay with `pad` itself.
     #[must_use]
     pub fn pad_input(&self, (pressed, repeated): (u16, u16)) -> Option<WindowInput> {
-        use crate::pad::{CIRCLE, CROSS, DOWN, L1, R1, UP};
+        use crate::pad::{DOWN, L1, R1, UP, cancel_button, confirm_button};
         match self.phase {
             DictionaryPhase::List if pressed & 0xff0f != 0 => {
-                if pressed & CROSS != 0 {
+                if pressed & confirm_button() != 0 {
                     Some(WindowInput::Confirm)
                 } else if pressed & L1 != 0 {
                     Some(WindowInput::PreviousTab)
                 } else if pressed & R1 != 0 {
                     Some(WindowInput::NextTab)
-                } else if pressed & CIRCLE != 0 {
+                } else if pressed & cancel_button() != 0 {
                     Some(WindowInput::Cancel)
                 } else {
                     None
@@ -294,11 +301,11 @@ impl FriendDictionaryWindow {
             }
             DictionaryPhase::List if repeated & UP != 0 => Some(WindowInput::Up),
             DictionaryPhase::List if repeated & DOWN != 0 => Some(WindowInput::Down),
-            DictionaryPhase::Detail if pressed & CIRCLE != 0 => Some(WindowInput::Cancel),
+            DictionaryPhase::Detail if pressed & cancel_button() != 0 => Some(WindowInput::Cancel),
             DictionaryPhase::Detail if pressed & UP != 0 => Some(WindowInput::Up),
             DictionaryPhase::Detail if pressed & DOWN != 0 => Some(WindowInput::Down),
             // The port's Complete exit is its Cancel arm.
-            DictionaryPhase::Complete if pressed & (CROSS | CIRCLE) != 0 => {
+            DictionaryPhase::Complete if pressed & (confirm_button() | cancel_button()) != 0 => {
                 Some(WindowInput::Cancel)
             }
             _ => None,
@@ -316,9 +323,9 @@ impl FriendDictionaryWindow {
             return;
         }
         let physical = pad != (0, 0);
-        // The list cursor drops a new Cross while it stands off the screen.
+        // The list cursor drops a new confirm while it stands off the screen.
         let pad = if self.phase == DictionaryPhase::List && self.cursor_offscreen {
-            super::list_navigation::drop_offscreen_cross(pad.0, pad.1)
+            super::list_navigation::drop_offscreen_confirm(pad.0, pad.1)
         } else {
             pad
         };
@@ -329,6 +336,17 @@ impl FriendDictionaryWindow {
             .min(TRANSITION_FRAMES)
             .to_bits();
         self.view_clock_bits = (f32::from_bits(self.view_clock_bits) + sync.max(0.0)).to_bits();
+        // The hand shows while the list has the focus and slides in while the
+        // list is still.
+        self.hand.tick(
+            u8::try_from(self.rows.len()).unwrap_or(u8::MAX),
+            u8::try_from(self.cursor).unwrap_or(u8::MAX),
+            self.phase != DictionaryPhase::List
+                || self.outgoing_phase.is_some()
+                || self.entry_clock() < TRANSITION_FRAMES,
+            self.phase == DictionaryPhase::List,
+            sync.max(0.0),
+        );
         if self.outgoing_phase.is_some() {
             self.outgoing_clock_bits = (self.outgoing_clock() + sync.max(0.0)).to_bits();
             if self.outgoing_clock() >= TRANSITION_FRAMES {
@@ -471,11 +489,11 @@ impl FriendDictionaryWindow {
         {
             return;
         }
-        // The new press is an else-if chain: Cross, L1/R1 (sort, window move)
-        // and Circle return before the fits guard and L2/R2. Past ten rows
+        // The new press is an else-if chain: Confirm, L1/R1 (sort, window move)
+        // and cancel return before the fits guard and L2/R2. Past ten rows
         // the cursor's scroller pages on the repeat word afterwards, unless
-        // Cross held the cursor (the completion entry) or Cross/Circle
-        // stopped the window. A warning Cross and the sort (which keeps the
+        // confirm held the cursor (the completion entry) or confirm/cancel
+        // stopped the window. A warning confirm and the sort (which keeps the
         // cursor point) keep the page. A long list's Up/Down at a scroll edge
         // come first.
         use super::list_navigation::{page_survives, scroll_edge, shoulder_page_bound};
@@ -552,7 +570,7 @@ impl FriendDictionaryWindow {
             .filter(|row| row.state != 0 && row.state != 0xfe)
             .count();
         match input {
-            // Up/Down page only once the portrait's texture is ready; Circle
+            // Up/Down page only once the portrait's texture is ready; cancel
             // is taken whatever the state.
             Some(direction @ (WindowInput::Up | WindowInput::Down))
                 if self.phase == DictionaryPhase::Detail
@@ -840,6 +858,7 @@ impl FriendDictionaryWindow {
             cursor_from: self.cursor_from,
             cursor_move_bits: self.cursor_move_bits,
             native_cursor: self.native_cursor,
+            hand: self.hand,
             detail_message_hidden: self.detail_message_delay != 0,
             top_alpha: match self.top_texture_state {
                 1 | 2 => None,
@@ -853,3 +872,7 @@ impl FriendDictionaryWindow {
 #[cfg(test)]
 #[path = "../../tests/unit/message/friend_dictionary_window/tests.rs"]
 mod tests;
+
+fn dictionary_hand() -> crate::world::camp_equipment::EquipmentScrollHand {
+    crate::world::camp_equipment::EquipmentScrollHand::with_span(311)
+}

@@ -708,6 +708,7 @@ impl World {
             self.personal_section_text(&personal, &mut windows);
             self.personal_child_text(&personal, &mut windows);
         }
+        self.items_closing_text(&mut windows);
         self.items_page_text(&mut windows);
         self.items_detail_text(&mut windows);
         if let Some(child) = menu.items_use.as_ref() {
@@ -1086,6 +1087,44 @@ impl World {
         }
     }
 
+    /// A deleted Items page's back window, list and simple info keep their
+    /// text, unchanged, until each one's exit ends.
+    fn items_closing_text(&self, windows: &mut Vec<CampWindowDesired>) {
+        let menu = &self.game_mode.menu;
+        let Some(closing) = menu.items_closing.as_ref().filter(|_| menu.active) else {
+            return;
+        };
+        for (live, from, to) in [
+            (
+                closing.back_live(),
+                CampWindowKey::ItemBack,
+                CampWindowKey::ItemBackExit,
+            ),
+            (
+                closing.list_live(),
+                CampWindowKey::ItemList,
+                CampWindowKey::ItemListExit,
+            ),
+            (
+                closing.info_live(),
+                CampWindowKey::ItemSimpleInfo,
+                CampWindowKey::ItemSimpleInfoExit,
+            ),
+        ] {
+            if !live {
+                continue;
+            }
+            if let Some(state) = menu.text.window(to).or_else(|| menu.text.window(from)) {
+                windows.push(CampWindowDesired {
+                    key: to,
+                    subject: state.subject,
+                    ops: state.ops.clone(),
+                    waiting: false,
+                });
+            }
+        }
+    }
+
     /// The Items page's item detail windows.
     fn items_detail_text(&self, windows: &mut Vec<CampWindowDesired>) {
         let menu = &self.game_mode.menu;
@@ -1343,8 +1382,20 @@ impl World {
                 CampWindowKey::PersonalDetailClosing,
             ),
         ];
-        // A detail closing keeps its window (and text) through its exit.
         let menu = &self.game_mode.menu;
+        // A deleted Items page's windows keep their text through their exits;
+        // a new Items page's windows keep their own.
+        if menu.items_closing.is_some() && menu.items.is_none() {
+            moves.extend([
+                (CampWindowKey::ItemBack, CampWindowKey::ItemBackExit),
+                (CampWindowKey::ItemList, CampWindowKey::ItemListExit),
+                (
+                    CampWindowKey::ItemSimpleInfo,
+                    CampWindowKey::ItemSimpleInfoExit,
+                ),
+            ]);
+        }
+        // A detail closing keeps its window (and text) through its exit.
         for serial in menu.items_view.detail_exit_serials().into_iter().flatten() {
             moves.push((
                 CampWindowKey::ItemDetail(serial),

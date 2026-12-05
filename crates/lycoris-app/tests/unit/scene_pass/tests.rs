@@ -541,7 +541,16 @@ fn item() -> DrawItem {
 fn named_blends_select_integer_feedback_or_hardware_contributions() {
     let expected = [
         (BlendMode::Opaque, None),
-        (BlendMode::Alpha, None),
+        // Alpha blends in hardware, the second source carrying the
+        // coefficient; the exact equation is LYCORIS_EXACT_ALPHA=1.
+        (
+            BlendMode::Alpha,
+            Some((
+                wgpu::BlendFactor::One,
+                wgpu::BlendFactor::OneMinusSrc1Alpha,
+                wgpu::BlendOperation::Add,
+            )),
+        ),
         (
             BlendMode::Add,
             Some((
@@ -566,7 +575,7 @@ fn named_blends_select_integer_feedback_or_hardware_contributions() {
         assert_eq!(
             key.fragment_entry(),
             if mode == BlendMode::Alpha {
-                "fs_feedback"
+                "fs_hardware_alpha"
             } else {
                 "fs_main"
             },
@@ -1803,7 +1812,11 @@ fn destination_alpha_keys_select_a_snapshot_reading_entry_and_keep_their_blend()
     for blend in BlendMode::ALL {
         let mut source = item();
         source.blend = blend;
-        let plain = PipelineKey::from_item(&source, BackfacePolicy::default());
+        // The exact path: a DATE record always takes it.
+        let plain = PipelineKey {
+            hardware_alpha: false,
+            ..PipelineKey::from_item(&source, BackfacePolicy::default())
+        };
         assert!(!plain.destination_alpha, "paint items never carry DATE");
         let tested = PipelineKey {
             destination_alpha: true,
@@ -1845,6 +1858,29 @@ fn destination_alpha_keys_select_a_snapshot_reading_entry_and_keep_their_blend()
         pipeline_keys().all(|key| !key.destination_alpha),
         "the prewarmed set is unchanged"
     );
+}
+
+#[test]
+fn dual_source_alpha_shader_validates_at_every_sample_count() {
+    use egui_wgpu::wgpu::naga;
+    for samples in [1, 2, 4, 8] {
+        let source = dual_alpha_shader_source(samples);
+        let module = naga::front::wgsl::parse_str(&source)
+            .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|error| panic!("{samples}x: {error:?}"));
+        assert!(
+            module
+                .entry_points
+                .iter()
+                .any(|entry| entry.name == "fs_dual_alpha"),
+            "{samples}x"
+        );
+    }
 }
 
 #[test]
@@ -2038,6 +2074,7 @@ fn draw_projected_layers(
         cull: Cull::None,
         textured: false,
         destination_alpha: false,
+        hardware_alpha: false,
     };
     let pipeline = build_pipeline(device, &layout, &shader, key, 1);
     let texture = |label: &'static str, format: wgpu::TextureFormat, usage: wgpu::TextureUsages| {
@@ -2227,4 +2264,29 @@ fn span_clears_load_into_the_first_pass_unless_a_capture_or_dx12_msaa_needs_thei
         // A first snapshot capture must read the cleared target.
         assert!(!clear_in_first_group(true, separate));
     }
+}
+
+#[test]
+fn waiting_draws_need_footprints_apart_from_the_alpha_layers() {
+    let at = |x: f64, y: f64| PixelBounds {
+        minimum: [x, y],
+        maximum: [x + 4.0, y + 4.0],
+    };
+    let empty = PixelBounds {
+        minimum: [8.0, 8.0],
+        maximum: [8.0, 9.0],
+    };
+    assert!(!bounds_meet(&[at(0.0, 0.0)], &[at(4.0, 0.0)]));
+    assert!(bounds_meet(&[at(0.0, 0.0)], &[at(3.0, 3.0)]));
+    assert!(!bounds_meet(&[empty], &[PixelBounds::EVERYWHERE]));
+    assert!(bounds_meet(&[at(100.0, 9.0)], &[PixelBounds::EVERYWHERE]));
+    let mut waiting = Waiting::default();
+    waiting.units.push((2..3).into());
+    waiting.alpha.push(at(0.0, 0.0));
+    let mut result = Vec::new();
+    waiting.flush(&mut result);
+    assert_eq!(result.len(), 1);
+    assert!(waiting.units.is_empty() && waiting.alpha.is_empty());
+    waiting.flush(&mut result);
+    assert_eq!(result.len(), 1);
 }

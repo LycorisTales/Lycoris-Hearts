@@ -34,6 +34,11 @@ fn tec_edit_follows_add_sub_decide() {
     // Deciding charges each decided slot with slot 2 (original 0, cost 1),
     // not with its own technique.
     assert_eq!((edit.committed, edit.total), (2, 2));
+    // The window shows the decided slots' own costs instead.
+    assert_eq!(
+        edit.shown_total(&costs),
+        i32::from(costs[2]) + i32::from(costs[9])
+    );
     assert_eq!(edit.pending, [false; 5]);
     // Circle with nothing picked re-decides the originals: slot 4 holds 15,
     // whose cost reads 0xFF (no table byte past 11).

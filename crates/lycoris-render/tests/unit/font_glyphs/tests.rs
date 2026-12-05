@@ -606,3 +606,58 @@ fn composed_atlas_reuse_matches_the_original_assembler() -> io::Result<()> {
     assert!(std::sync::Arc::ptr_eq(&cold.0.pixels, &rekeyed.0.pixels));
     Ok(())
 }
+
+/// A tile whose fill is the block of texels 10..22 each way, ringed by one
+/// texel of solid outline.
+fn block_tile() -> Vec<u8> {
+    let index = |x: usize, y: usize| -> u8 {
+        let inside = |low: usize, high: usize| (low..high).contains(&x) && (low..high).contains(&y);
+        if inside(10, 22) {
+            15
+        } else if inside(9, 23) {
+            8
+        } else {
+            0
+        }
+    };
+    (0..TILE_HEIGHT)
+        .flat_map(|y| (0..TILE_WIDTH / 2).map(move |pair| (y, pair)))
+        .map(|(y, pair)| index(pair * 2, y) | (index(pair * 2 + 1, y) << 4))
+        .collect()
+}
+
+#[test]
+fn a_tile_field_measures_the_distance_to_the_tiles_own_fill_edge() {
+    let tile = block_tile();
+    let indices = tile_indices(&tile);
+    let Some(cell) = tile_field_cell(&indices, [2, 4]) else {
+        panic!("a tile with a fill has a field");
+    };
+    assert_eq!(cell.len(), 64 * 128);
+    // Texel (x, y) of the cell is at cell units ((x + 0.5) / 2, (y + 0.5) / 4).
+    let at = |x: usize, y: usize| decode_distance(cell[y * 64 + x][0]);
+    // The fill's centre is six cell units inside; the field saturates there.
+    assert!(at(32, 64) <= -SDF_RANGE + 0.1);
+    // Three units left of the fill's left edge at x = 10, on its mid-height.
+    assert!((at(14, 64) - 2.75).abs() < 0.3, "{}", at(14, 64));
+    // Just inside and just outside that edge.
+    assert!(at(20, 64) < 0.0 && at(19, 64) > 0.0);
+    // A tile with no fill has no field, and neither has a short one.
+    assert!(tile_field_cell(&[8; 1024], [2, 4]).is_none());
+    assert!(tile_field_cell(&indices[..1000], [2, 4]).is_none());
+}
+
+#[test]
+fn a_tile_field_is_measured_once_and_a_seeded_one_is_served_as_given() {
+    let tile = block_tile();
+    let (Some(first), Some(second)) = (tile_field(&tile, [2, 4]), tile_field(&tile, [2, 4])) else {
+        panic!("a tile with a fill has a field");
+    };
+    assert!(std::sync::Arc::ptr_eq(&first, &second));
+    // A field handed over for other tile bytes is what those bytes draw.
+    let mut other = tile.clone();
+    other[0] = 0xFF;
+    seed_tile_field(&other, [2, 4], &[77; 64 * 128]);
+    let seeded = tile_field(&other, [2, 4]);
+    assert!(seeded.is_some_and(|cell| cell.iter().all(|texel| *texel == [77, 0, 0, 0])));
+}

@@ -6,6 +6,8 @@ pub const MISSION_MESSAGE_DATA: u16 = 1;
 pub const MISSION_FLAG_BASE: u32 = 7500;
 pub const LIST_TRANSITION: f32 = 9.0;
 pub const MODAL_TRANSITION: f32 = 11.0;
+/// The list's scroll end PAF 276: one frame.
+pub const SCROLL_END_FRAMES: f32 = 1.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MissionRow {
     pub mission: u8,
@@ -64,6 +66,20 @@ pub struct MissionSnapshot {
     focus_clock_bits: u32,
     scroll_clock_bits: u32,
     outgoing_clock_bits: u32,
+    #[serde(default = "settled_entry_bits")]
+    exit_entry_bits: u32,
+    #[serde(default)]
+    exit_scroll_end_bits: Option<u32>,
+    #[serde(default = "mission_hand")]
+    pub hand: crate::world::camp_equipment::EquipmentScrollHand,
+}
+/// The list's scroll hand: rows 0x0E..0x17 of the list PAF 270 travel 288.
+fn mission_hand() -> crate::world::camp_equipment::EquipmentScrollHand {
+    crate::world::camp_equipment::EquipmentScrollHand::with_span(288)
+}
+/// An entry clock past its end: the window stands settled.
+fn settled_entry_bits() -> u32 {
+    f32::MAX.to_bits()
 }
 impl MissionSnapshot {
     #[must_use]
@@ -81,6 +97,17 @@ impl MissionSnapshot {
     #[must_use]
     pub fn outgoing_clock(&self) -> f32 {
         f32::from_bits(self.outgoing_clock_bits)
+    }
+    /// Where the focused window's entry (the list's, else the modal's) stood
+    /// when the windows were deleted.
+    #[must_use]
+    pub fn exit_entry(&self) -> f32 {
+        f32::from_bits(self.exit_entry_bits)
+    }
+    /// After a frame-out during a held scroll, the list's end PAF clock.
+    #[must_use]
+    pub fn exit_scroll_end(&self) -> Option<f32> {
+        self.exit_scroll_end_bits.map(f32::from_bits)
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -112,10 +139,27 @@ pub struct MissionWindow {
     /// step, which runs before the elements.
     #[serde(default)]
     pending_result: Option<i32>,
+    /// The focused window's entry clock when the windows were deleted: its
+    /// exit plays on from that pose.
+    #[serde(default = "settled_entry_bits")]
+    exit_entry_bits: u32,
+    /// The manager's calls on its cursor.
+    #[serde(default)]
+    pub cursor_calls: crate::cursor_orbit::CursorCalls,
+    /// The frame-out has run since the frame-in.
+    #[serde(default)]
+    framed_out: bool,
+    /// A frame-out during a held scroll: the list's scroll end PAF plays once
+    /// its exit has ended, before it is destroyed. Its clock as bits.
+    #[serde(default)]
+    exit_scroll_end_bits: Option<u32>,
+    #[serde(default = "mission_hand")]
+    hand: crate::world::camp_equipment::EquipmentScrollHand,
 }
 impl Default for MissionWindow {
     fn default() -> Self {
         Self {
+            hand: mission_hand(),
             rows: Vec::new(),
             cursor: 0,
             first: 0,
@@ -139,6 +183,10 @@ impl Default for MissionWindow {
             outgoing_yes: true,
             pending_sounds: Vec::new(),
             pending_result: None,
+            exit_entry_bits: settled_entry_bits(),
+            cursor_calls: crate::cursor_orbit::CursorCalls::default(),
+            framed_out: false,
+            exit_scroll_end_bits: None,
         }
     }
 }
@@ -161,6 +209,10 @@ impl MissionWindow {
             8 => self.suspended = true,
             9 => self.suspended = false,
             11 if matches!(self.phase, MissionPhase::Waiting | MissionPhase::Finished) => {
+                self.cursor_calls.create();
+                self.hand = mission_hand();
+                self.framed_out = false;
+                self.exit_scroll_end_bits = None;
                 self.pending_sounds.push(15);
                 self.phase = MissionPhase::Entering;
                 self.clock_bits = 0;
@@ -179,14 +231,31 @@ impl MissionWindow {
                 };
                 self.detail_dwell_bits = 60.0f32.to_bits();
             }
-            12 => self.begin_exit(),
+            12 => self.frame_out(),
             2 | 5 | 6 | 7 | 10 | 11 | 13 | 1000 | 1001 => {}
             _ => return false,
         }
         true
     }
-    fn begin_exit(&mut self) {
+    /// The frame-out deletes the live windows and the cursor, once.
+    fn frame_out(&mut self) {
+        if self.framed_out || self.phase == MissionPhase::Waiting {
+            return;
+        }
+        self.framed_out = true;
+        self.delete_windows();
+        self.cursor_calls.delete();
+    }
+    fn delete_windows(&mut self) {
         if matches!(self.phase, MissionPhase::Entering | MissionPhase::Active) {
+            // Deleted mid-entry, the focused window stops where it stands.
+            self.exit_entry_bits = if self.phase == MissionPhase::Entering {
+                self.clock_bits
+            } else if matches!(self.focus, MissionFocus::TakeAsk | MissionFocus::EndAsk) {
+                self.focus_clock_bits
+            } else {
+                settled_entry_bits()
+            };
             self.phase = MissionPhase::Exiting;
             self.clock_bits = 0;
         }
@@ -216,10 +285,10 @@ impl MissionWindow {
         }
     }
     /// The mission list's push handler is an else-if chain on the new press:
-    /// Cross and Circle return before the fits guard and L2/R2. Past ten rows
+    /// confirm and cancel return before the fits guard and L2/R2. Past ten rows
     /// the cursor points bind a scroll and the camp cursor pages on the repeat
-    /// word after the push, unless Cross/Circle opened an ask window (whose
-    /// cursor points take the cursor). A warning-only Cross keeps the page.
+    /// word after the push, unless confirm/cancel opened an ask window (whose
+    /// cursor points take the cursor). A warning-only confirm keeps the page.
     fn run_list(&mut self, input: Option<WindowInput>, (pressed, repeated): (u16, u16)) {
         use super::list_navigation::{page_survives, scroll_edge, shoulder_page_bound};
         let bound = self.rows.len() > VISIBLE_ROWS;
@@ -303,14 +372,14 @@ impl MissionWindow {
     }
 
     /// What this Run's real pad words do. The detail reads only new-press
-    /// Cross. The list and the ask windows go through the camp cursor (repeat
+    /// confirm. The list and the ask windows go through the camp cursor (repeat
     /// and new-press words; a new button in 0xFF0F drops the directions),
-    /// whose push handlers test new-press Cross before Circle; the cursor
+    /// whose push handlers test new-press confirm before cancel; the cursor
     /// then moves on repeat Up, else Down. L2/R2 stay with `pad` itself.
     #[must_use]
     pub fn pad_input(&self, (pressed, repeated): (u16, u16)) -> Option<WindowInput> {
         if self.focus == MissionFocus::CurrentDetail {
-            (pressed & crate::pad::CROSS != 0).then_some(WindowInput::Confirm)
+            (pressed & crate::pad::confirm_button() != 0).then_some(WindowInput::Confirm)
         } else {
             crate::world::pad::window_input_from_words(pressed, repeated, None)
         }
@@ -333,6 +402,15 @@ impl MissionWindow {
         };
         let (input, pad) = super::list_navigation::tab_as_page(input, pad);
         let sync = sync.max(0.0);
+        // The hand shows while the list has the focus and slides in while the
+        // list is still.
+        self.hand.tick(
+            u8::try_from(self.rows.len()).unwrap_or(u8::MAX),
+            u8::try_from(self.cursor).unwrap_or(u8::MAX),
+            self.phase != MissionPhase::Active || self.scroll_from.is_some(),
+            self.phase == MissionPhase::Active && self.focus == MissionFocus::List,
+            sync,
+        );
         match self.phase {
             MissionPhase::Entering | MissionPhase::Exiting => {
                 self.clock_bits = (f32::from_bits(self.clock_bits) + sync).to_bits();
@@ -341,17 +419,42 @@ impl MissionWindow {
                 } else {
                     MODAL_TRANSITION
                 };
-                if f32::from_bits(self.clock_bits) >= duration {
+                // A declined ask was deleted on its own: its exit plays on, and
+                // the windows end once every exit has played.
+                let departing = self.phase == MissionPhase::Exiting && self.tick_outgoing(sync);
+                if let Some(bits) = &mut self.exit_scroll_end_bits {
+                    *bits = (f32::from_bits(*bits) + sync).to_bits();
+                }
+                // Deleted while the cursor held its scroll, the list ends the
+                // scroll once its exit has played and plays its end PAF.
+                if self.phase == MissionPhase::Exiting
+                    && f32::from_bits(self.clock_bits) >= duration
+                    && self.focus == MissionFocus::List
+                    && self.scroll_from.take().is_some()
+                {
+                    self.exit_scroll_end_bits = Some(0.0f32.to_bits());
+                }
+                let scroll_end = self
+                    .exit_scroll_end()
+                    .is_some_and(|clock| clock < SCROLL_END_FRAMES);
+                if f32::from_bits(self.clock_bits) >= duration && !departing && !scroll_end {
                     self.phase = if self.phase == MissionPhase::Entering {
                         MissionPhase::Active
                     } else {
                         MissionPhase::Finished
                     };
-                    self.clock_bits = 0;
+                    // The exit clock runs on past the end.
+                    if self.phase == MissionPhase::Active {
+                        self.clock_bits = 0;
+                    }
                     if self.phase == MissionPhase::Finished {
                         self.result = -1;
                     }
                 }
+            }
+            // Counted on so a cursor sees the Run its window was destroyed.
+            MissionPhase::Finished => {
+                self.clock_bits = (f32::from_bits(self.clock_bits) + sync).to_bits();
             }
             MissionPhase::Active => {
                 if let Some(result) = self.pending_result.take() {
@@ -361,13 +464,7 @@ impl MissionWindow {
                 if self.result != 0 {
                     return;
                 }
-                if self.outgoing_focus.is_some() {
-                    self.outgoing_clock_bits =
-                        (f32::from_bits(self.outgoing_clock_bits) + sync).to_bits();
-                    if f32::from_bits(self.outgoing_clock_bits) >= MODAL_TRANSITION {
-                        self.outgoing_focus = None;
-                    }
-                }
+                self.tick_outgoing(sync);
                 if self.scroll_from.is_some() {
                     self.scroll_clock_bits =
                         (f32::from_bits(self.scroll_clock_bits) + sync).to_bits();
@@ -380,9 +477,10 @@ impl MissionWindow {
                 if self.focus == MissionFocus::CurrentDetail {
                     let dwell = f32::from_bits(self.detail_dwell_bits) - sync;
                     self.detail_dwell_bits = dwell.to_bits();
-                    // The dwell test is strictly < 0, then the Cross edge.
+                    // The dwell test is strictly < 0, then the confirm edge.
+                    // The manager deletes the detail; the cursor stays.
                     if dwell < 0.0 && input == Some(WindowInput::Confirm) {
-                        self.begin_exit();
+                        self.delete_windows();
                     }
                     return;
                 }
@@ -438,6 +536,16 @@ impl MissionWindow {
             _ => {}
         }
     }
+    /// Plays a declined ask's exit on; true while it still plays.
+    fn tick_outgoing(&mut self, sync: f32) -> bool {
+        if self.outgoing_focus.is_some() {
+            self.outgoing_clock_bits = (f32::from_bits(self.outgoing_clock_bits) + sync).to_bits();
+            if f32::from_bits(self.outgoing_clock_bits) >= MODAL_TRANSITION {
+                self.outgoing_focus = None;
+            }
+        }
+        self.outgoing_focus.is_some()
+    }
     pub fn take_mission_change(&mut self) -> Option<u32> {
         self.pending_mission.take()
     }
@@ -464,27 +572,52 @@ impl MissionWindow {
             && (self.focus == MissionFocus::List
                 || f32::from_bits(self.focus_clock_bits) >= MODAL_TRANSITION)
     }
+    /// The held scroll's end PAF clock after a frame-out.
+    #[must_use]
+    pub fn exit_scroll_end(&self) -> Option<f32> {
+        self.exit_scroll_end_bits.map(f32::from_bits)
+    }
+    /// The cursor still holds the list's scroll.
+    #[must_use]
+    pub fn cursor_scroll_held(&self) -> bool {
+        self.scroll_from.is_some()
+            || self
+                .exit_scroll_end()
+                .is_some_and(|clock| clock < SCROLL_END_FRAMES)
+    }
+    #[must_use]
+    pub const fn visible(&self) -> bool {
+        self.visible
+    }
     #[must_use]
     pub fn snapshot(&self) -> Option<MissionSnapshot> {
         (self.visible && !matches!(self.phase, MissionPhase::Waiting | MissionPhase::Finished))
-            .then(|| MissionSnapshot {
-                rows: self.rows.clone(),
-                cursor: self.cursor,
-                first: self.first,
-                current_mission: self.current_mission,
-                selected_mission: self.rows.get(self.cursor).map(|r| r.mission),
-                phase: self.phase,
-                focus: self.focus,
-                yes: self.yes,
-                clock_bits: self.clock_bits,
-                focus_clock_bits: self.focus_clock_bits,
-                scroll_from: self.scroll_from,
-                scroll_clock_bits: self.scroll_clock_bits,
-                outgoing_focus: self.outgoing_focus,
-                outgoing_clock_bits: self.outgoing_clock_bits,
-                outgoing_mission: self.outgoing_mission,
-                outgoing_yes: self.outgoing_yes,
-            })
+            .then(|| self.state_snapshot())
+    }
+    /// The live state whatever the phase.
+    #[must_use]
+    pub fn state_snapshot(&self) -> MissionSnapshot {
+        MissionSnapshot {
+            rows: self.rows.clone(),
+            cursor: self.cursor,
+            first: self.first,
+            current_mission: self.current_mission,
+            selected_mission: self.rows.get(self.cursor).map(|r| r.mission),
+            phase: self.phase,
+            focus: self.focus,
+            yes: self.yes,
+            clock_bits: self.clock_bits,
+            focus_clock_bits: self.focus_clock_bits,
+            scroll_from: self.scroll_from,
+            scroll_clock_bits: self.scroll_clock_bits,
+            outgoing_focus: self.outgoing_focus,
+            outgoing_clock_bits: self.outgoing_clock_bits,
+            outgoing_mission: self.outgoing_mission,
+            outgoing_yes: self.outgoing_yes,
+            exit_entry_bits: self.exit_entry_bits,
+            exit_scroll_end_bits: self.exit_scroll_end_bits,
+            hand: self.hand,
+        }
     }
 }
 

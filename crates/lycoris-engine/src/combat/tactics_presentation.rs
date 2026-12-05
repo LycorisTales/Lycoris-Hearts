@@ -2142,7 +2142,7 @@ impl TacticsWindowManager {
             repeated & 0xf0
         };
         if menu.working && !menu.busy() {
-            if pressed & pad::CROSS != 0 {
+            if pressed & pad::confirm_button() != 0 {
                 let row = menu.selected().cloned();
                 let allowed = match row {
                     Some(TacticsRow::Item(item)) => {
@@ -2201,7 +2201,7 @@ impl TacticsWindowManager {
                         }
                     }
                 }
-            } else if pressed & pad::CIRCLE != 0 {
+            } else if pressed & pad::cancel_button() != 0 {
                 menu.close(1);
                 if menu.panel != TacticsPanel::Items {
                     Self::sound(host, TacticsSound::Cancel)?;

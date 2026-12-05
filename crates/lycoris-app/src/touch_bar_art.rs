@@ -213,6 +213,18 @@ pub(crate) fn rasterize(
     scale: f64,
     ink: bool,
 ) -> io::Result<Picture> {
+    rasterize_over(items, images, region, scale, ink, [0; 3])
+}
+
+/// [`rasterize`] over a flat `background` colour instead of black.
+pub(crate) fn rasterize_over(
+    items: &[OverlayItem],
+    images: &[OverlayImage],
+    region: [f64; 4],
+    scale: f64,
+    ink: bool,
+    background: [u8; 3],
+) -> io::Result<Picture> {
     let width = ((region[2] - region[0]) * scale).round();
     let height = ((region[3] - region[1]) * scale).round();
     if !(width >= 1.0 && height >= 1.0 && width <= 4096.0 && height <= 4096.0) {
@@ -221,7 +233,7 @@ pub(crate) fn rasterize(
         )));
     }
     let (width, height) = (width as usize, height as usize);
-    let mut colour = vec![[0u8; 3]; width * height];
+    let mut colour = vec![background; width * height];
     let textures: HashMap<TextureKey, &OverlayImage> =
         images.iter().map(|image| (image.key, image)).collect();
     let mut order: Vec<&OverlayItem> = items
@@ -340,8 +352,19 @@ fn pad(picture: Picture) -> Picture {
 /// per plane unit (smaller when the piece is taller than the bar). `None`
 /// when nothing is drawn there.
 fn element(drawn: &Drawn, area: [f64; 4], scale: f64, ink: bool) -> io::Result<Option<Picture>> {
-    let kept: Vec<OverlayItem> = drawn
-        .items
+    let kept = pieces_in(&drawn.items, area);
+    let Some(region) = bounds(&kept) else {
+        return Ok(None);
+    };
+    let scale = scale.min(f64::from(BAR_PIXELS) / (region[3] - region[1]));
+    rasterize(&kept, &drawn.images, region, scale, ink)
+        .map(pad)
+        .map(Some)
+}
+
+/// The quads centred in `area`, less the window plates that span all of it.
+pub(crate) fn pieces_in(items: &[OverlayItem], area: [f64; 4]) -> Vec<OverlayItem> {
+    items
         .iter()
         .filter(|item| {
             let Some([x0, y0, x1, y1]) = bounds(std::slice::from_ref(*item)) else {
@@ -354,14 +377,7 @@ fn element(drawn: &Drawn, area: [f64; 4], scale: f64, ink: bool) -> io::Result<O
                 && (area[1]..area[3]).contains(&centre[1])
         })
         .cloned()
-        .collect();
-    let Some(region) = bounds(&kept) else {
-        return Ok(None);
-    };
-    let scale = scale.min(f64::from(BAR_PIXELS) / (region[3] - region[1]));
-    rasterize(&kept, &drawn.images, region, scale, ink)
-        .map(pad)
-        .map(Some)
+        .collect()
 }
 
 /// A whole drawn window, plates and all, on a bar-high black picture at
@@ -501,16 +517,16 @@ const FIT: f64 = f64::INFINITY;
 // Plane areas, `x0, y0, x1, y1`, of the camp windows drawn at the origin; each
 // lies inside its window's plate, so the plate spans it.
 /// Status card: the face, its frame, Leader label and KO face (objects 3-5, 23).
-const FACE: [f64; 4] = [-410.0, 5.0, -331.0, 87.0];
+pub(crate) const FACE: [f64; 4] = [-410.0, 5.0, -331.0, 87.0];
 /// Status card: the name (object 10), above its rule, to its end; drawn
 /// alone, as a long name runs on past Lvl.
 const NAME: [f64; 4] = [-330.0, 4.0, f64::INFINITY, 34.0];
 /// Status card: Lvl and the level (objects 8 and 9).
 const LEVEL: [f64; 4] = [-130.0, 4.0, -55.0, 42.0];
 /// Status card: the HP gauge and HP/max (objects 11-13 and 22).
-const HP: [f64; 4] = [-330.0, 44.0, -188.0, 80.0];
+pub(crate) const HP: [f64; 4] = [-330.0, 44.0, -188.0, 80.0];
 /// Status card: Left and the EXP still needed (objects 20 and 21).
-const LEFT: [f64; 4] = [-186.0, 44.0, -55.0, 78.0];
+pub(crate) const LEFT: [f64; 4] = [-186.0, 44.0, -55.0, 78.0];
 /// Status card: the skill and its rank stars (objects 14-19).
 const SKILL: [f64; 4] = [-330.0, 76.0, -60.0, 112.0];
 /// Party info window: Str./Eva. over Def./Lck. (objects 20-27).

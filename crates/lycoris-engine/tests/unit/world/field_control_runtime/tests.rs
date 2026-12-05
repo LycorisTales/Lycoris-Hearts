@@ -82,6 +82,7 @@ fn triangle_and_r1_enter_distinct_camp_modes_before_movement() -> io::Result<()>
                 id: 5,
                 packed: 0x5000_0000,
                 positional: false,
+                in_world: false,
                 spatial: None,
                 params: super::super::audio::SeParams {
                     p5: 0,

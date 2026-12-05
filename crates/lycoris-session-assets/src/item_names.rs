@@ -333,7 +333,7 @@ fn decode_name(record: &[u8], layout: NameLayout, glyphs: Option<&GlyphTable>) -
 }
 
 /// One bounded read plus one SLZ block, the way `decode_parameter_file` does it.
-fn read_parameter_table(source: &dyn AssetSource, kind: u32) -> io::Result<Vec<u8>> {
+pub fn read_parameter_table(source: &dyn AssetSource, kind: u32) -> io::Result<Vec<u8>> {
     let disk = parameter_disk(kind)
         .ok_or_else(|| io::Error::other(format!("parameter kind {kind} is out of range")))?;
     let size = source.size(disk)?;

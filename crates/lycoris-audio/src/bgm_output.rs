@@ -233,6 +233,7 @@ impl NativeBgmConsumer {
         primary: &mut [i16],
         alternates: [Option<&mut [i16]>; RECORDING_LANES],
         speech: Option<&mut [i16]>,
+        felt: Option<&mut [i16]>,
     ) -> io::Result<([u8; 2], usize)> {
         if self.sound.ready_frames() < primary.len() / 2 {
             return Err(io::Error::new(
@@ -240,7 +241,7 @@ impl NativeBgmConsumer {
                 "source sound credit is not available for the complete physical block",
             ));
         }
-        self.sound.read(primary, alternates, speech)
+        self.sound.read(primary, alternates, speech, felt)
     }
     /// Whether the last sound read carried recording lane `lane`'s bus
     /// throughout.

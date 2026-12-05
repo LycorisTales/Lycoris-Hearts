@@ -400,6 +400,7 @@ impl World {
                     id,
                     packed: 0x4000_0000,
                     positional: true,
+                    in_world: false,
                     spatial,
                     params: audio::SeParams {
                         p5: 0,

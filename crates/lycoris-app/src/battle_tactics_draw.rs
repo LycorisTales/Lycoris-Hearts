@@ -508,18 +508,15 @@ impl Draw<'_, '_> {
                     self.gauge(menu, 7 + slot, row.hp, row.hp_max)?;
                     self.gauge(menu, 16 + slot, row.previous_hp, row.hp_max)?;
                     let object = 19 + slot;
-                    if self.visible(menu, object)? {
-                        if self
+                    // A character without a portrait leaves the face sprite
+                    // empty; the rest of the window still draws.
+                    if self.visible(menu, object)?
+                        && self
                             .source
                             .faces
                             .icon(row.character, row.face_variant)?
-                            .is_none()
-                        {
-                            return Err(invalid(format!(
-                                "battle party face {} absent",
-                                row.character
-                            )));
-                        }
+                            .is_some()
+                    {
                         let start = self.items.len();
                         camp_dynamic_draw::draw_face_icon(
                             self.items,

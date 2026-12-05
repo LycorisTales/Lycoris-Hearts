@@ -250,6 +250,56 @@ impl World {
     pub fn committed_vibration_pair(&self) -> MotorPair {
         self.vibration.requested_pair()
     }
+    /// The running sequence's kind, and for a character sequence its stereo
+    /// side, placed the way that character's sounds are. A character file
+    /// several actors share has no one side and stays centred.
+    pub fn committed_motor_feel(&self) -> crate::vibration::MotorFeel {
+        use crate::vibration::{MotorFeel, MotorSource};
+        let source = self.vibration.source();
+        let mut feel = MotorFeel { source, balance: 0 };
+        if source != MotorSource::Character {
+            return feel;
+        }
+        let Some(VibSourceOwner::Character {
+            character,
+            kind,
+            list,
+            ..
+        }) = self
+            .vibration
+            .player
+            .attachment
+            .as_ref()
+            .map(|attachment| &attachment.key.owner)
+        else {
+            return feel;
+        };
+        let mut owners = self.action_bindings.iter().filter(|(_, binding)| {
+            binding.key.character == *character
+                && binding.key.kind == *kind
+                && binding.key.list == *list
+        });
+        let (Some((actor, _)), None) = (owners.next(), owners.next()) else {
+            return feel;
+        };
+        let Some(position) = self
+            .actors
+            .get(*actor)
+            .map(|actor| actor.placement.position.as_array())
+        else {
+            return feel;
+        };
+        if let Ok(Some(volume)) = self.position_sound_volume(position, 0) {
+            // A sound behind the listener inverts one side's phase.
+            let (left, right) = (f32::from(volume.left).abs(), f32::from(volume.right).abs());
+            if left + right > 0.0 {
+                feel.balance = ((right - left) / (right + left) * 127.0)
+                    .round()
+                    .clamp(-127.0, 127.0) as i8;
+            }
+        }
+        feel
+    }
     pub fn set_native_vibration_option(&mut self, enabled: bool, confirmation: bool) {
         if let Some(seed) = &mut self.session_seed {
             seed.state.config.set_vibration_enabled(enabled);

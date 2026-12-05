@@ -16,6 +16,64 @@ pub const CIRCLE: u16 = 0x2000;
 pub const CROSS: u16 = 0x4000;
 pub const SQUARE: u16 = 0x8000;
 
+std::thread_local! {
+    /// The Confirm Button setting's Swap and whether the disc confirms with
+    /// Circle without it.
+    static CONFIRM_LAYOUT: std::cell::Cell<(bool, bool)> =
+        const { std::cell::Cell::new((false, false)) };
+}
+
+/// The confirm layout of windows and menus on this thread: the setting's
+/// `swapped`, over a disc that confirms with Circle (`circle_default`) or
+/// Cross. The session running here sets it from its world before each Run.
+pub fn set_confirm_layout(swapped: bool, circle_default: bool) {
+    CONFIRM_LAYOUT.with(|cell| cell.set((swapped, circle_default)));
+}
+
+/// The setting's Swap alone.
+#[must_use]
+pub fn confirm_swapped() -> bool {
+    CONFIRM_LAYOUT.with(std::cell::Cell::get).0
+}
+
+/// The disc confirms with Circle without the setting's Swap.
+#[must_use]
+pub fn circle_default() -> bool {
+    CONFIRM_LAYOUT.with(std::cell::Cell::get).1
+}
+
+/// Circle confirms and Cross cancels in windows and menus.
+#[must_use]
+pub fn circle_confirms() -> bool {
+    let (swapped, circle_default) = CONFIRM_LAYOUT.with(std::cell::Cell::get);
+    swapped != circle_default
+}
+
+/// The button that confirms in windows and menus: Cross, or Circle
+/// ([`circle_confirms`]). Field and battle controls keep their own buttons.
+#[must_use]
+pub fn confirm_button() -> u16 {
+    if circle_confirms() { CIRCLE } else { CROSS }
+}
+
+/// The button that cancels in windows and menus: Circle, or Cross when
+/// Circle confirms.
+#[must_use]
+pub fn cancel_button() -> u16 {
+    if circle_confirms() { CROSS } else { CIRCLE }
+}
+
+/// The map windows' close and shortcut buttons: Circle or R1 closes and L1
+/// jumps, or when Circle confirms Cross closes and L1 or R1 jumps.
+#[must_use]
+pub fn map_buttons() -> (u16, u16) {
+    if circle_confirms() {
+        (CROSS, L1 | R1)
+    } else {
+        (CIRCLE | R1, L1)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Ps2PadState {
     pub connected: bool,

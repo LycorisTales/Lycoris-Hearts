@@ -1614,19 +1614,21 @@ impl CampItemUse {
         }
         match self.phase {
             CampUsePhase::Selecting => {
-                // A shown warning takes Cross/Circle and is dismissed without a
+                // A shown warning takes confirm/cancel and is dismissed without a
                 // sound.
                 if self.warning.is_some() {
-                    if pressed & (crate::pad::CROSS | crate::pad::CIRCLE) != 0 {
+                    if pressed & (crate::pad::confirm_button() | crate::pad::cancel_button()) != 0 {
                         self.delete_warning(sync);
                     }
                     return None;
                 }
-                // The card's push tests Cross before Circle: with both pressed,
-                // Cross acts and Circle is not read.
+                // The card's push tests confirm before cancel: with both pressed,
+                // confirm acts and cancel is not read.
                 let busy = self.cards.iter().any(|card| !card.window.idle())
                     || self.ask.as_ref().is_some_and(|ask| !ask.window.idle());
-                if pressed & crate::pad::CROSS == 0 && pressed & crate::pad::CIRCLE != 0 {
+                if pressed & crate::pad::confirm_button() == 0
+                    && pressed & crate::pad::cancel_button() != 0
+                {
                     self.result = 1;
                     self.phase = CampUsePhase::Cancelled;
                     self.exit_cards(sync);
@@ -1635,7 +1637,7 @@ impl CampItemUse {
                 if busy {
                     return None;
                 }
-                if pressed & crate::pad::CROSS != 0 {
+                if pressed & crate::pad::confirm_button() != 0 {
                     let valid = if self.all {
                         self.cards.iter().any(|card| card.eligible)
                     } else {
@@ -1693,20 +1695,22 @@ impl CampItemUse {
                 if !ask.window.idle() || f32::from_bits(ask.entry_clock_bits) < 9.0 {
                     return None;
                 }
-                if pressed & crate::pad::CIRCLE != 0 || pressed & crate::pad::CROSS != 0 {
-                    // The last-ask push tests Cross before Circle: Cross decides on
+                if pressed & crate::pad::cancel_button() != 0
+                    || pressed & crate::pad::confirm_button() != 0
+                {
+                    // The last-ask push tests confirm before cancel: Confirm decides on
                     // the cursor's answer.
-                    let cross = pressed & crate::pad::CROSS != 0;
-                    let yes = cross && ask.yes;
+                    let confirm = pressed & crate::pad::confirm_button() != 0;
+                    let yes = confirm && ask.yes;
                     ask.result = if yes { 2 } else { 1 };
                     self.phase = CampUsePhase::AskResult;
                     self.input_release = true;
-                    // Cross on Yes blocks the camp's exit shortcut (true), not a
-                    // sound; Cross on No plays OK and Circle Cancel. The use effect
+                    // Confirm on Yes blocks the camp's exit shortcut (true), not a
+                    // sound; confirm on No plays OK and cancel Cancel. The use effect
                     // owns the field recovery sound.
                     return if yes {
                         None
-                    } else if cross {
+                    } else if confirm {
                         Some(CampSound::Ok)
                     } else {
                         Some(CampSound::Cancel)
@@ -1722,12 +1726,14 @@ impl CampItemUse {
                 }
             }
             CampUsePhase::EffectVisible | CampUsePhase::ReturnVisible => {
-                if pressed & crate::pad::CROSS != 0 && self.selection.book_tactic().is_some() {
+                if pressed & crate::pad::confirm_button() != 0
+                    && self.selection.book_tactic().is_some()
+                {
                     // Kind 6 deletes its effect, then ends.
                     self.delete_order_get(sync);
                     self.phase = CampUsePhase::TargetDone;
                     self.result = 2;
-                } else if pressed & crate::pad::CROSS != 0 {
+                } else if pressed & crate::pad::confirm_button() != 0 {
                     // With the return timer stopped, the skip updates the cards
                     // (World::run_camp_use_input) and starts it; the effect timer keeps
                     // running. Item consumption never runs again.

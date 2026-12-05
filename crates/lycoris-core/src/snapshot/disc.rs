@@ -101,7 +101,8 @@ pub fn content_hash(bytes: &[u8]) -> u64 {
     let mut digest = crate::digest::Digest::new();
     digest.update(bytes);
     let out = digest.finish();
-    u64::from_le_bytes(out[..8].try_into().expect("eight digest bytes"))
+    let [a, b, c, d, e, f, g, h, ..] = out;
+    u64::from_le_bytes([a, b, c, d, e, f, g, h])
 }
 
 thread_local! {

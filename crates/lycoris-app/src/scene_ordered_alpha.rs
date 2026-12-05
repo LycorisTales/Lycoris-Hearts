@@ -774,7 +774,7 @@ fn plan(
                     Ok(
                         if count != 0
                             && !item.shadow
-                            && item.key.blend == BlendMode::Alpha
+                            && item.key.exact_alpha()
                             && !item.key.destination_alpha
                         {
                             PassIsolation::Submission
@@ -841,7 +841,9 @@ fn plan(
                 [(item, _, count)] if *count != 0 => scene
                     .items
                     .get(*item)
-                    .filter(|item| !item.shadow && !item.key.destination_alpha)
+                    .filter(|item| {
+                        !item.shadow && !item.key.destination_alpha && !item.key.hardware_alpha
+                    })
                     .map(|item| item.key.blend),
                 _ => None,
             };

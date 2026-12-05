@@ -854,7 +854,10 @@ fn item_select_windows(
         ops,
         draws: Vec::new(),
     };
-    // The list (created first).
+    // The list (created first). A scroll runs no update until its end: the
+    // rows keep the old top and the arriving row is drawn on object 0x14 (id
+    // 0), its icon on object 0xB.
+    let top = state.scroll_from.unwrap_or(state.first);
     let mut ops = Vec::new();
     if shop {
         // Shop list: objects 0x43/0x44/0x45 (id 1) Camp messages 0x3D (a sale,
@@ -866,7 +869,7 @@ fn item_select_windows(
         for row in 0..VISIBLE_ROWS as u8 {
             let item = state
                 .rows
-                .get(state.first + usize::from(row))
+                .get(top + usize::from(row))
                 .map_or(0, |entry| entry.item);
             ops.push(CampMsgOp::ItemName {
                 object: 0xC + row,
@@ -887,7 +890,7 @@ fn item_select_windows(
         }
         for row in 0..VISIBLE_ROWS as u8 {
             let object = 0xC + row;
-            match state.rows.get(state.first + usize::from(row)) {
+            match state.rows.get(top + usize::from(row)) {
                 Some(entry) if entry.item == 0 => {
                     ops.push(CampMsgOp::ItemName {
                         object,
@@ -905,7 +908,23 @@ fn item_select_windows(
             }
         }
     }
-    out.push(window(FieldWindowKey::ItemList, ops));
+    let draws = state
+        .scroll_row()
+        .map(|index| CampMsgOp::ItemName {
+            object: 0x14,
+            index: 0,
+            item: state.rows.get(index).map_or(0, |entry| entry.item),
+        })
+        .into_iter()
+        .collect();
+    // A shop list deleted by its Circle frees its text once its exit ends.
+    if state.list_shown() {
+        out.push(FieldWindowDesired {
+            key: FieldWindowKey::ItemList,
+            ops,
+            draws,
+        });
+    }
     // The simple info (made second) updates on every cursor move.
     let cursor_item = state.rows.get(state.cursor).map(|entry| entry.item);
     let sinfo = if shop {

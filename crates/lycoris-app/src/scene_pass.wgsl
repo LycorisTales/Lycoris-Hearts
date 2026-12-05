@@ -486,6 +486,16 @@ fn hardware_blend_output(input: VertexOutput, source: vec4<f32>) -> SceneOutput 
     return SceneOutput(vec4(out_rgb, framebuffer_alpha(source.a, input.flags)), cutout_mask());
 }
 
+// Alpha in fixed-function blending (ONE, ONE_MINUS_SRC_ALPHA) without a
+// second blend source: the output alpha carries the coefficient, and the
+// blend state keeps the frame's alpha byte.
+@fragment
+fn fs_hardware_alpha(input: VertexOutput) -> SceneOutput {
+    let source = shade_fragment(input);
+    let coefficient = clamp(source.a / GS_ONE, 0.0, 1.0);
+    return SceneOutput(vec4(source.rgb / GS_MAX * coefficient, coefficient), cutout_mask());
+}
+
 // The GS Alpha equation over one destination value.
 fn feedback_blend(input: VertexOutput, source: vec4<f32>, previous: vec4<f32>) -> SceneOutput {
     // Rgba8Unorm stores whole destination bytes. Round only the normalized

@@ -8,6 +8,8 @@
 //! Its helpers are left unused in release builds rather than gated twice, which
 //! is why dead code is allowed there.
 #![cfg_attr(not(any(debug_assertions, feature = "debug-ui")), allow(dead_code))]
+// The picture thread's Send check walks wgpu's deeply nested resource types.
+#![recursion_limit = "256"]
 pub mod accuracy_log;
 pub mod audio_assets;
 pub mod audio_lane;
@@ -30,6 +32,9 @@ pub mod config;
 pub mod console_particles;
 pub mod cursor_orbit_draw;
 pub mod cutscene_view;
+pub mod data_feed;
+pub mod data_feed_art;
+pub mod data_feed_paf;
 #[cfg(feature = "step2-debug")]
 pub mod debug_free_camera;
 #[cfg(feature = "step2-debug")]
@@ -87,6 +92,7 @@ pub mod playtest_log;
 pub mod presentation;
 pub mod profile_model;
 pub mod projector_pass;
+pub mod qoi;
 pub(crate) mod redraw_probe;
 pub mod save_load_draw;
 pub mod save_load_fade;
@@ -113,6 +119,7 @@ pub mod source_picker;
 pub mod speaker_room;
 pub mod startup_screen;
 pub mod static_shadow_preview;
+pub mod texture_bake;
 pub mod title_load_menu;
 pub mod touch_bar_art;
 pub mod touch_camp;
@@ -121,6 +128,8 @@ pub mod touch_icons;
 pub mod touch_layout;
 pub mod touch_overlay;
 pub mod training_window_draw;
+pub mod upscale;
+pub mod upscaled;
 pub mod warp_window_draw;
 pub mod wave_filter_pass;
 

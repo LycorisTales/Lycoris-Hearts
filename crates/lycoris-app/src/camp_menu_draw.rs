@@ -83,6 +83,7 @@ pub struct CampMenuPage {
     card_entry: paf::Paf,
     status_ctrl: paf::Paf,
     status_enter: paf::Paf,
+    status_exit: paf::Paf,
     personal: Option<crate::camp_personal_draw::CampPersonalPage>,
     personal_error: Option<String>,
     pages: [(u16, paf::TexturePageImage); 7],
@@ -229,6 +230,9 @@ impl CampMenuPage {
         let status_enter = archive.member(284, &limits)?.ok_or_else(|| {
             io::Error::other("camp Status controller entry PAF member 284 absent")
         })?;
+        let status_exit = archive
+            .member(286, &limits)?
+            .ok_or_else(|| io::Error::other("camp Status controller exit PAF member 286 absent"))?;
         let pages = [
             (1, read_texture_page(source, 1, 1)?),
             (10, read_texture_page(source, 0, 31)?),
@@ -249,7 +253,7 @@ impl CampMenuPage {
                 Ok(page) => (Some(page), None),
                 Err(error) => (None, Some(error.to_string())),
             };
-        Ok(Self { cursor_layout, rows, back, cursor_feather, cursor_line, cursor_line_anim, money_plate, money_entry, clock_plate, clock_entry, vp_gauge, vp_entry, vp_exit, money_exit, party_positions, card_setup, card_entry, status_ctrl, status_enter, personal, personal_error, pages, texture_cache: CampTextureCache::default(), aliases, dynamic, dynamic_error, summary: "camp menu archive 5: back18, feather2, clock12+14, VP502+504, money10+508, retained rows20..30 with queued32/34/36/38/40, retained cards252 with queued254/260/262 and exit258, Status controller514+284 and personal child512+280; texture slot1 disc190/1 and slots10/11/12 disc189/31/35/36".to_owned() })
+        Ok(Self { cursor_layout, rows, back, cursor_feather, cursor_line, cursor_line_anim, money_plate, money_entry, clock_plate, clock_entry, vp_gauge, vp_entry, vp_exit, money_exit, party_positions, card_setup, card_entry, status_ctrl, status_enter, status_exit, personal, personal_error, pages, texture_cache: CampTextureCache::default(), aliases, dynamic, dynamic_error, summary: "camp menu archive 5: back18, feather2, clock12+14, VP502+504, money10+508, retained rows20..30 with queued32/34/36/38/40, retained cards252 with queued254/260/262 and exit258, Status controller514+284/286 and personal child512+280; texture slot1 disc190/1 and slots10/11/12 disc189/31/35/36".to_owned() })
     }
 
     pub(crate) fn page(&self, slot: u16) -> Option<&paf::TexturePageImage> {
@@ -280,6 +284,15 @@ pub(crate) fn status_card_object(
     page.cursor_layout
         .party_card_object(menu, slot, mode == view::DisplayMode::SixteenNine)
 }
+
+/// Draw order for the windows the camp makes on a return from Items while
+/// that page's windows still play their exits; a new Items page opened in the
+/// meantime follows at [`CAMP_ITEMS_REOPEN_SEQUENCE`].
+pub(crate) const CAMP_RETURN_SEQUENCE: u32 = 0x1B000;
+pub(crate) const CAMP_ITEMS_REOPEN_SEQUENCE: u32 = 0x1B800;
+/// Money and VP follow the status controller and cards in their ranges.
+const CAMP_MONEY_SEQUENCE: u32 = 0x18E00;
+const CAMP_RETURN_MONEY_SEQUENCE: u32 = 0x1B700;
 
 pub(crate) fn emit_source_member(
     items: &mut Vec<OverlayItem>,
@@ -857,6 +870,13 @@ fn draw_pages(
     }
 
     if let Some((entry_clock, exit_clock)) = party_list_clocks(menu) {
+        // The party list makes money and VP after the status controller and
+        // the cards, so they draw over those where depths tie.
+        let mut late = if menu.items_closing.is_some() {
+            CAMP_RETURN_MONEY_SEQUENCE
+        } else {
+            CAMP_MONEY_SEQUENCE
+        };
         draw_vp_money(
             items,
             images,
@@ -865,7 +885,7 @@ fn draw_pages(
             mode,
             entry_clock,
             exit_clock,
-            &mut sequence,
+            &mut late,
             diagnostics,
         )?;
     }
@@ -898,6 +918,11 @@ fn draw_pages(
         }
     }
 
+    // The status controller and cards made on the return from Items are newer
+    // than that page's exiting windows, so they win where depths tie.
+    if menu.items_closing.is_some() {
+        sequence = sequence.max(CAMP_RETURN_SEQUENCE);
+    }
     if let Some(presentation) = presentation {
         let anchors = page
             .party_positions
@@ -993,6 +1018,27 @@ fn draw_pages(
         // Dictionary fade until the wrapper's post-fade clear.
         let mut controller = page.status_ctrl.clone();
         replay_paf_animation(&mut controller, &page.status_enter, menu.party_back_clock());
+        emit_source_member(
+            items,
+            images,
+            page,
+            &controller,
+            514,
+            &mut sequence,
+            900,
+            [0, 0],
+            mode,
+            &[],
+            &[],
+            diagnostics,
+        )?;
+    }
+    if let Some(exit) = menu.party_back_exit_clock() {
+        // Deleted by a Cross into Items or Link, the controller plays its
+        // exit from where its entry stood.
+        let mut controller = page.status_ctrl.clone();
+        replay_paf_animation(&mut controller, &page.status_enter, menu.party_back_clock());
+        replay_paf_animation(&mut controller, &page.status_exit, exit);
         emit_source_member(
             items,
             images,
@@ -1155,6 +1201,21 @@ impl CampMenuPage {
         sequence: &mut u32,
         diagnostics: &mut Vec<String>,
     ) -> io::Result<Vec<crate::item_window_draw::CardPrimitive>> {
+        self.draw_settled_card_with_hp(items, images, card, None, font, sequence, diagnostics)
+    }
+
+    /// The same, with the HP number replaced (a negative HP leaves it out).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw_settled_card_with_hp(
+        &self,
+        items: &mut Vec<OverlayItem>,
+        images: &mut Vec<OverlayImage>,
+        card: &lycoris_engine::world::camp_presentation::CampPartyCard,
+        hp_number: Option<lycoris_engine::world::camp_item_use::CampUseHpNumber>,
+        font: &Font,
+        sequence: &mut u32,
+        diagnostics: &mut Vec<String>,
+    ) -> io::Result<Vec<crate::item_window_draw::CardPrimitive>> {
         let mode = view::DisplayMode::FourThree;
         let plate = Self::settled(&self.card_setup, &self.card_entry);
         let mut suppressed = vec![3, 5, 6, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 20];
@@ -1185,7 +1246,7 @@ impl CampMenuPage {
                     .unwrap_or_else(|| "camp dynamic page absent".to_owned()),
             )
         })?;
-        crate::camp_dynamic_draw::draw_card(
+        crate::camp_dynamic_draw::draw_card_with_hp(
             items,
             images,
             self.slot11()?,
@@ -1196,6 +1257,7 @@ impl CampMenuPage {
             [0, 0],
             [0, 0],
             card,
+            hp_number,
             mode,
             sequence,
             diagnostics,

@@ -1,8 +1,14 @@
 use super::window::{WindowInput, WindowParam};
-use crate::pad::{CIRCLE, CROSS, DOWN, LEFT, RIGHT, SQUARE, UP};
+use crate::pad::{DOWN, LEFT, RIGHT, SQUARE, UP, cancel_button, confirm_button};
 
 pub const VISIBLE_ROWS: usize = 8;
 pub const SHOP_TRANSITION_FRAMES: f32 = 9.0;
+/// The exits the frame-out can start: the lists (0x0E, 0x4A), the info panels
+/// (0x22, 0x56), the shop's parameter panel, money, bag count and switch
+/// window, the count card and its subtotal, and the asks.
+pub const EXIT_PAF_IDS: [u16; 14] = [
+    0x0E, 0x4A, 0x22, 0x56, 0x90, 0x86, 0x13A, 0xA4, 0x74, 0x9A, 0x2E, 0x62, 0x19E, 0x34,
+];
 pub const COMMON_TRANSITION_FRAMES: f32 = 11.0;
 pub const RESULT_LOADING: i32 = -1;
 /// The count window's up, down, left and right PAFs.
@@ -12,8 +18,33 @@ pub const COUNT_LEFT_PAF: u16 = 122;
 pub const COUNT_RIGHT_PAF: u16 = 124;
 /// Each of the four count PAFs lasts seven frames.
 pub const COUNT_ANIM_FRAMES: f32 = 7.0;
+/// The count card's entry PAF.
+pub const COUNT_ENTRY_PAF: u16 = 112;
 pub const RESULT_IDLE: i32 = 0;
 pub const RESULT_END: i32 = 1;
+/// Every list scroll PAF whose length the window reads: the shop's down and
+/// up row scrolls and its purchase and sale settles, then the present list's
+/// down and up row scrolls and its settles for setups 0x0A and 0x16.
+pub const SCROLL_PAF_IDS: [u16; 8] = [0x4E, 0x50, 0x4C, 0x6C, 0x12, 0x14, 0x10, 0x18];
+
+/// A list's `[down, up, settle]` scroll PAFs: Down at the bottom point plays
+/// the first, Up at the top point the second, and a scroll's end the settle.
+#[must_use]
+pub const fn list_scroll_pafs(kind: ItemSelectKind, subtype: u8) -> Option<[u16; 3]> {
+    match kind {
+        ItemSelectKind::Invalid => None,
+        ItemSelectKind::Shop => Some([0x4E, 0x50, if subtype == 8 { 0x4C } else { 0x6C }]),
+        _ => Some([
+            0x12,
+            0x14,
+            if matches!(subtype, 1 | 3 | 5) {
+                0x18
+            } else {
+                0x10
+            },
+        ]),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ItemSelectKind {
@@ -150,12 +181,26 @@ pub enum ItemSelectSound {
 pub struct ShopPanel {
     pub param: bool,
     clock_bits: u32,
+    /// A deleted panel's entry clock when it was deleted: its exit plays on
+    /// from that pose.
+    #[serde(default = "settled_entry_bits")]
+    entry_bits: u32,
+}
+
+fn settled_entry_bits() -> u32 {
+    f32::MAX.to_bits()
 }
 
 impl ShopPanel {
     #[must_use]
     pub fn clock(self) -> f32 {
         f32::from_bits(self.clock_bits)
+    }
+
+    /// Where a deleted panel's entry stood when it was deleted.
+    #[must_use]
+    pub fn entry(self) -> f32 {
+        f32::from_bits(self.entry_bits)
     }
 }
 
@@ -169,6 +214,10 @@ pub const SHOP_SINFO_ICON_PAFS: (u16, u16) = (0x18C, 0x190);
 
 /// The panels' entry and exit PAFs each last 9 frames.
 pub const SHOP_PANEL_FRAMES: f32 = 9.0;
+/// The shop's bag count window: setup, entry and exit PAFs.
+pub const SHOP_BAG_COUNT_SETUP: u16 = 0x136;
+pub const SHOP_BAG_COUNT_ENTRY: u16 = 0x138;
+pub const SHOP_BAG_COUNT_EXIT: u16 = 0x13A;
 pub const SHOP_PARAM_SETUP: u16 = 0x8C;
 pub const SHOP_PARAM_ENTRY: u16 = 0x8E;
 pub const SHOP_PARAM_EXIT: u16 = 0x90;
@@ -263,6 +312,26 @@ pub struct ItemSelectModalValues {
     pub quantity: u8,
     pub unit_price: u32,
     pub money: i64,
+    /// Where the closing window's entry stood when it was deleted.
+    #[serde(default = "settled_entry_bits")]
+    entry_bits: u32,
+    /// Where the closing count card's entry stood when it was deleted.
+    #[serde(default = "settled_entry_bits")]
+    quantity_entry_bits: u32,
+}
+
+impl ItemSelectModalValues {
+    /// The closing window's entry pose: its exit plays on from there.
+    #[must_use]
+    pub fn entry(self) -> f32 {
+        f32::from_bits(self.entry_bits)
+    }
+
+    /// The closing count card's (and subtotal's) entry pose.
+    #[must_use]
+    pub fn quantity_entry(self) -> f32 {
+        f32::from_bits(self.quantity_entry_bits)
+    }
 }
 
 /// The read-only detail child (the shop's, or the present's for every present list kind)
@@ -276,12 +345,22 @@ pub struct ItemSelectDetail {
     /// the closing ones.
     #[serde(default)]
     pub serial: u32,
+    /// A closing detail's entry clock when it was deleted.
+    #[serde(default = "settled_entry_bits")]
+    entry_bits: u32,
 }
 
 impl ItemSelectDetail {
     #[must_use]
     pub fn clock(self) -> f32 {
         f32::from_bits(self.clock_bits)
+    }
+
+    /// Where a closing detail's entry stood when it was deleted: its exit
+    /// plays on from that pose.
+    #[must_use]
+    pub fn entry(self) -> f32 {
+        f32::from_bits(self.entry_bits)
     }
 }
 
@@ -336,9 +415,120 @@ pub struct ItemSelectSnapshot {
     /// playing its exit 0xA4.
     #[serde(default)]
     pub sinfo_switch: Option<(u32, bool)>,
+    /// The shop's bag count window's number: the current character's
+    /// possession slots out of 100.
+    #[serde(default)]
+    pub carried_count: Option<u32>,
+    /// The top row the list's rows still show while a scroll waits for its
+    /// end.
+    #[serde(default)]
+    pub scroll_from: Option<usize>,
+    /// The one-row scroll PAF playing (`0` when none).
+    #[serde(default)]
+    pub scroll_paf: u16,
+    #[serde(default)]
+    scroll_clock_bits: u32,
+    /// The settle PAF's clock since the last scroll end.
+    #[serde(default)]
+    scroll_settle_bits: Option<u32>,
+    /// Where the list's entry (with its panels', bag count's and money's)
+    /// stood when the frame-out deleted them.
+    #[serde(default = "settled_entry_bits")]
+    exit_entry_bits: u32,
+    /// The count card's (and subtotal's) entry clock.
+    #[serde(default = "settled_entry_bits")]
+    quantity_clock_bits: u32,
+    /// Where a closed warning window's entry stood when it closed.
+    #[serde(default = "settled_entry_bits")]
+    warning_entry_bits: u32,
+    /// The shop list has been deleted by its cancel.
+    #[serde(default)]
+    pub list_deleted: bool,
+    /// The deleted list's exit clock and entry pose while its exit plays.
+    #[serde(default)]
+    list_exit: Option<(u32, u32)>,
+    /// The frame-out's exit has destroyed the list.
+    #[serde(default)]
+    pub list_gone: bool,
+    /// After a held scroll, the list's settle clock once its exit has ended.
+    #[serde(default)]
+    exit_settle_bits: Option<u32>,
+    /// The list's scroll hand.
+    #[serde(default)]
+    pub scroll_hand: Option<crate::world::camp_equipment::EquipmentScrollHand>,
+    /// The hand is on the shop's reset rows.
+    #[serde(default)]
+    pub scroll_hand_reset: bool,
 }
 
 impl ItemSelectSnapshot {
+    /// The exiting list's entry pose: its exit plays on from there.
+    #[must_use]
+    pub fn exit_entry(&self) -> f32 {
+        f32::from_bits(self.exit_entry_bits)
+    }
+
+    #[must_use]
+    pub fn quantity_clock(&self) -> f32 {
+        f32::from_bits(self.quantity_clock_bits)
+    }
+
+    /// The closed warning window's entry pose.
+    #[must_use]
+    pub fn warning_entry(&self) -> f32 {
+        f32::from_bits(self.warning_entry_bits)
+    }
+
+    /// The deleted shop list's exit clock and entry pose while its exit
+    /// plays.
+    #[must_use]
+    pub fn list_exit(&self) -> Option<(f32, f32)> {
+        self.list_exit
+            .map(|(exit, entry)| (f32::from_bits(exit), f32::from_bits(entry)))
+    }
+
+    /// The list still draws: live, or playing its exit.
+    #[must_use]
+    pub fn list_shown(&self) -> bool {
+        (!self.list_deleted || self.list_exit.is_some()) && !self.list_gone
+    }
+
+    /// After a held scroll, the list's settle clock once its exit has ended:
+    /// the settle sets the list's pose over its exit.
+    #[must_use]
+    pub fn exit_settle_clock(&self) -> Option<f32> {
+        self.exit_settle_bits.map(f32::from_bits)
+    }
+
+    /// The list's `[down, up, settle]` scroll PAFs.
+    #[must_use]
+    pub const fn scroll_pafs(&self) -> Option<[u16; 3]> {
+        list_scroll_pafs(self.kind, self.subtype)
+    }
+
+    #[must_use]
+    pub fn scroll_clock(&self) -> f32 {
+        f32::from_bits(self.scroll_clock_bits)
+    }
+
+    /// The settle PAF's clock; `None` before the first scroll end.
+    #[must_use]
+    pub fn scroll_settle_clock(&self) -> Option<f32> {
+        self.scroll_settle_bits.map(f32::from_bits)
+    }
+
+    /// The row a one-row scroll brings in, drawn on the list's ninth row
+    /// objects while its PAF plays.
+    #[must_use]
+    pub fn scroll_row(&self) -> Option<usize> {
+        let from = self.scroll_from?;
+        (self.scroll_paf != 0).then_some(if self.first > from {
+            from + VISIBLE_ROWS
+        } else {
+            self.first
+        })
+    }
+
     /// The shop's switch window `(clock, exiting)`. While it is live its
     /// change icon (pair 0x18C/0x190) loops on the same clock.
     #[must_use]
@@ -472,6 +662,72 @@ pub struct ItemSelectWindow {
     /// The camp PAF archive has been read for [`Self::warning_exit_frames`].
     #[serde(default)]
     pub paf_checked: bool,
+    /// The lengths of [`EXIT_PAF_IDS`], read from the camp PAF archive.
+    #[serde(default)]
+    exit_paf_frames: [Option<u16>; 14],
+    /// How long the frame-out's exits run: the longest exit it started.
+    #[serde(default)]
+    exit_length_bits: u32,
+    /// The frame-out came while the list scrolled and the cursor held it.
+    #[serde(default)]
+    exit_held_scroll: bool,
+    /// The shop's bag count: the current character's possession slots, or
+    /// `None` when that character has no personal data.
+    #[serde(default)]
+    pub carried_count: Option<u32>,
+    /// The cursor waits on a list scroll (a one-row scroll, a wrap or a bound
+    /// page): no push reaches the list until the list's PAFs stop, when the
+    /// rows update and the settle PAF plays.
+    #[serde(default)]
+    pub scroll_pending: bool,
+    /// The top row the list's rows still show while a scroll waits.
+    #[serde(default)]
+    pub scroll_from: Option<usize>,
+    /// The one-row scroll PAF playing (`0` when none), with its clock.
+    #[serde(default)]
+    pub scroll_paf: u16,
+    #[serde(default)]
+    scroll_clock_bits: u32,
+    /// The settle PAF's clock since the last scroll end.
+    #[serde(default)]
+    scroll_settle_bits: Option<u32>,
+    /// The lengths of [`SCROLL_PAF_IDS`], read from the camp PAF archive.
+    #[serde(default)]
+    scroll_paf_frames: [Option<u16>; 8],
+    /// The shop list's scroll hand: it slides to the cursor's row.
+    #[serde(default)]
+    scroll_hand: crate::world::camp_equipment::EquipmentScrollHand,
+    /// The shop list's reset moved the hand onto rows 0x15..0x1C.
+    #[serde(default)]
+    scroll_hand_reset: bool,
+    /// Where the list's entry stood when the frame-out deleted it.
+    #[serde(default = "settled_entry_bits")]
+    exit_entry_bits: u32,
+    /// The count card's entry clock: from its opening, through the price
+    /// ask over it, until it is deleted.
+    #[serde(default = "settled_entry_bits")]
+    quantity_clock_bits: u32,
+    /// Where a closed warning window's entry stood when it closed.
+    #[serde(default = "settled_entry_bits")]
+    warning_exit_entry_bits: u32,
+    /// The count card's entry length, read from the camp PAF archive.
+    #[serde(default)]
+    count_entry_frames: Option<u16>,
+    /// The shop list's cancel waits for the manager's next Run to delete it.
+    #[serde(default)]
+    list_close_pending: bool,
+    /// The shop list has been deleted; the other windows wait for the
+    /// frame-out.
+    #[serde(default)]
+    list_deleted: bool,
+    /// The deleted list's exit clock, until its exit ends.
+    #[serde(default)]
+    list_exit_bits: Option<u32>,
+    #[serde(default = "settled_entry_bits")]
+    list_exit_entry_bits: u32,
+    /// The manager's calls on its cursor.
+    #[serde(default)]
+    pub cursor_calls: crate::cursor_orbit::CursorCalls,
 }
 
 /// The warning window's setup, entry and exit PAFs.
@@ -485,6 +741,8 @@ pub const SHOP_PURCHASE_WARNING_PACKET: u16 = 43;
 impl Default for ItemSelectWindow {
     fn default() -> Self {
         Self {
+            scroll_hand: Default::default(),
+            scroll_hand_reset: false,
             shown: true,
             suspended: false,
             subtype: 0,
@@ -538,12 +796,37 @@ impl Default for ItemSelectWindow {
             sinfo_after_equip: false,
             detail_serial: 0,
             warning_exit_frames: None,
+            exit_paf_frames: [None; 14],
+            exit_length_bits: 0,
+            exit_held_scroll: false,
             paf_checked: false,
+            carried_count: None,
+            scroll_pending: false,
+            scroll_from: None,
+            scroll_paf: 0,
+            scroll_clock_bits: 0.0f32.to_bits(),
+            scroll_settle_bits: None,
+            scroll_paf_frames: [None; 8],
+            exit_entry_bits: settled_entry_bits(),
+            quantity_clock_bits: settled_entry_bits(),
+            warning_exit_entry_bits: settled_entry_bits(),
+            count_entry_frames: None,
+            list_close_pending: false,
+            list_deleted: false,
+            list_exit_bits: None,
+            list_exit_entry_bits: settled_entry_bits(),
+            cursor_calls: crate::cursor_orbit::CursorCalls::default(),
         }
     }
 }
 
 impl ItemSelectWindow {
+    /// The list has been deleted before the frame-out.
+    #[must_use]
+    pub const fn list_deleted(&self) -> bool {
+        self.list_deleted
+    }
+
     #[must_use]
     pub const fn kind(&self) -> ItemSelectKind {
         ItemSelectKind::from_subtype(self.subtype)
@@ -585,6 +868,8 @@ impl ItemSelectWindow {
         self.phase_clock_bits = 0.0f32.to_bits();
         self.focus_clock_bits = 0.0f32.to_bits();
         self.focus = ItemSelectFocus::List;
+        self.scroll_hand = Default::default();
+        self.scroll_hand_reset = false;
         self.outgoing_focus = None;
         self.outgoing_values = None;
         self.outgoing_focus_clock_bits = 0.0f32.to_bits();
@@ -613,8 +898,17 @@ impl ItemSelectWindow {
         self.pending_sounds.clear();
         self.settle = None;
         self.sinfo_after_equip = false;
+        self.scroll_pending = false;
+        self.scroll_from = None;
+        self.scroll_paf = 0;
+        self.scroll_clock_bits = 0.0f32.to_bits();
+        self.scroll_settle_bits = None;
+        self.list_close_pending = false;
+        self.list_deleted = false;
+        self.list_exit_bits = None;
         if self.phase == ItemSelectPhase::Entering {
             self.frame_in_sinfo();
+            self.cursor_calls.create();
         }
     }
 
@@ -627,6 +921,15 @@ impl ItemSelectWindow {
 
     /// Showing the icon: a new switch window only when none is live. Shop
     /// windows only.
+    /// After a purchase settles the shop list resets onto rows 0x15..0x1C,
+    /// whose anchors travel 224.
+    fn reset_shop_list(&mut self) {
+        if self.kind() == ItemSelectKind::Shop {
+            self.scroll_hand.rebind(224);
+            self.scroll_hand_reset = true;
+        }
+    }
+
     fn show_sinfo(&mut self) {
         if self.kind() == ItemSelectKind::Shop && self.sinfo_switch_bits.is_none() {
             self.sinfo_switch_bits = Some(0.0f32.to_bits());
@@ -655,13 +958,17 @@ impl ItemSelectWindow {
                         self.phase = ItemSelectPhase::Entering;
                         self.phase_clock_bits = 0.0f32.to_bits();
                         self.frame_in_sinfo();
+                        // The frame-in makes the windows and their cursor.
+                        self.cursor_calls.create();
                     }
                 }
             }
             12 => {
                 if !matches!(
                     self.phase,
-                    ItemSelectPhase::WaitingParameter | ItemSelectPhase::Finished
+                    ItemSelectPhase::WaitingParameter
+                        | ItemSelectPhase::Exiting
+                        | ItemSelectPhase::Finished
                 ) {
                     self.begin_exit();
                 }
@@ -748,8 +1055,8 @@ impl ItemSelectWindow {
         self.run_with_pad_words(sync, input, pressed, repeated, false)
     }
 
-    /// [`Self::run_with_pads`] with the Run's raw new-press Cross for the
-    /// shop's money window, which reads new-press Cross (0x4000) itself
+    /// [`Self::run_with_pads`] with the Run's raw new-press confirm for the
+    /// shop's money window, which reads new-press confirm itself
     /// whatever the cursor does. The cursor words get the cursor's direction
     /// mask here.
     pub fn run_with_pad_words(
@@ -758,7 +1065,7 @@ impl ItemSelectWindow {
         input: Option<WindowInput>,
         pressed: u16,
         repeated: u16,
-        money_cross: bool,
+        money_confirm: bool,
     ) -> bool {
         if self.suspended {
             return false;
@@ -793,9 +1100,27 @@ impl ItemSelectWindow {
         {
             self.warning_exit_bits = None;
         }
+        self.advance_scroll(sync);
+        if self.kind() != ItemSelectKind::Invalid {
+            // The hand shows while the list has the focus, and slides in only
+            // while the list's own PAFs are still.
+            let count = u8::try_from(self.rows.len()).unwrap_or(u8::MAX);
+            let selected = u8::try_from(self.cursor).unwrap_or(u8::MAX);
+            let working = self.phase == ItemSelectPhase::Active
+                && self.focus == ItemSelectFocus::List
+                && !self.list_deleted;
+            let moving = self.scroll_pending || self.scroll_paf != 0;
+            self.scroll_hand
+                .tick(count, selected, moving, working, sync.max(0.0));
+        }
+        // The cursor ends a waiting scroll once the list's PAFs stop, then
+        // takes this Run's push. A frame-out's exit keeps the list moving.
+        if self.scroll_pending && !self.list_animating() {
+            self.end_scroll();
+        }
         let admitted = self.accepting_input();
         if self.detail.is_some() || self.warning_bits.is_some() {
-            self.run_base(sync, None, money_cross);
+            self.run_base(sync, None, money_confirm);
             let had_detail = self.detail.is_some();
             if let Some(detail) = &mut self.detail {
                 detail.clock_bits = (detail.clock() + sync.max(0.0)).to_bits();
@@ -816,6 +1141,7 @@ impl ItemSelectWindow {
                     item: detail.item,
                     clock_bits: 0.0f32.to_bits(),
                     serial: detail.serial,
+                    entry_bits: detail.clock_bits,
                 });
                 if self.kind() == ItemSelectKind::Shop && pressed & 0xff0f != 0 {
                     self.pending_sounds.push(ItemSelectSound::Decide);
@@ -826,13 +1152,18 @@ impl ItemSelectWindow {
             // In the present list the same press then closes the warning
             // window (exit 354) and releases the cursor, silently. The shop
             // tests its warning only when no detail was open, and closes it on
-            // Cross alone, silently, releasing the cursor.
+            // confirm alone, silently, releasing the cursor.
             let warning_closes = if self.kind() == ItemSelectKind::Shop {
-                !had_detail && pressed & CROSS != 0
+                !had_detail && pressed & confirm_button() != 0
             } else {
                 pressed & 0xfffb != 0
             };
-            if admitted && warning_closes && self.warning_bits.take().is_some() {
+            if admitted
+                && warning_closes
+                && let Some(entry) = self.warning_bits.take()
+            {
+                // Its exit plays on from where its entry stood.
+                self.warning_exit_entry_bits = entry;
                 self.warning_exit_bits = Some(0.0f32.to_bits());
                 // Show the simple-info icon again.
                 self.show_sinfo();
@@ -843,10 +1174,10 @@ impl ItemSelectWindow {
             && self.kind() != ItemSelectKind::Invalid
             && self.focus == ItemSelectFocus::List
             && pressed & SQUARE != 0
-            && pressed & (CROSS | CIRCLE) == 0
+            && pressed & (confirm_button() | cancel_button()) == 0
             // Window type 6 has no detail for its first row.
             && !(self.subtype == 6 && self.cursor == 0);
-        self.run_base(sync, if opening { None } else { input }, money_cross);
+        self.run_base(sync, if opening { None } else { input }, money_confirm);
         // Shop: Square counts the manager's detail windows (closing ones
         // included) and opens a detail only below 2, for the row's item
         // whatever it is (item 0 on an empty list, whose row table was
@@ -869,6 +1200,7 @@ impl ItemSelectWindow {
                 item,
                 clock_bits: 0.0f32.to_bits(),
                 serial: self.detail_serial,
+                entry_bits: settled_entry_bits(),
             });
             self.pending_sounds.push(ItemSelectSound::Decide);
             // Hide the simple-info icon.
@@ -885,19 +1217,29 @@ impl ItemSelectWindow {
     /// Swap the shop's right-hand panel.
     fn switch_panel(&mut self) {
         let param = self.panel.is_some_and(|panel| panel.param);
+        // The first panel's entry runs with the list's.
+        let list_entry = if self.phase == ItemSelectPhase::Entering {
+            self.phase_clock_bits
+        } else {
+            settled_entry_bits()
+        };
+        let entry_bits = self.panel.map_or(list_entry, |panel| panel.clock_bits);
         self.panel_exit = Some(ShopPanel {
             param,
             clock_bits: 0.0f32.to_bits(),
+            entry_bits,
         });
         self.panel = Some(ShopPanel {
             param: !param,
             clock_bits: 0.0f32.to_bits(),
+            entry_bits: settled_entry_bits(),
         });
         self.pending_sounds.push(ItemSelectSound::WinMove);
     }
 
-    /// Reads the warning window's exit 354 length (its widescreen member
-    /// when one exists) from the camp PAF archive.
+    /// Reads the warning window's exit 354 length and the list's scroll PAF
+    /// lengths (each one's widescreen member when it exists) from the camp
+    /// PAF archive.
     pub fn install_paf_archive(
         &mut self,
         archive: &lycoris_formats::paf::PafArchive,
@@ -905,32 +1247,237 @@ impl ItemSelectWindow {
     ) -> std::io::Result<()> {
         self.paf_checked = true;
         let limits = lycoris_formats::paf::Limits::default();
-        let base = PRESENT_WARNING_PAFS[2];
-        let mut member = archive.member(usize::from(base), &limits)?;
-        if widescreen
-            && let Some(wide) = archive.member(usize::from(base + 1), &limits)?
-            && wide.duration != u16::MAX
-        {
-            member = Some(wide);
+        let frames = |base: u16| -> std::io::Result<Option<u16>> {
+            let mut member = archive.member(usize::from(base), &limits)?;
+            if widescreen
+                && let Some(wide) = archive.member(usize::from(base + 1), &limits)?
+                && wide.duration != u16::MAX
+            {
+                member = Some(wide);
+            }
+            Ok(member
+                .map(|paf| paf.duration)
+                .filter(|duration| *duration != u16::MAX))
+        };
+        self.warning_exit_frames = frames(PRESENT_WARNING_PAFS[2])?;
+        self.count_entry_frames = frames(COUNT_ENTRY_PAF)?;
+        for (slot, id) in self.scroll_paf_frames.iter_mut().zip(SCROLL_PAF_IDS) {
+            *slot = frames(id)?;
         }
-        self.warning_exit_frames = member
-            .map(|paf| paf.duration)
-            .filter(|duration| *duration != u16::MAX);
+        for (slot, id) in self.exit_paf_frames.iter_mut().zip(EXIT_PAF_IDS) {
+            *slot = frames(id)?;
+        }
         Ok(())
+    }
+
+    /// A scroll PAF's length; one the archive lacks never moves.
+    fn scroll_paf_length(&self, paf: u16) -> f32 {
+        SCROLL_PAF_IDS
+            .iter()
+            .position(|id| *id == paf)
+            .and_then(|slot| self.scroll_paf_frames[slot])
+            .map_or(0.0, f32::from)
+    }
+
+    /// The list window's own PAFs move: its entry, a one-row scroll or the
+    /// settle.
+    fn list_animating(&self) -> bool {
+        // The frame-out's exit stopped the scroll and moves the list itself.
+        if self.phase == ItemSelectPhase::Exiting && !self.list_deleted {
+            return self.phase_clock() < self.list_exit_length();
+        }
+        let scrolling = self.scroll_paf != 0
+            && f32::from_bits(self.scroll_clock_bits) < self.scroll_paf_length(self.scroll_paf);
+        self.phase == ItemSelectPhase::Entering || scrolling || self.settling()
+    }
+
+    fn settling(&self) -> bool {
+        self.scroll_settle_bits
+            .is_some_and(|bits| f32::from_bits(bits) < self.settle_length())
+    }
+
+    fn settle_length(&self) -> f32 {
+        list_scroll_pafs(self.kind(), self.subtype)
+            .map_or(0.0, |[_, _, settle]| self.scroll_paf_length(settle))
+    }
+
+    fn exit_paf_length(&self, id: u16) -> Option<f32> {
+        EXIT_PAF_IDS
+            .iter()
+            .position(|exit| *exit == id)
+            .and_then(|slot| self.exit_paf_frames[slot])
+            .map(f32::from)
+    }
+
+    /// The list's own exit length.
+    #[must_use]
+    pub fn list_exit_length(&self) -> f32 {
+        let id = if self.kind() == ItemSelectKind::Shop {
+            0x4A
+        } else {
+            0x0E
+        };
+        self.exit_paf_length(id)
+            .unwrap_or_else(|| self.transition_frames())
+    }
+
+    /// A frame-out during a held scroll: once the list's exit ends the
+    /// cursor ends the scroll, and the list plays its settle before it is
+    /// destroyed. The settle's clock while it plays.
+    #[must_use]
+    pub fn exit_scroll_end(&self) -> Option<f32> {
+        (matches!(
+            self.phase,
+            ItemSelectPhase::Exiting | ItemSelectPhase::Finished
+        ) && self.exit_held_scroll)
+            .then(|| self.scroll_settle_bits.map(f32::from_bits))
+            .flatten()
+            .filter(|_| !self.scroll_pending)
+    }
+
+    /// The cursor still holds a scroll: the scroll plays, or the frame-out's
+    /// exit stopped it and has not ended.
+    #[must_use]
+    pub fn cursor_scroll_held(&self) -> bool {
+        self.scroll_paf != 0
+            || self
+                .exit_scroll_end()
+                .is_some_and(|clock| clock < self.settle_length())
+    }
+
+    /// The list still lives during the frame-out's exits: until its exit
+    /// ends, or after a held scroll until its settle ends.
+    #[must_use]
+    pub fn list_alive_in_exit(&self) -> bool {
+        if self.list_deleted {
+            return false;
+        }
+        if self.exit_held_scroll {
+            return self.scroll_pending
+                || self
+                    .exit_scroll_end()
+                    .is_some_and(|clock| clock < self.settle_length());
+        }
+        self.phase_clock() < self.list_exit_length()
+    }
+
+    /// The list is destroyed this Run: its exit, or after a held scroll its
+    /// settle, has just ended.
+    #[must_use]
+    pub fn list_cleared_in_exit(&self, sync: f32) -> bool {
+        if !matches!(
+            self.phase,
+            ItemSelectPhase::Exiting | ItemSelectPhase::Finished
+        ) || self.list_deleted
+        {
+            return false;
+        }
+        let (clock, end) = if self.exit_held_scroll {
+            match self.scroll_settle_bits {
+                Some(bits) if !self.scroll_pending => (f32::from_bits(bits), self.settle_length()),
+                _ => return false,
+            }
+        } else {
+            (self.phase_clock(), self.list_exit_length())
+        };
+        clock >= end && clock - sync.max(0.0) < end
+    }
+
+    fn advance_scroll(&mut self, sync: f32) {
+        let step = sync.max(0.0);
+        // The frame-out's exit stops the scroll where it stands.
+        if self.phase == ItemSelectPhase::Exiting && self.exit_held_scroll && self.scroll_pending {
+            return;
+        }
+        if self.scroll_paf != 0 {
+            self.scroll_clock_bits = (f32::from_bits(self.scroll_clock_bits) + step).to_bits();
+        }
+        if let Some(bits) = &mut self.scroll_settle_bits {
+            *bits = (f32::from_bits(*bits) + step).to_bits();
+        }
+    }
+
+    /// The scroll's end: the rows update to the new top and the settle PAF
+    /// plays.
+    fn end_scroll(&mut self) {
+        self.scroll_pending = false;
+        self.scroll_from = None;
+        self.scroll_paf = 0;
+        self.scroll_clock_bits = 0.0f32.to_bits();
+        self.scroll_settle_bits = Some(0.0f32.to_bits());
+    }
+
+    /// Down at the bottom point of a bound list: below the last page the rows
+    /// scroll one down with the down PAF and the cursor takes the arriving
+    /// row; on the last page only a fresh Down wraps to the top, and a held
+    /// one stops. Refused while the list's PAFs move.
+    fn scroll_rows_down(&mut self) {
+        let Some([down, _, _]) = list_scroll_pafs(self.kind(), self.subtype) else {
+            return;
+        };
+        if self.list_animating() {
+            return;
+        }
+        if self.first + VISIBLE_ROWS < self.rows.len() {
+            self.begin_scroll(down);
+            self.first += 1;
+            self.cursor = self.first + VISIBLE_ROWS - 1;
+        } else if self.fresh_pad & DOWN != 0 {
+            self.begin_scroll(0);
+            self.first = 0;
+            self.cursor = 0;
+        }
+    }
+
+    /// Up at the top point of a bound list: above the first page the rows
+    /// scroll one up with the up PAF; on the first page only a fresh Up wraps
+    /// to the last row.
+    fn scroll_rows_up(&mut self) {
+        let Some([_, up, _]) = list_scroll_pafs(self.kind(), self.subtype) else {
+            return;
+        };
+        if self.list_animating() {
+            return;
+        }
+        if self.first > 0 {
+            self.begin_scroll(up);
+            self.first -= 1;
+            self.cursor = self.first;
+        } else if self.fresh_pad & UP != 0 {
+            self.begin_scroll(0);
+            self.first = self.rows.len().saturating_sub(VISIBLE_ROWS);
+            self.cursor = self.rows.len() - 1;
+        }
+    }
+
+    /// A row scroll (`paf`) or a wrap (`0`, no PAF) keeps the old rows until
+    /// its end.
+    fn begin_scroll(&mut self, paf: u16) {
+        self.scroll_pending = true;
+        self.scroll_from = Some(self.first);
+        self.scroll_paf = paf;
+        self.scroll_clock_bits = 0.0f32.to_bits();
     }
 
     pub fn set_param_facts(&mut self, facts: Option<ShopParamFacts>) {
         self.param_facts = facts;
     }
 
-    /// `money_cross` is the Run's raw new-press Cross the money window reads;
+    pub fn set_carried_count(&mut self, count: Option<u32>) {
+        self.carried_count = count;
+    }
+
+    /// `money_confirm` is the Run's raw new-press confirm the money window reads;
     /// `input` may carry the queued or policy Confirm instead.
-    fn run_base(&mut self, sync: f32, input: Option<WindowInput>, money_cross: bool) {
+    fn run_base(&mut self, sync: f32, input: Option<WindowInput>, money_confirm: bool) {
         if self.suspended {
             return;
         }
         let step = sync.max(0.0);
-        if let Some(panel) = &mut self.panel {
+        // Deleted by the frame-out, the live panel's entry stops where it is.
+        if self.phase != ItemSelectPhase::Exiting
+            && let Some(panel) = &mut self.panel
+        {
             panel.clock_bits = (panel.clock() + step).to_bits();
         }
         if let Some(panel) = &mut self.panel_exit {
@@ -939,9 +1486,15 @@ impl ItemSelectWindow {
                 self.panel_exit = None;
             }
         }
+        if let Some(bits) = &mut self.list_exit_bits {
+            *bits = (f32::from_bits(*bits) + step).to_bits();
+            if f32::from_bits(*bits) >= SHOP_TRANSITION_FRAMES {
+                self.list_exit_bits = None;
+            }
+        }
 
         // Money window status: 1 when the shown money already equals the
-        // party's or a new Cross snaps it; 2 while it rolls.
+        // party's or a new confirm snaps it; 2 while it rolls.
         let mut money_settled = false;
         if self.kind() == ItemSelectKind::Shop
             && matches!(
@@ -949,7 +1502,7 @@ impl ItemSelectWindow {
                 ItemSelectPhase::Active | ItemSelectPhase::Exiting
             )
         {
-            if money_cross || input == Some(WindowInput::Confirm) {
+            if money_confirm || input == Some(WindowInput::Confirm) {
                 self.money_shown = self.money;
                 self.money_roll_phase = 0;
                 money_settled = true;
@@ -970,24 +1523,42 @@ impl ItemSelectWindow {
             }
         }
         match self.phase {
-            ItemSelectPhase::WaitingParameter | ItemSelectPhase::Finished => {}
-            ItemSelectPhase::Entering => {
-                self.advance_clock(sync);
-                if self.phase_clock() >= self.transition_frames() {
-                    self.phase = ItemSelectPhase::Active;
-                    self.phase_clock_bits = 0.0f32.to_bits();
+            ItemSelectPhase::WaitingParameter => {}
+            // The exit clock runs on past the end.
+            ItemSelectPhase::Finished => self.advance_clock(sync),
+            // The list takes its pushes while its entry still plays.
+            ItemSelectPhase::Entering | ItemSelectPhase::Active => {
+                // The shop's cancel: the manager's next Run deletes the list
+                // alone; the other windows stay until the frame-out.
+                if std::mem::take(&mut self.list_close_pending) {
+                    self.delete_list();
                 }
-            }
-            ItemSelectPhase::Active => {
-                self.idle_runs = self.idle_runs.saturating_add(1);
+                if self.phase == ItemSelectPhase::Entering {
+                    self.advance_clock(sync);
+                    if self.phase_clock() >= self.transition_frames() {
+                        self.phase = ItemSelectPhase::Active;
+                        self.phase_clock_bits = 0.0f32.to_bits();
+                    }
+                } else {
+                    self.idle_runs = self.idle_runs.saturating_add(1);
+                }
                 self.focus_clock_bits =
                     (f32::from_bits(self.focus_clock_bits) + sync.max(0.0)).to_bits();
+                if matches!(
+                    self.focus,
+                    ItemSelectFocus::Quantity | ItemSelectFocus::Confirm
+                ) {
+                    self.quantity_clock_bits = (self.quantity_clock() + step).to_bits();
+                }
                 if self.count_paf != 0 {
                     self.count_clock_bits = (f32::from_bits(self.count_clock_bits) + sync.max(0.0))
                         .min(COUNT_ANIM_FRAMES)
                         .to_bits();
                 }
                 self.advance_outgoing(sync);
+                if self.list_deleted {
+                    return;
+                }
                 // The manager runs before the list and its child. The child
                 // releases first; the list consumes it next Run, and the
                 // manager publishes a completed gift on the following Run. Do
@@ -1010,6 +1581,7 @@ impl ItemSelectWindow {
                             self.confirm_yes = true;
                             self.set_focus(ItemSelectFocus::Equip);
                         } else {
+                            self.reset_shop_list();
                             self.show_sinfo();
                         }
                     }
@@ -1017,9 +1589,10 @@ impl ItemSelectWindow {
                 }
                 if self.sinfo_after_equip && !self.equipment_pending {
                     self.sinfo_after_equip = false;
+                    self.reset_shop_list();
                     self.show_sinfo();
                 }
-                if !self.equipment_pending {
+                if !self.equipment_pending && !self.scroll_pending {
                     self.run_active(input);
                 }
             }
@@ -1027,7 +1600,32 @@ impl ItemSelectWindow {
             ItemSelectPhase::Exiting => {
                 self.advance_outgoing(sync);
                 self.advance_clock(sync);
-                if self.phase_clock() >= self.transition_frames() && self.outgoing_focus.is_none() {
+                // A held scroll ends once the list's exit has played: the
+                // list's settle plays before it is destroyed.
+                if self.exit_held_scroll
+                    && self.scroll_pending
+                    && self.phase_clock() >= self.list_exit_length()
+                {
+                    self.end_scroll();
+                }
+                // The process ends once every window the frame-out deleted
+                // is gone.
+                let switch_done = self.sinfo_switch_exit_bits.is_none_or(|bits| {
+                    f32::from_bits(bits)
+                        >= self
+                            .exit_paf_length(SHOP_SINFO_SWITCH_EXIT_PAF)
+                            .unwrap_or(0.0)
+                });
+                if self.phase_clock() >= f32::from_bits(self.exit_length_bits)
+                    && !(self.exit_held_scroll && self.list_alive_in_exit())
+                    && self.outgoing_focus.is_none()
+                    && self.list_exit_bits.is_none()
+                    && self.panel_exit.is_none()
+                    && self.warning_exit_bits.is_none()
+                    && self.detail_exit.is_none()
+                    && self.detail_exit_older.is_none()
+                    && switch_done
+                {
                     self.phase = ItemSelectPhase::Finished;
 
                     self.result = -1;
@@ -1047,7 +1645,7 @@ impl ItemSelectWindow {
     }
 
     /// The shop and present list pushes are else-if chains on the new press:
-    /// Cross, Circle, Square and (shop only) R1 return before the fits guard
+    /// confirm, cancel, Square and (shop only) R1 return before the fits guard
     /// and L2/R2. Past eight rows the list binds a scroll and the cursor pages
     /// on the repeat word after the push, unless the push opened a child (it
     /// takes the cursor), held the cursor or stopped the window.
@@ -1070,10 +1668,16 @@ impl ItemSelectWindow {
         let (pushed, kept) = match input {
             // A page takes the Run's directions.
             Some(WindowInput::Up | WindowInput::Down) if page.is_some() => (false, true),
+            // On a bound list Up at the top point and Down at the bottom
+            // point scroll the rows; the cursor sound answers a taken scroll.
             Some(WindowInput::Up) if !self.rows.is_empty() => {
                 let previous = self.cursor;
-                self.cursor = self.cursor.checked_sub(1).unwrap_or(self.rows.len() - 1);
-                self.keep_cursor_visible();
+                if bound && slot == 0 {
+                    self.scroll_rows_up();
+                } else {
+                    self.cursor = self.cursor.checked_sub(1).unwrap_or(self.rows.len() - 1);
+                    self.keep_cursor_visible();
+                }
                 if self.cursor != previous {
                     self.pending_sounds.push(ItemSelectSound::Cursor);
                 }
@@ -1081,21 +1685,31 @@ impl ItemSelectWindow {
             }
             Some(WindowInput::Down) if !self.rows.is_empty() => {
                 let previous = self.cursor;
-                self.cursor = (self.cursor + 1) % self.rows.len();
-                self.keep_cursor_visible();
+                if bound && slot + 1 == VISIBLE_ROWS {
+                    self.scroll_rows_down();
+                } else {
+                    self.cursor = (self.cursor + 1) % self.rows.len();
+                    self.keep_cursor_visible();
+                }
                 if self.cursor != previous {
                     self.pending_sounds.push(ItemSelectSound::Cursor);
                 }
                 (false, true)
             }
+            // The shop list refuses confirm while any of its PAFs moves.
+            Some(WindowInput::Confirm) if shop && self.list_animating() => return,
             Some(WindowInput::Confirm) => (true, self.confirm_list()),
             Some(WindowInput::Cancel) => {
                 self.pending_sounds.push(ItemSelectSound::Cancel);
                 if self.kind() == ItemSelectKind::Present {
                     self.confirm_yes = true;
                     self.set_focus(ItemSelectFocus::Leave);
+                } else if shop {
+                    self.list_close_pending = true;
                 } else {
-                    self.begin_exit();
+                    // The manager answers 1 on its next Run; the windows stay
+                    // until the frame-out.
+                    self.result_pending = Some(RESULT_END);
                 }
                 (true, false)
             }
@@ -1118,8 +1732,10 @@ impl ItemSelectWindow {
             }
             _ => (false, true),
         };
+        // A bound list's page is refused while the list's PAFs move.
         if let Some((next, fresh)) = page
             && page_survives(bound, pushed, kept)
+            && !(bound && self.list_animating())
             && let Some((first, cursor)) = super::list_navigation::scroll_page(
                 self.first,
                 self.cursor,
@@ -1129,14 +1745,17 @@ impl ItemSelectWindow {
                 fresh,
             )
         {
-            // A page turn plays the cursor sound.
+            // A page turn plays the cursor sound and redraws the rows at
+            // once; a bound page then waits for the scroll's end like a row
+            // scroll.
             self.first = first;
             self.cursor = cursor;
             self.pending_sounds.push(ItemSelectSound::Cursor);
+            self.scroll_pending |= bound;
         }
     }
 
-    /// The list's Cross. Return whether the cursor stays with the list: a
+    /// The list's confirm. Return whether the cursor stays with the list: a
     /// plain warning keeps it, while the warning window (a disabled buy or
     /// present row that cannot be received) holds it and an accepted row
     /// opens the count or ask child.
@@ -1187,6 +1806,9 @@ impl ItemSelectWindow {
             | ItemSelectKind::Library
             | ItemSelectKind::Gramophone
             | ItemSelectKind::Present => {
+                // The choice resets the list (its hand binds again) before the
+                // ask opens.
+                self.scroll_hand.rebind(225);
                 self.confirm_yes = true;
                 self.set_focus(ItemSelectFocus::Confirm);
             }
@@ -1216,6 +1838,11 @@ impl ItemSelectWindow {
         );
         let moving =
             self.count_paf != 0 && f32::from_bits(self.count_clock_bits) < COUNT_ANIM_FRAMES;
+        // Up/Down also wait for the card's own entry.
+        let settled = !moving
+            && self
+                .count_entry_frames
+                .is_none_or(|frames| self.quantity_clock() >= f32::from(frames));
         let fresh = self.fresh_pad;
         if !moving && fresh & LEFT != 0 && !self.quantity_tens {
             self.quantity_tens = true;
@@ -1230,7 +1857,7 @@ impl ItemSelectWindow {
         let step = if self.quantity_tens { 10 } else { 1 };
         let value = i32::from(self.quantity);
         match input {
-            Some(WindowInput::Up) if !moving => {
+            Some(WindowInput::Up) if settled => {
                 if value == max && fresh & UP == 0 {
                     return;
                 }
@@ -1241,7 +1868,7 @@ impl ItemSelectWindow {
                 self.quantity = next as u8;
                 self.play_count(COUNT_UP_PAF);
             }
-            Some(WindowInput::Down) if !moving => {
+            Some(WindowInput::Down) if settled => {
                 if value == 1 && fresh & DOWN == 0 {
                     return;
                 }
@@ -1425,11 +2052,13 @@ impl ItemSelectWindow {
             Some(WindowInput::Cancel) => {
                 self.pending_sounds.push(ItemSelectSound::Cancel);
                 self.set_focus(ItemSelectFocus::List);
+                self.reset_shop_list();
                 self.show_sinfo();
             }
             Some(WindowInput::Confirm) if !self.confirm_yes => {
                 self.pending_sounds.push(ItemSelectSound::Decide);
                 self.set_focus(ItemSelectFocus::List);
+                self.reset_shop_list();
                 self.show_sinfo();
             }
             Some(WindowInput::Confirm) => {
@@ -1462,6 +2091,7 @@ impl ItemSelectWindow {
                 || (previous == ItemSelectFocus::Quantity && focus == ItemSelectFocus::List))
         {
             self.outgoing_focus = Some(previous);
+            // Each deleted window's exit plays on from where its entry stood.
             self.outgoing_values = Some(ItemSelectModalValues {
                 closing_quantity: self.kind() == ItemSelectKind::Shop
                     && focus == ItemSelectFocus::List
@@ -1471,8 +2101,17 @@ impl ItemSelectWindow {
                 tens: self.quantity_tens,
                 unit_price: self.rows.get(self.cursor).map_or(0, |row| row.price),
                 money: self.money,
+                entry_bits: if previous == ItemSelectFocus::Quantity {
+                    self.quantity_clock_bits
+                } else {
+                    self.focus_clock_bits
+                },
+                quantity_entry_bits: self.quantity_clock_bits,
             });
             self.outgoing_focus_clock_bits = 0.0f32.to_bits();
+        }
+        if previous == ItemSelectFocus::List && focus == ItemSelectFocus::Quantity {
+            self.quantity_clock_bits = 0.0f32.to_bits();
         }
         self.focus = focus;
         self.focus_clock_bits =
@@ -1504,10 +2143,77 @@ impl ItemSelectWindow {
     }
 
     fn begin_exit(&mut self) {
-        // Frame-out deletes the shop windows.
+        // Frame-out deletes the shop windows; a list still entering stops
+        // where it stands.
+        self.exit_length_bits = self.frame_out_exit_length().to_bits();
+        // Only a row scroll's PAF holds the cursor; a wrap has none.
+        self.exit_held_scroll = self.scroll_pending && self.scroll_paf != 0;
         self.hide_sinfo();
+        self.exit_entry_bits = if self.phase == ItemSelectPhase::Entering {
+            self.phase_clock_bits
+        } else {
+            settled_entry_bits()
+        };
         self.phase = ItemSelectPhase::Exiting;
         self.phase_clock_bits = 0.0f32.to_bits();
+        self.cursor_calls.delete();
+        if self.result == RESULT_IDLE {
+            self.result = RESULT_END;
+        }
+    }
+
+    /// The longest exit among the windows the frame-out deletes; the
+    /// common transition when the archive gave no lengths.
+    fn frame_out_exit_length(&self) -> f32 {
+        let shop = self.kind() == ItemSelectKind::Shop;
+        let mut ids = Vec::new();
+        if !self.list_deleted {
+            ids.push(if shop { 0x4A } else { 0x0E });
+        }
+        if self.panel.is_some_and(|panel| panel.param) {
+            ids.push(SHOP_PARAM_EXIT);
+        } else {
+            ids.push(if shop { 0x56 } else { 0x22 });
+        }
+        if shop {
+            ids.extend([0x86, SHOP_BAG_COUNT_EXIT]);
+            if self.sinfo_switch_bits.is_some() {
+                ids.push(SHOP_SINFO_SWITCH_EXIT_PAF);
+            }
+        }
+        match self.focus {
+            ItemSelectFocus::Quantity | ItemSelectFocus::Confirm if shop => {
+                ids.extend([0x74, 0x9A]);
+            }
+            _ => {}
+        }
+        match self.focus {
+            ItemSelectFocus::Confirm => ids.push(if shop { 0x62 } else { 0x2E }),
+            ItemSelectFocus::Equip => ids.push(0x19E),
+            ItemSelectFocus::Leave => ids.push(0x34),
+            _ => {}
+        }
+        let lengths: Vec<f32> = ids
+            .into_iter()
+            .filter_map(|id| self.exit_paf_length(id))
+            .collect();
+        if lengths.is_empty() {
+            self.transition_frames()
+        } else {
+            lengths.into_iter().fold(0.0, f32::max)
+        }
+    }
+
+    /// Deleting the shop list plays its exit from where its entry stood and
+    /// publishes the end result.
+    fn delete_list(&mut self) {
+        self.list_deleted = true;
+        self.list_exit_entry_bits = if self.phase == ItemSelectPhase::Entering {
+            self.phase_clock_bits
+        } else {
+            settled_entry_bits()
+        };
+        self.list_exit_bits = Some(0.0f32.to_bits());
         if self.result == RESULT_IDLE {
             self.result = RESULT_END;
         }
@@ -1526,6 +2232,11 @@ impl ItemSelectWindow {
         f32::from_bits(self.outgoing_focus_clock_bits)
     }
 
+    #[must_use]
+    pub fn quantity_clock(&self) -> f32 {
+        f32::from_bits(self.quantity_clock_bits)
+    }
+
     fn keep_cursor_visible(&mut self) {
         if self.cursor < self.first {
             self.first = self.cursor;
@@ -1542,11 +2253,17 @@ impl ItemSelectWindow {
     pub const fn accepting_input(&self) -> bool {
         self.shown
             && !self.suspended
-            && matches!(self.phase, ItemSelectPhase::Active)
+            && matches!(
+                self.phase,
+                ItemSelectPhase::Entering | ItemSelectPhase::Active
+            )
+            && !self.list_close_pending
+            && !self.list_deleted
             && self.child_result.is_none()
             && self.result_pending.is_none()
             && !self.equipment_pending
             && self.settle.is_none()
+            && !self.scroll_pending
     }
 
     #[must_use]
@@ -1598,6 +2315,24 @@ impl ItemSelectWindow {
                 .sinfo_switch_bits
                 .map(|bits| (bits, false))
                 .or_else(|| self.sinfo_switch_exit_bits.map(|bits| (bits, true))),
+            carried_count: self.carried_count,
+            scroll_from: self.scroll_from,
+            scroll_paf: self.scroll_paf,
+            scroll_clock_bits: self.scroll_clock_bits,
+            scroll_settle_bits: self.scroll_settle_bits,
+            exit_entry_bits: self.exit_entry_bits,
+            quantity_clock_bits: self.quantity_clock_bits,
+            warning_entry_bits: self.warning_exit_entry_bits,
+            list_deleted: self.list_deleted,
+            list_exit: self
+                .list_exit_bits
+                .map(|bits| (bits, self.list_exit_entry_bits)),
+            list_gone: self.phase == ItemSelectPhase::Exiting
+                && !self.list_deleted
+                && !self.list_alive_in_exit(),
+            exit_settle_bits: self.exit_scroll_end().map(f32::to_bits),
+            scroll_hand: (self.kind() != ItemSelectKind::Invalid).then_some(self.scroll_hand),
+            scroll_hand_reset: self.scroll_hand_reset,
         }
     }
 }

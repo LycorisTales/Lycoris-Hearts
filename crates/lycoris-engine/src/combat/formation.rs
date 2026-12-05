@@ -1433,11 +1433,28 @@ impl FormationGeometry<'_> {
                         previous.position[0] - (gap - 30.0) * sin,
                         previous.position[2] - (gap - 30.0) * cos,
                     ];
-                    let delta = [b[0] - a[0], b[1] - a[1]];
-                    let t = ((actor.position[0] - a[0]) * delta[0]
-                        + (actor.position[2] - a[1]) * delta[1])
-                        / (delta[0] * delta[0] + delta[1] * delta[1]);
-                    [a[0] + t * delta[0], actor.position[1], a[1] + t * delta[1]]
+                    // The nearest point on the segment from b to a: behind b
+                    // gives b, past a gives a.
+                    let (start, end) = (b, a);
+                    let length = ((start[0] - end[0]) * (start[0] - end[0])
+                        + (start[1] - end[1]) * (start[1] - end[1]))
+                        .sqrt();
+                    let unit = [
+                        (end[0] - start[0]) * (1.0 / length),
+                        (end[1] - start[1]) * (1.0 / length),
+                    ];
+                    let t = (actor.position[0] - start[0]) * unit[0]
+                        + (actor.position[2] - start[1]) * unit[1];
+                    let nearest = if t < 0.0 {
+                        start
+                    } else {
+                        let projected = [unit[0] * t + start[0], unit[1] * t + start[1]];
+                        let reach = ((start[0] - projected[0]) * (start[0] - projected[0])
+                            + (start[1] - projected[1]) * (start[1] - projected[1]))
+                            .sqrt();
+                        if length < reach { end } else { projected }
+                    };
+                    [nearest[0], actor.position[1], nearest[1]]
                 }
             }
             _ => {

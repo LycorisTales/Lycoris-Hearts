@@ -416,6 +416,8 @@ pub struct PictureSkip {
     probe_runs: u32,
     slow_shows: u32,
     recent: std::collections::VecDeque<(Instant, u64)>,
+    /// Pictures still to pass unmeasured after a start, a load or a pause.
+    settling: u32,
 }
 
 impl Default for PictureSkip {
@@ -432,6 +434,7 @@ impl Default for PictureSkip {
             probe_runs: 0,
             slow_shows: 0,
             recent: std::collections::VecDeque::new(),
+            settling: 0,
         }
     }
 }
@@ -451,8 +454,9 @@ impl PictureSkip {
     /// screen had room for.
     pub const QUICK_SHOW: Duration = Duration::from_millis(6);
     /// Quick shows in a row before every picture is tried again; doubled each
-    /// time the try fails, up to [`Self::QUICK_SHOWS_MAX`].
-    pub const QUICK_SHOWS: u32 = 60;
+    /// time the try fails, up to [`Self::QUICK_SHOWS_MAX`]. One run, so a
+    /// short slowdown that started skipping costs well under a second.
+    pub const QUICK_SHOWS: u32 = Self::RUN;
     pub const QUICK_SHOWS_MAX: u32 = 1_800;
     /// A shown picture that waited this long for its screen image was held
     /// back by the screen.
@@ -526,7 +530,14 @@ impl PictureSkip {
         if self.state == PictureSkipState::Off {
             return None;
         }
+        // The first run after a start, a load or a pause is not measured: the
+        // GPU is still coming up to speed and its slow pictures pass.
         if gap.is_none_or(|gap| gap > Self::GAP) {
+            // This picture and one run after it.
+            self.settling = Self::RUN + 1;
+        }
+        if self.settling > 0 {
+            self.settling -= 1;
             self.restart_run(Some((now, tick)));
             self.recent.clear();
             self.recent.push_back((now, tick));

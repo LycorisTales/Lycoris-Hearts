@@ -133,8 +133,13 @@ impl Action {
     /// The pad bits it sends.
     fn bits(self) -> u16 {
         match self {
-            Self::Talk | Self::Cancel | Self::Attack | Self::Back | Self::CampBack => CIRCLE,
-            Self::Kick | Self::Confirm | Self::Guard | Self::Ok => CROSS,
+            Self::Talk | Self::Attack => CIRCLE,
+            Self::Kick | Self::Guard => CROSS,
+            // Whichever buttons confirm and go back now, so these keep their
+            // meaning with either Confirm Button setting; the full pad sends
+            // its own buttons.
+            Self::Cancel | Self::Back | Self::CampBack => lycoris_engine::pad::cancel_button(),
+            Self::Confirm | Self::Ok => lycoris_engine::pad::confirm_button(),
             Self::Clock | Self::ItemsOrders | Self::Items | Self::PrevPage => L1,
             Self::NextPage => R1,
             Self::Here => L1,
@@ -1142,7 +1147,7 @@ impl TouchOverlay {
             TouchContext::Dialogue => {
                 reveal(self);
                 Some(Grip::Tap(match self.facts.decide_bits {
-                    0 => CROSS,
+                    0 => lycoris_engine::pad::confirm_button(),
                     bits => bits,
                 }))
             }
@@ -1244,7 +1249,7 @@ impl TouchOverlay {
             Grip::Button(action) => serve(self, action.bits()),
             Grip::Tap(bits) => serve(self, bits),
             Grip::Pad(PadControl::Button(bits)) => serve(self, bits),
-            Grip::CampBack { fired: false } => self.pulse(CIRCLE),
+            Grip::CampBack { fired: false } => self.pulse(lycoris_engine::pad::cancel_button()),
             Grip::Camera { .. } => {
                 // The turn finishes after the finger lifts.
                 if let Some(goal) = &mut self.camera_goal {
@@ -1276,12 +1281,12 @@ impl TouchOverlay {
                         Some(Hit::Stop(stop)) => self.start_walk(Goal::Point {
                             target: stop.point,
                             then: stop.then,
-                            confirm: CROSS,
+                            confirm: lycoris_engine::pad::confirm_button(),
                         }),
                         // A page with no stops (the friends dictionary):
                         // a tap is the confirm.
                         None if self.camp.as_ref().is_some_and(|camp| camp.stops.is_empty()) => {
-                            self.pulse(CROSS)
+                            self.pulse(lycoris_engine::pad::confirm_button())
                         }
                         None => {}
                     }

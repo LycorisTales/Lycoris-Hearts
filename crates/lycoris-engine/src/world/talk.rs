@@ -12,13 +12,14 @@ use std::{io, sync::Arc};
 /// the runtime allocate without limit.
 pub const MAX_PACKET_TOKENS: usize = 16_384;
 
-/// The Run's talk trigger. The talk copies the new-press word and tests Cross
+/// The Run's talk trigger. The talk copies the new-press word and tests confirm
 /// on that copy (also for its wait-time callback), so a direction or shoulder
 /// edge of the same Run does not take the press away. `run_input` stays for
 /// the queued and policy Confirm, which carry no pad word.
 #[must_use]
 pub fn session_trigger(run_input: Option<crate::message::WindowInput>, pressed: u16) -> bool {
-    pressed & crate::pad::CROSS != 0 || run_input == Some(crate::message::WindowInput::Confirm)
+    pressed & crate::pad::confirm_button() != 0
+        || run_input == Some(crate::message::WindowInput::Confirm)
 }
 
 /// Counters a report prints beside the message results.

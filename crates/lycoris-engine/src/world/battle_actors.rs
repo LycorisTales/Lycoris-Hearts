@@ -3828,6 +3828,15 @@ impl World {
             })?;
             self.battle_ailment_run(assets, live, id, sync)?;
             self.battle_tick_tactics(assets, id, sync, &mut live.random)?;
+            let endured = self
+                .battle
+                .character_mut(id)
+                .map(|character| std::mem::take(&mut character.endured_pending))
+                .unwrap_or(false);
+            if endured {
+                self.battle_cure_effect_with_scripts(assets, Some(&mut *live), id, 0)?;
+                self.battle_damage_number(id, 1, 3, 55.0, -1.0)?;
+            }
         }
         if matches!(self.battle.plugins[&id].ids[4], 0x501 | 0x502) {
             let live = interpreter.as_deref_mut().ok_or_else(|| {
@@ -4935,6 +4944,7 @@ impl World {
             id: se,
             packed,
             positional: true,
+            in_world: true,
             spatial,
             params,
         });

@@ -1,6 +1,6 @@
 //! Bounded title controller. Authored title event owns menu/movie/BGM
 //! timing; no desktop clock or replacement idle timeout lives here.
-use crate::pad::{CROSS, Ps2PadState};
+use crate::pad::{Ps2PadState, confirm_button};
 
 pub const TITLE_MAP: u16 = 990;
 
@@ -151,7 +151,7 @@ impl BootController {
     /// The host must apply emitted requests before supplying the next feedback.
     pub fn tick(&mut self, pad: &Ps2PadState, feedback: BootFeedback) -> Vec<BootRequest> {
         let mut out = Vec::new();
-        let cross = pad.held & CROSS != 0;
+        let confirm = pad.held & confirm_button() != 0;
         match self.state {
             BootState::ReturnTitle => {
                 out.extend([
@@ -173,7 +173,7 @@ impl BootController {
                     BootRequest::ShowLogo,
                     BootRequest::Fade {
                         to_black: false,
-                        frames: if cross { 15 } else { 30 },
+                        frames: if confirm { 15 } else { 30 },
                     },
                 ]);
                 self.state = BootState::LogoFadeIn;
@@ -181,7 +181,7 @@ impl BootController {
             BootState::LogoFadeIn if !feedback.fade_working => {
                 self.state = BootState::LogoHold;
                 // Hold processing starts on this same fade-complete Run.
-                if cross {
+                if confirm {
                     out.push(BootRequest::Fade {
                         to_black: true,
                         frames: 15,
@@ -191,7 +191,7 @@ impl BootController {
                 self.logo_frames = self.logo_frames.saturating_add(1);
             }
             BootState::LogoHold => {
-                if self.logo_frames >= LOGO_HOLD_FRAMES || cross {
+                if self.logo_frames >= LOGO_HOLD_FRAMES || confirm {
                     out.push(BootRequest::Fade {
                         to_black: true,
                         frames: if self.logo_frames >= LOGO_HOLD_FRAMES {

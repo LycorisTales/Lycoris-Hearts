@@ -31,6 +31,10 @@ pub struct PersonalList {
     /// order), kept through its exit, so its Camp text stays its own.
     #[serde(default)]
     pub detail_serials: [u32; 3],
+    /// Where each exiting detail's entry stood when it was deleted (older,
+    /// newer): its exit plays on from that pose.
+    #[serde(default)]
+    detail_exit_entries: [u32; 2],
     pub page_bits: Option<u32>,
     pub scroll: Option<(u8, bool, u32)>,
     pub hand: super::camp_equipment::EquipmentScrollHand,
@@ -69,6 +73,7 @@ impl PersonalList {
             detail_exit_bits: None,
             detail_exit_older_bits: None,
             detail_serials: [0; 3],
+            detail_exit_entries: [0; 2],
             page_bits: None,
             scroll: None,
             hand: Default::default(),
@@ -106,6 +111,22 @@ impl PersonalList {
     pub fn exit_clock(self) -> Option<f32> {
         self.exit_bits.map(f32::from_bits)
     }
+    /// Where each exiting detail's entry stood when it was deleted: older,
+    /// then newer (`detail_exit_older_bits`, `detail_exit_bits`).
+    #[must_use]
+    pub fn detail_exit_entries(self) -> [f32; 2] {
+        self.detail_exit_entries.map(f32::from_bits)
+    }
+    /// Closes the open detail: it plays its exit from where its entry stood.
+    pub fn close_detail(&mut self) {
+        let Some(entry) = self.detail_bits.take() else {
+            return;
+        };
+        self.detail_exit_older_bits = self.detail_exit_bits.take();
+        self.detail_exit_bits = Some(0);
+        self.detail_exit_entries = [self.detail_exit_entries[1], entry];
+        self.detail_serials = [0, self.detail_serials[0], self.detail_serials[1]];
+    }
     /// Detail windows this list holds in the window list (open or exiting).
     #[must_use]
     pub fn detail_windows(self) -> usize {
@@ -118,16 +139,14 @@ impl PersonalList {
         .flatten()
         .count()
     }
-    /// The list's own input gate (its animation must have settled). A detail
-    /// playing its exit is a separate window and does not hold the list.
+    /// The list's own input gate (its animation must have settled). A
+    /// detail is a separate window: its entry or exit does not hold the list,
+    /// so a press can close a detail still entering.
     pub fn accepts_input(self) -> bool {
         self.clock() >= 9.0
             && self.exit_bits.is_none()
             && self.scroll.is_none()
             && self.page_bits.is_none()
-            && self
-                .detail_bits
-                .is_none_or(|clock| f32::from_bits(clock) >= 9.0)
             && f32::from_bits(self.move_bits) <= 0.0
     }
     pub fn tick(&mut self, delta: f32) {
@@ -189,6 +208,8 @@ impl PersonalList {
             self.detail_exit_bits.unwrap_or(u32::MAX),
             self.detail_exit_older_bits.unwrap_or(u32::MAX),
             self.page_bits.unwrap_or(u32::MAX),
+            self.detail_exit_entries[0],
+            self.detail_exit_entries[1],
         ] {
             fold(value);
         }
@@ -546,21 +567,18 @@ impl World {
             // it plays OK unless only directions or Triangle were pressed
             // (& 0xEF0F).
             if pressed & !pad::R3 != 0 {
-                list.detail_bits = None;
-                list.detail_exit_older_bits = list.detail_exit_bits.take();
-                list.detail_exit_bits = Some(0);
-                list.detail_serials = [0, list.detail_serials[0], list.detail_serials[1]];
+                list.close_detail();
                 if pressed & 0xef0f != 0 {
                     sounds.push(CampSound::Ok);
                 }
             }
         } else {
-            // The Skills list (Cross, Circle) and the Commands list (Circle,
+            // The Skills list (confirm, cancel) and the Commands list (cancel,
             // Square, L1/R1) are else-if chains on the new press that return
             // before their fits guards and L2/R2. The camp scroll pages eight
             // skills or nine commands, and the camp cursor then pages on the
             // repeat word (`directions`) after the press unless it stopped the
-            // window or rebuilt the points. A warning Cross keeps the page.
+            // window or rebuilt the points. A warning confirm keeps the page.
             let bound = list.count >= if list.skills { 8 } else { 9 };
             let slot = list.selected.saturating_sub(list.top);
             // Up at the top point and Down at the bottom point scroll a row
@@ -573,8 +591,8 @@ impl World {
             } else {
                 crate::message::list_navigation::shoulder_page_bound(bound, pressed, directions)
             };
-            let (pushed, kept) = if list.skills && pressed & pad::CROSS != 0 {
-                // Cross passes the cursor row's id, which is 0 on an empty
+            let (pushed, kept) = if list.skills && pressed & pad::confirm_button() != 0 {
+                // Confirm passes the cursor row's id, which is 0 on an empty
                 // list (ids zeroed, one cursor point kept); the swap returns 1
                 // for it too.
                 let id = list.ids[usize::from(list.selected).min(list.ids.len() - 1)];
@@ -597,7 +615,7 @@ impl World {
                         (true, true)
                     }
                 }
-            } else if pressed & pad::CIRCLE != 0 {
+            } else if pressed & pad::cancel_button() != 0 {
                 list.exit_bits = Some(0);
                 sounds.push(CampSound::Cancel);
                 (true, false)

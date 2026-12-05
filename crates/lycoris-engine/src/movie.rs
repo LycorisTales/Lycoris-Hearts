@@ -117,11 +117,11 @@ impl MovieInput {
         Self { buttons }
     }
 
-    /// The pad's repeat word and 0x6008, which is Cross, Circle or Start,
-    /// stops a skippable movie.
+    /// Start in the pad's repeat word stops a skippable movie; Cross and
+    /// Circle do not, so a menu press cannot skip one by accident.
     #[must_use]
     pub const fn skip_pressed(self) -> bool {
-        self.buttons & (PAD_START | PAD_CIRCLE | PAD_CROSS) != 0
+        self.buttons & PAD_START != 0
     }
 }
 

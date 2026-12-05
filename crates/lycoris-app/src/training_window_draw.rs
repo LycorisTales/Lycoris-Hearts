@@ -76,19 +76,13 @@ pub fn draw_training_pooled(
     let Some(base) = page.member(revise(320)) else {
         return Ok(());
     };
-    let clock = if state.phase == TrainingPhase::Active {
-        f32::MAX
-    } else {
-        state.phase_clock()
+    // Deleted, the list's exit plays on from where its entry stood.
+    let entry = match state.phase {
+        TrainingPhase::Active => f32::MAX,
+        TrainingPhase::Exiting => state.exit_entry(),
+        _ => state.phase_clock(),
     };
-    let mut setup = animated_setup(
-        page,
-        base,
-        revise(322),
-        revise(324),
-        clock,
-        state.phase == TrainingPhase::Exiting,
-    );
+    let mut setup = animated_setup(page, base, revise(322), revise(324), entry, false);
     if let Some(old_first) = state.scroll_from {
         if let Some(reset) = page.member(revise(326)) {
             setup = reset.clone();
@@ -98,12 +92,35 @@ pub fn draw_training_pooled(
             replay_paf_animation(&mut setup, animation, state.scroll_clock());
         }
     }
+    // Deleted mid-scroll, the exit plays on from the scrolled pose.
+    if state.phase == TrainingPhase::Exiting
+        && let Some(exit) = page.member(revise(324))
+    {
+        replay_paf_animation(&mut setup, exit, state.phase_clock());
+    }
+    // After a held scroll the list's end PAF sets its whole pose again.
+    if state.exit_scroll_end().is_some()
+        && let Some(end) = page.member(revise(326))
+    {
+        setup = end.clone();
+    }
     let prims = primitives(&setup);
     let shift = page.setup_offset(revise(320), widescreen);
     let mut seq = CARD_FIRST_SEQUENCE + 0x20000;
     for object in [1, 2, 3, 4, 5, 6, 7, 54] {
         draw_select_primitive(items, images, page, &setup, object, shift, &mut seq)?;
     }
+    crate::item_window_draw::draw_list_scroll_hand(
+        items,
+        images,
+        page,
+        &setup,
+        1,
+        29,
+        &state.hand,
+        shift,
+        &mut seq,
+    )?;
     let mut runs = Vec::<CardRun>::new();
     for (object, id) in [(52, u16::from(state.weapon)), (53, 0)] {
         let bytes = packet(id)?;
@@ -202,7 +219,11 @@ pub fn draw_training_pooled(
             }
         }
     }
-    if state.phase == TrainingPhase::Active {
+    // Deleted by the frame-out, the list keeps the cursor's point through its
+    // exit, until it is destroyed; then only the hand is left.
+    let exiting = state.phase == TrainingPhase::Exiting;
+    let point_kept = exiting && !cursor.is_some_and(|c| c.hand.alone());
+    if state.phase == TrainingPhase::Active || point_kept {
         let cursor_row = if let Some(old_first) = state.scroll_from {
             if state.first > old_first { 9 } else { 0 }
         } else {

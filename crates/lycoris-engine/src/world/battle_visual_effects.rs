@@ -2393,6 +2393,7 @@ impl World {
                     id: sound,
                     packed: 0x80000000,
                     positional: false,
+                    in_world: true,
                     spatial: None,
                     params: audio::SeParams {
                         p5: 0,
@@ -2463,6 +2464,7 @@ impl World {
                         id: 0x7f,
                         packed: 0x80000000,
                         positional: false,
+                        in_world: true,
                         spatial: None,
                         params: audio::SeParams {
                             p5: 0,

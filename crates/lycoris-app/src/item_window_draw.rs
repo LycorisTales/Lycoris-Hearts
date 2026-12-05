@@ -117,20 +117,22 @@ impl CampCardPage {
             132, 133, 134, 135, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 94, 95, 96, 97, 98,
             99, 110, 111, 112, 113, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 150, 151,
             152, 153, 154, 155, 10, 11, 12, 13, 14, 15, 22, 23, 70, 71, 72, 73, 74, 75, 106, 107,
-            170, 171, 172, 173, 174, 175, 234, 236, 240, 242, 244, 362, 364, 365, 388, 390, 394,
-            396, 398, 400, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203,
-            204, 205, 206, 207, 208, 209, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330,
-            331, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285,
-            286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 410, 411, 412,
-            413, 414, 415, 462, 463, 464, 465, 466, 467, 456, 457, 458, 459, 460, 461, 474, 475,
-            476, 477, 478, 479, 430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 441, 442,
-            443, 444, 445, 446, 447, 448, 449, 450, 451, 452, 453, 454, 455,
+            170, 171, 172, 173, 174, 175, 234, 236, 240, 242, 244, 246, 248, 250, 252, 360, 362,
+            364, 365, 388, 390, 394, 396, 398, 400, 190, 191, 192, 193, 194, 195, 196, 197, 198,
+            199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 320, 321, 322, 323, 324, 325,
+            326, 327, 328, 329, 330, 331, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280,
+            281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297,
+            298, 299, 410, 411, 412, 413, 414, 415, 462, 463, 464, 465, 466, 467, 456, 457, 458,
+            459, 460, 461, 474, 475, 476, 477, 478, 479, 430, 431, 432, 433, 434, 435, 436, 437,
+            438, 439, 440, 441, 442, 443, 444, 445, 446, 447, 448, 449, 450, 451, 452, 453, 454,
+            455,
             // The gift warning and the event item caution, with their wide
             // members.
             350, 351, 352, 353, 354, 355, 468, 469, 470, 471, 472, 473,
             // The shop info switch window (setup 0xA0, exit 0xA4) and its
             // change icon (pair 0x18C/0x190).
-            160, 161, 164, 165, 397, 401,
+            160, 161, 164, 165, 397, 401, // The list scroll hand and its two moves.
+            340, 342, 344,
         ] {
             if !members.iter().any(|(held, _)| *held == id)
                 && let Some(member) = archive.member(usize::from(id), &paf::Limits::default())?
@@ -150,6 +152,20 @@ impl CampCardPage {
                 {
                     members.push((id, member));
                 }
+            }
+        }
+        // Every other member too, so each window finds the PAFs it plays.
+        for id in 0..kods.count {
+            let Ok(id) = u16::try_from(id) else {
+                break;
+            };
+            if members.iter().any(|(held, _)| *held == id) {
+                continue;
+            }
+            if let Some(member) = archive.member(usize::from(id), &paf::Limits::default())?
+                && member.duration != u16::MAX
+            {
+                members.push((id, member));
             }
         }
         if members.is_empty() {
@@ -458,13 +474,14 @@ pub fn lay_camp_card_for_display_pooled(
     let setup = page
         .member(art.setup_paf)
         .ok_or_else(|| other(format!("camp PAF member {} is absent", art.setup_paf)))?;
-    let setup = animated_setup(
+    let (entry_clock, exit_clock) = card_clocks(card);
+    let setup = animated_setup_from(
         page,
         setup,
         art.entry_paf,
         art.exit_paf,
-        card.clock(),
-        card.exiting,
+        entry_clock,
+        exit_clock,
     );
     let setup = &setup;
     let prims = primitives(setup);
@@ -818,6 +835,38 @@ pub(crate) fn animated_setup(
     composed
 }
 
+/// [`animated_setup`] for a window that can be deleted mid-entry: its entry
+/// replays to `entry_clock` (where it stood when deleted) and its exit, once
+/// it plays, from that pose.
+pub(crate) fn animated_setup_from(
+    page: &CampCardPage,
+    setup: &paf::Paf,
+    entry: u16,
+    exit: u16,
+    entry_clock: f32,
+    exit_clock: Option<f32>,
+) -> paf::Paf {
+    let mut composed = setup.clone();
+    if let Some(animation) = page.member(entry) {
+        replay_paf_animation(&mut composed, animation, entry_clock);
+    }
+    if let Some(clock) = exit_clock
+        && let Some(animation) = page.member(exit)
+    {
+        replay_paf_animation(&mut composed, animation, clock);
+    }
+    composed
+}
+
+/// A card's `(entry, exit)` clocks for [`animated_setup_from`].
+fn card_clocks(card: &lycoris_engine::message::camp_windows::CampCardState) -> (f32, Option<f32>) {
+    if card.exiting {
+        (card.entry_clock(), Some(card.clock()))
+    } else {
+        (card.clock(), None)
+    }
+}
+
 /// Replay reached commands over an existing PAF pool, retaining each object's
 /// authored movement/colour rather than treating the animation as a new setup.
 pub(crate) fn replay_paf_animation(composed: &mut paf::Paf, animation: &paf::Paf, clock: f32) {
@@ -859,18 +908,53 @@ pub fn draw_camp_card(
     let Some(setup) = page.member(art.setup_paf) else {
         return Ok(CampCardQuads::default());
     };
-    let setup = animated_setup(
+    let (entry_clock, exit_clock) = card_clocks(card);
+    let mut setup = animated_setup_from(
         page,
         setup,
         art.entry_paf,
         art.exit_paf,
-        card.clock(),
-        card.exiting,
+        entry_clock,
+        exit_clock,
     );
+    crate::party_window_decor::compose_list_select(page, &mut setup, card, layout.widescreen);
     let setup = &setup;
     let prims = primitives(setup);
     let mut quads = CampCardQuads::default();
     let mut sequence = CARD_FIRST_SEQUENCE + card.window * 256 + u32::from(card.variant) * 1024;
+
+    // The leave prompt Yes deleted is gone: only the camp cursor is left,
+    // without its line.
+    if card.cursor_only {
+        if let Some(target) = prims.get(6 + usize::from(card.confirm_cursor)) {
+            let before = items.len();
+            draw_select_cursor(
+                items,
+                images,
+                page,
+                target,
+                layout.slide,
+                &mut sequence,
+                cursor,
+                false,
+            )?;
+            quads.cursor += items.len() - before;
+        }
+        return Ok(quads);
+    }
+    if let Some(hand) = card.list_hand.as_ref().filter(|_| card.visible) {
+        draw_list_scroll_hand(
+            items,
+            images,
+            page,
+            setup,
+            1,
+            13,
+            hand,
+            layout.slide,
+            &mut sequence,
+        )?;
+    }
 
     // ---- the plate primitives, straight from the PAF ------------------------
     let hidden = paf_draw::PrimitiveOverride {
@@ -953,10 +1037,17 @@ pub fn draw_camp_card(
         (Some(law::PartyPanel::Friends), law::PartyFocus::Friends) => {
             Some(law::PARTY_SELECT_FIRST_TARGET + card.cursor_row)
         }
-        (Some(law::PartyPanel::Confirm), law::PartyFocus::Confirm) => Some(7 + card.confirm_cursor),
+        (Some(law::PartyPanel::Confirm), law::PartyFocus::Confirm)
+            if !card.prompt_deleted || card.prompt_held =>
+        {
+            Some(7 + card.confirm_cursor)
+        }
         _ => None,
     };
-    if let Some(target) = cursor_target.and_then(|object| prims.get(usize::from(object) - 1)) {
+    // A deleted panel keeps the cursor's point until its exit ends.
+    if !cursor.is_some_and(|c| c.hand.alone())
+        && let Some(target) = cursor_target.and_then(|object| prims.get(usize::from(object) - 1))
+    {
         let before = items.len();
         draw_select_cursor(
             items,
@@ -1865,6 +1956,13 @@ pub fn draw_item_select_pooled(
         state.phase_clock()
     };
     let exiting = state.phase == ItemSelectPhase::Exiting;
+    // The list's windows (its panels, bag count and money too): a frame-out
+    // stops each entry where it stood and the exit plays on from there.
+    let (entry_clock, exit_clock) = if exiting {
+        (state.exit_entry(), Some(clock))
+    } else {
+        (clock, None)
+    };
     let revise = |id: u16| {
         if widescreen && page.member(id + 1).is_some_and(|p| p.duration != u16::MAX) {
             id + 1
@@ -1872,27 +1970,63 @@ pub fn draw_item_select_pooled(
             id
         }
     };
-    let Some(setup) = page.member(revise(setup_id)) else {
+    let Some(base) = page.member(revise(setup_id)) else {
         return Ok(());
     };
-    let setup = animated_setup(
-        page,
-        setup,
-        revise(entry_id),
-        revise(exit_id),
-        clock,
-        exiting,
-    );
+    // The list's pool: its entry, then the last scroll end's settle and a
+    // playing row scroll, then its exit.
+    let mut setup = base.clone();
+    let mut replay = |id: u16, at: f32| {
+        if let Some(animation) = page.member(revise(id)) {
+            replay_paf_animation(&mut setup, animation, at);
+        }
+    };
+    // The shop list deleted by its Circle plays its own exit; once that ends
+    // it no longer draws while the other windows wait for the frame-out.
+    let list_shown = state.list_shown();
+    let (list_entry, list_exit) = match state.list_exit() {
+        Some((exit, entry)) => (entry, Some(exit)),
+        None => (entry_clock, exit_clock),
+    };
+    replay(entry_id, list_entry);
+    let exit_settle = state.exit_settle_clock();
+    if let Some([_, _, settle]) = state.scroll_pafs() {
+        if let Some(at) = state
+            .scroll_settle_clock()
+            .filter(|_| exit_settle.is_none())
+        {
+            replay(settle, at);
+        }
+        if state.scroll_paf != 0 {
+            replay(state.scroll_paf, state.scroll_clock());
+        }
+    }
+    if let Some(at) = list_exit {
+        replay(exit_id, at);
+    }
+    // A held scroll's settle plays once the exit has ended.
+    if let (Some([_, _, settle]), Some(at)) = (state.scroll_pafs(), exit_settle) {
+        replay(settle, at);
+    }
     let prims = primitives(&setup);
     let shift = page.setup_offset(revise(setup_id), widescreen);
     let mut seq = CARD_FIRST_SEQUENCE + 0x10000;
     let mut runs = Vec::<CardRun>::new();
     // Only the two frame layers and heading rule are static artwork. The
     // remaining authored slots belong to icons, messages, numbers and cursors.
-    for object in [1, 2, if shop { 66 } else { 39 }] {
+    for object in [1, 2, if shop { 66 } else { 39 }]
+        .into_iter()
+        .filter(|_| list_shown)
+    {
         draw_select_primitive(items, images, page, &setup, object, shift, &mut seq)?;
     }
-    let headings: Vec<(usize, u16)> = if shop {
+    if list_shown && let Some(hand) = state.scroll_hand.as_ref() {
+        let first = if state.scroll_hand_reset { 20 } else { 11 };
+        draw_list_scroll_hand(items, images, page, &setup, 1, first, hand, shift, &mut seq)?;
+    }
+    let headings: Vec<(usize, u16)> = if !list_shown {
+        Vec::new()
+    } else if shop {
         vec![
             (67, if state.subtype == 9 { 61 } else { 58 }),
             (68, 59),
@@ -1919,9 +2053,29 @@ pub fn draw_item_select_pooled(
             pool(FieldWindowKey::ItemList, object),
         )?;
     }
-    for (row, item) in state.rows.iter().skip(state.first).take(8).enumerate() {
+    // While a scroll waits the rows keep the old top; a row scroll's arriving
+    // row is a ninth row on objects 20 (name), 11 (icon), 38 and 47 (numbers),
+    // 56 (equipped badge) and 65 (marker). Only the scroll fades those in: the
+    // setup and the settle leave them transparent, so at rest none is drawn.
+    let top = state.scroll_from.unwrap_or(state.first);
+    let incoming = state
+        .scroll_row()
+        .and_then(|index| state.rows.get(index))
+        .filter(|item| item.item != 0)
+        .map(|item| (8usize, item));
+    for (row, item) in state
+        .rows
+        .iter()
+        .skip(top)
+        .take(if list_shown { 8 } else { 0 })
+        .enumerate()
+        .chain(incoming.filter(|_| list_shown))
+    {
         let object = 12 + row;
         let name_pool = pool(FieldWindowKey::ItemList, object);
+        // The present's arriving count keeps its template colour and hides
+        // a zero for the gramophone.
+        let arriving = row == 8;
         if item.item == 0 {
             // The label is the screen row's label word (0x19 for type 6's
             // stop entry).
@@ -1975,19 +2129,14 @@ pub fn draw_item_select_pooled(
             {
                 draw_select_icon(items, images, page, primitive, icon, shift, &mut seq)?;
             }
-            if let Some(primitive) = prims.get(29 + row) {
+            if let Some(primitive) = prims.get(29 + row).filter(|_| {
+                !(arriving && !shop && item.count == 0 && state.kind == ItemSelectKind::Gramophone)
+            }) {
                 // The count's colour is 0x80000000, or 0x80282828 for a row
                 // that cannot be received.
                 let mut primitive = *primitive;
-                if !shop {
-                    primitive.colour = number_colour(
-                        primitive.colour,
-                        if item.enabled {
-                            0x8000_0000
-                        } else {
-                            0x8028_2828
-                        },
-                    );
+                if shop || !arriving {
+                    primitive.colour = number_colour(primitive.colour, row_number_colour(item));
                 }
                 let primitive = &primitive;
                 draw_select_number(
@@ -2006,6 +2155,10 @@ pub fn draw_item_select_pooled(
                 )?;
             }
             if shop && let Some(primitive) = prims.get(38 + row) {
+                let primitive = &CardPrimitive {
+                    colour: number_colour(primitive.colour, row_number_colour(item)),
+                    ..*primitive
+                };
                 draw_select_number(
                     items,
                     images,
@@ -2022,12 +2175,23 @@ pub fn draw_item_select_pooled(
                 )?;
             }
 
+            if shop && shop_equipped_badge(state.subtype, item) {
+                draw_select_primitive(items, images, page, &setup, 48 + row, shift, &mut seq)?;
+            }
             if shop && item.owned_marker {
                 draw_select_primitive(items, images, page, &setup, 57 + row, shift, &mut seq)?;
             }
         }
     }
-    if !state.rows.is_empty() && state.focus == ItemSelectFocus::List && state.detail.is_none() {
+    // A deleted list keeps the cursor's point through its exit, until it is
+    // destroyed; then only the hand is left.
+    let point_kept = !cursor.is_some_and(|c| c.hand.alone());
+    if list_shown
+        && point_kept
+        && !state.rows.is_empty()
+        && state.focus == ItemSelectFocus::List
+        && state.detail.is_none()
+    {
         let row = state.cursor.saturating_sub(state.first).min(7);
 
         if let Some(target) = prims.get(20 + row) {
@@ -2044,18 +2208,33 @@ pub fn draw_item_select_pooled(
     let info_id = if shop { 82 } else { 30 };
     // After an R1 the live panel replays its own entry, and the replaced one
     // plays its exit.
+    // Each window the frame-out deleted is destroyed once its own exit ends.
+    let gone = |exit: u16, at: f32| {
+        page.member(revise(exit))
+            .is_some_and(|member| at >= f32::from(member.duration))
+    };
     let panel_paf = |setup: u16,
                      entry: u16,
                      exit: u16,
                      panel: Option<item_select::ShopPanel>,
                      leaving: bool| {
+        if !leaving && exiting && gone(exit, clock) {
+            return None;
+        }
         let base = page.member(revise(setup))?;
         Some(match panel {
-            None => animated_setup(page, base, revise(entry), revise(exit), clock, exiting),
+            None => animated_setup_from(
+                page,
+                base,
+                revise(entry),
+                revise(exit),
+                entry_clock,
+                exit_clock,
+            ),
             Some(panel) if leaving => {
                 let mut composed = base.clone();
                 if let Some(animation) = page.member(revise(entry)) {
-                    replay_paf_animation(&mut composed, animation, f32::MAX);
+                    replay_paf_animation(&mut composed, animation, panel.entry());
                 }
                 if let Some(animation) = page.member(revise(exit)) {
                     replay_paf_animation(&mut composed, animation, panel.clock());
@@ -2158,8 +2337,50 @@ pub fn draw_item_select_pooled(
         }
     }
 
-    if shop && let Some(money) = page.member(revise(130)) {
-        let money = animated_setup(page, money, revise(132), revise(134), clock, exiting);
+    // The bag count window: objects 1..3 are artwork, object 4 shows the
+    // current character's possession slots out of 100.
+    if shop
+        && !(exiting && gone(item_select::SHOP_BAG_COUNT_EXIT, clock))
+        && let Some(bag) = page.member(revise(item_select::SHOP_BAG_COUNT_SETUP))
+    {
+        let bag = animated_setup_from(
+            page,
+            bag,
+            revise(item_select::SHOP_BAG_COUNT_ENTRY),
+            revise(item_select::SHOP_BAG_COUNT_EXIT),
+            entry_clock,
+            exit_clock,
+        );
+        let bag_shift = page.setup_offset(revise(item_select::SHOP_BAG_COUNT_SETUP), widescreen);
+        for object in [1, 2, 3] {
+            draw_select_primitive(items, images, page, &bag, object, bag_shift, &mut seq)?;
+        }
+        if let (Some(count), Some(primitive)) = (state.carried_count, primitives(&bag).get(3)) {
+            draw_select_number_with(
+                items,
+                images,
+                page,
+                primitive,
+                i64::from(count),
+                3,
+                Some(100),
+                bag_shift,
+                &mut seq,
+            )?;
+        }
+    }
+    if shop
+        && !(exiting && gone(134, clock))
+        && let Some(money) = page.member(revise(130))
+    {
+        let money = animated_setup_from(
+            page,
+            money,
+            revise(132),
+            revise(134),
+            entry_clock,
+            exit_clock,
+        );
         let money_shift = page.setup_offset(revise(130), widescreen);
         for object in [1, 2, 4] {
             draw_select_primitive(items, images, page, &money, object, money_shift, &mut seq)?;
@@ -2178,6 +2399,20 @@ pub fn draw_item_select_pooled(
         }
     }
     let modal_clock = state.focus_clock();
+    // A live ask's entry clock, or a deleted one's stopped entry and its exit.
+    let modal_clocks = |departing: bool| {
+        if departing {
+            (
+                state
+                    .outgoing_values
+                    .map_or(f32::MAX, |values| values.entry()),
+                Some(state.outgoing_focus_clock()),
+            )
+        } else {
+            // The frame-out deletes the live ask too.
+            (modal_clock, exiting.then_some(clock))
+        }
+    };
     // Opening copies the selected price object's anchor once. The count card
     // does not inherit later movement of the list during a window exit.
     let quantity_targets = if shop {
@@ -2209,12 +2444,16 @@ pub fn draw_item_select_pooled(
         if !quantity_visible {
             continue;
         }
-        let quantity_clock = if departing {
-            state.outgoing_focus_clock()
-        } else if state.focus == ItemSelectFocus::Confirm {
-            f32::MAX
+        // The count card's entry runs on under the price ask; deleted, its
+        // exit plays on from where the entry stood.
+        let (quantity_entry, quantity_exit) = if departing {
+            (
+                outgoing.map_or(f32::MAX, |values| values.quantity_entry()),
+                Some(state.outgoing_focus_clock()),
+            )
         } else {
-            modal_clock
+            // The frame-out deletes the live count card too.
+            (state.quantity_clock(), exiting.then_some(clock))
         };
         let (visible_row, quantity_value, unit_price, money_value, tens) = if departing {
             let values = outgoing.expect("departing quantity has retained values");
@@ -2237,14 +2476,16 @@ pub fn draw_item_select_pooled(
         // The departing card keeps its digit, but no count PAF replays on it.
         let count =
             (!departing && state.count_paf != 0).then(|| (state.count_paf, state.count_clock()));
-        if let Some(quantity) = page.member(revise(110)) {
-            let mut quantity = animated_setup(
+        if !quantity_exit.is_some_and(|at| gone(116, at))
+            && let Some(quantity) = page.member(revise(110))
+        {
+            let mut quantity = animated_setup_from(
                 page,
                 quantity,
                 revise(112),
                 revise(116),
-                quantity_clock,
-                departing,
+                quantity_entry,
+                quantity_exit,
             );
             // The PAF animations move the live objects: the Left PAF's offset
             // stays while the cursor is on the tens point, Right undoes it,
@@ -2288,6 +2529,7 @@ pub fn draw_item_select_pooled(
                 }
 
                 if !departing
+                    && point_kept
                     && state.focus == ItemSelectFocus::Quantity
                     && let Some(target) = primitives(&quantity).get(3)
                 {
@@ -2297,14 +2539,16 @@ pub fn draw_item_select_pooled(
                 }
             }
         }
-        if let Some(subtotal) = page.member(revise(150)) {
-            let subtotal = animated_setup(
+        if !quantity_exit.is_some_and(|at| gone(154, at))
+            && let Some(subtotal) = page.member(revise(150))
+        {
+            let subtotal = animated_setup_from(
                 page,
                 subtotal,
                 revise(152),
                 revise(154),
-                quantity_clock,
-                departing,
+                quantity_entry,
+                quantity_exit,
             );
             let subtotal_prims = primitives(&subtotal);
             let offset = page.setup_offset(revise(150), widescreen);
@@ -2356,18 +2600,17 @@ pub fn draw_item_select_pooled(
         } else {
             42
         };
-        if let Some(confirm) = page.member(revise(id)) {
-            let confirm = animated_setup(
+        let (entry_clock, exit_clock) = modal_clocks(departing);
+        if !exit_clock.is_some_and(|at| gone(id + 4, at))
+            && let Some(confirm) = page.member(revise(id))
+        {
+            let confirm = animated_setup_from(
                 page,
                 confirm,
                 revise(id + 2),
                 revise(id + 4),
-                if departing {
-                    state.outgoing_focus_clock()
-                } else {
-                    modal_clock
-                },
-                departing,
+                entry_clock,
+                exit_clock,
             );
             let confirm_prims = primitives(&confirm);
             let offset = page.setup_offset(revise(id), widescreen);
@@ -2401,7 +2644,10 @@ pub fn draw_item_select_pooled(
                 )?;
             }
             let object = if state.confirm_yes { 7 } else { 8 };
-            if !departing && let Some(target) = confirm_prims.get(object - 1) {
+            if !departing
+                && point_kept
+                && let Some(target) = confirm_prims.get(object - 1)
+            {
                 draw_select_cursor(items, images, page, target, offset, &mut seq, cursor, true)?;
             }
         }
@@ -2416,18 +2662,17 @@ pub fn draw_item_select_pooled(
             continue;
         }
 
-        if let Some(equip) = page.member(revise(410)) {
-            let equip = animated_setup(
+        let (entry_clock, exit_clock) = modal_clocks(departing);
+        if !exit_clock.is_some_and(|at| gone(414, at))
+            && let Some(equip) = page.member(revise(410))
+        {
+            let equip = animated_setup_from(
                 page,
                 equip,
                 revise(412),
                 revise(414),
-                if departing {
-                    state.outgoing_focus_clock()
-                } else {
-                    modal_clock
-                },
-                departing,
+                entry_clock,
+                exit_clock,
             );
             let equip_prims = primitives(&equip);
             let offset = page.setup_offset(revise(410), widescreen);
@@ -2447,7 +2692,10 @@ pub fn draw_item_select_pooled(
                 )?;
             }
             let object = if state.confirm_yes { 7 } else { 8 };
-            if !departing && let Some(target) = equip_prims.get(object - 1) {
+            if !departing
+                && point_kept
+                && let Some(target) = equip_prims.get(object - 1)
+            {
                 draw_select_cursor(items, images, page, target, offset, &mut seq, cursor, true)?;
             }
         }
@@ -2463,13 +2711,18 @@ pub fn draw_item_select_pooled(
                 .member(revise(exit_id))
                 .is_some_and(|member| clock >= f32::from(member.duration));
         if !exit_done && let Some(base) = page.member(revise(setup_id)) {
-            let setup = animated_setup(
+            // Closed, its exit plays on from where its entry stood.
+            let setup = animated_setup_from(
                 page,
                 base,
                 revise(entry_id),
                 revise(exit_id),
-                clock,
-                exiting,
+                if exiting {
+                    state.warning_entry()
+                } else {
+                    clock
+                },
+                exiting.then_some(clock),
             );
             let prims = primitives(&setup);
             let offset = page.setup_offset(revise(setup_id), widescreen);
@@ -2513,7 +2766,17 @@ pub fn draw_item_select_pooled(
                 replay_paf_animation(&mut switch, animation, switch_clock);
             }
             let offset = page.setup_offset(revise(item_select::SHOP_SINFO_SWITCH_PAF), widescreen);
+            // Object 1 only marks where the change icon goes: the PAF leaves it
+            // hidden, so it draws no still copy under the moving icon.
+            let authored = switch.evaluate(0.0, [0, 0]);
             for object in 1..=primitives(&switch).len() {
+                if authored
+                    .primitives
+                    .get(object - 1)
+                    .is_some_and(|primitive| primitive.hidden(paf::SEED_ATTRIBUTE))
+                {
+                    continue;
+                }
                 draw_select_primitive(items, images, page, &switch, object, offset, &mut seq)?;
             }
             let (icon_setup, icon_loop) = item_select::SHOP_SINFO_ICON_PAFS;
@@ -2530,7 +2793,15 @@ pub fn draw_item_select_pooled(
                     anchor.position[0].saturating_add(offset[0]),
                     anchor.position[1].saturating_add(offset[1]),
                 ];
+                let authored = icon.evaluate(0.0, [0, 0]);
                 for object in 1..=primitives(&icon).len() {
+                    if authored
+                        .primitives
+                        .get(object - 1)
+                        .is_some_and(|primitive| primitive.hidden(paf::SEED_ATTRIBUTE))
+                    {
+                        continue;
+                    }
                     draw_select_primitive(items, images, page, &icon, object, translate, &mut seq)?;
                 }
             }
@@ -2604,7 +2875,8 @@ pub fn draw_event_item_replacement_pooled(
             id
         }
     };
-    for incoming in [false, true] {
+    // The lists are destroyed once their exits have ended.
+    for incoming in [false, true].into_iter().filter(|_| !state.finished) {
         let id = if incoming { 446 } else { 430 };
         let (base_id, tracks) = state.list_pafs(incoming);
         let Some(base) = page.member(revise(base_id)) else {
@@ -2621,6 +2893,19 @@ pub fn draw_event_item_replacement_pooled(
         let shift = page.setup_offset(revise(id), widescreen);
         for object in [1, 2] {
             draw_select_primitive(items, images, page, &setup, object, shift, &mut seq)?;
+        }
+        if !incoming {
+            draw_list_scroll_hand(
+                items,
+                images,
+                page,
+                &setup,
+                1,
+                11,
+                &state.owned_hand,
+                shift,
+                &mut seq,
+            )?;
         }
         let list = if incoming {
             FieldWindowKey::EvNewItemList
@@ -2768,7 +3053,11 @@ pub fn draw_event_item_replacement_pooled(
             Phase::Owned if !incoming => Some(21 + usize::from(state.owned_cursor) - first),
             _ => None,
         };
-        if let Some(p) = cursor_object.and_then(|o| prims.get(o - 1)) {
+        // The deleted lists keep the cursor's point until their exits end;
+        // then only the hand is left.
+        if !cursor.is_some_and(|c| c.hand.alone())
+            && let Some(p) = cursor_object.and_then(|o| prims.get(o - 1))
+        {
             draw_select_cursor(items, images, page, p, shift, &mut seq, cursor, true)?;
         }
         if incoming
@@ -2780,13 +3069,13 @@ pub fn draw_event_item_replacement_pooled(
     }
 
     if let Some(base) = page.member(revise(462)) {
-        let setup = animated_setup(
+        let setup = animated_setup_from(
             page,
             base,
             revise(464),
             revise(466),
-            state.panel_clock(),
-            state.exiting,
+            state.panel_entry(),
+            state.exiting.then(|| state.panel_clock()),
         );
         let prims = primitives(&setup);
         let shift = page.setup_offset(revise(462), widescreen);
@@ -2833,21 +3122,24 @@ pub fn draw_event_item_replacement_pooled(
             continue;
         }
         if let Some(base) = page.member(revise(id)) {
-            let setup = animated_setup(
+            // A deleted window's exit plays on from where its entry stood.
+            let (entry_clock, exit_clock) = match id {
+                474 if state.confirm_closing => {
+                    (state.confirm_entry(), Some(state.confirm_clock()))
+                }
+                474 => (state.confirm_clock(), None),
+                _ => (
+                    state.panel_entry(),
+                    state.exiting.then(|| state.panel_clock()),
+                ),
+            };
+            let setup = animated_setup_from(
                 page,
                 base,
                 revise(id + 2),
                 revise(id + 4),
-                if id == 474 {
-                    state.confirm_clock()
-                } else {
-                    state.panel_clock()
-                },
-                if id == 474 {
-                    state.confirm_closing
-                } else {
-                    state.exiting
-                },
+                entry_clock,
+                exit_clock,
             );
             let prims = primitives(&setup);
             let shift = page.setup_offset(revise(id), widescreen);
@@ -2889,13 +3181,18 @@ pub fn draw_event_item_replacement_pooled(
                 .member(revise(exit_id))
                 .is_some_and(|member| clock >= f32::from(member.duration));
         if !exit_done && let Some(base) = page.member(revise(setup_id)) {
-            let setup = animated_setup(
+            // Closed, its exit plays on from where its entry stood.
+            let setup = animated_setup_from(
                 page,
                 base,
                 revise(entry_id),
                 revise(exit_id),
-                clock,
-                exiting,
+                if exiting {
+                    state.caution_entry()
+                } else {
+                    clock
+                },
+                exiting.then_some(clock),
             );
             let prims = primitives(&setup);
             let shift = page.setup_offset(revise(setup_id), widescreen);
@@ -2964,13 +3261,18 @@ pub fn draw_party_sort_type(
     let Some(base) = page.member(revise(setup_id)) else {
         return Ok(());
     };
-    let setup = animated_setup(
+    // Deleted, its exit plays on from where its entry stood.
+    let setup = animated_setup_from(
         page,
         base,
         revise(entry_id),
         revise(exit_id),
-        state.clock(),
-        state.exiting,
+        if state.exiting {
+            state.entry_clock()
+        } else {
+            state.clock()
+        },
+        state.exiting.then(|| state.clock()),
     );
     let prims = primitives(&setup);
     let offset = page.setup_offset(revise(setup_id), widescreen);
@@ -3449,6 +3751,71 @@ fn draw_shop_param(
     Ok(())
 }
 
+/// A list's scroll hand: the archive's hand base + 4, with base and base + 2
+/// replayed while it moves (340..344 here, 360..364 in the camp archive),
+/// placed 10 left of the list window's right edge and level with its first
+/// row; the first row's quarter height lifts it.
+const HAND_BASE: u16 = 340;
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_list_scroll_hand(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &CampCardPage,
+    list: &paf::Paf,
+    window_index: usize,
+    first_index: usize,
+    state: &lycoris_engine::world::camp_equipment::EquipmentScrollHand,
+    shift: [i16; 2],
+    seq: &mut u32,
+) -> io::Result<()> {
+    let x = f32::from_bits(state.x_bits);
+    if x == -42.0 {
+        return Ok(());
+    }
+    let (Some(base), Some(cursor)) = (page.member(HAND_BASE + 4), page.member(2)) else {
+        return Ok(());
+    };
+    let mut hand = base.clone();
+    if state.animation != 4
+        && let Some(animation) = page.member(HAND_BASE + u16::from(state.animation))
+    {
+        replay_paf_animation(&mut hand, animation, f32::from_bits(state.clock_bits) % 4.0);
+    }
+    let list_prims = primitives(list);
+    let (Some(window), Some(first)) = (list_prims.get(window_index), list_prims.get(first_index))
+    else {
+        return Ok(());
+    };
+    let position = [
+        (f32::from(window.position[0]) + f32::from(window.size[0]) * window.scale[0] - 10.0 + x)
+            .trunc() as i16,
+        (f32::from(first.position[1])
+            - (((f32::from(first.size[1]) * first.scale[1]) as i32) >> 2) as f32
+            + f32::from_bits(state.y_bits))
+        .trunc() as i16,
+    ];
+    // The hand takes the window cursor's alpha, as the equipment hand does.
+    let alpha = cursor
+        .evaluate(0.0, [0, 0])
+        .primitives
+        .first()
+        .and_then(|primitive| primitive.colours)
+        .map_or(0x8000_0000, |colours| colours[0] & 0xff00_0000);
+    let mut pool = hand.evaluate(0.0, [0, 0]);
+    let Some(sprite) = pool.primitives.get_mut(1) else {
+        return Ok(());
+    };
+    sprite.position = Some(position);
+    if let Some(colours) = sprite.colours.as_mut() {
+        for colour in colours {
+            *colour = (*colour & 0x00ff_ffff) | alpha;
+        }
+    }
+    sprite.depth = Some(window.depth + 2);
+    draw_select_primitive(items, images, page, &pool.snapshot(), 2, shift, seq)
+}
+
 pub(crate) fn draw_select_primitive(
     items: &mut Vec<OverlayItem>,
     images: &mut Vec<OverlayImage>,
@@ -3642,6 +4009,25 @@ pub(crate) fn number_colour(template: u32, colour: u32) -> u32 {
     }
 }
 
+/// The colour a list row writes to its numbers: grey for a row that cannot
+/// be taken.
+#[must_use]
+pub(crate) const fn row_number_colour(row: &item_select::ItemSelectRow) -> u32 {
+    if row.enabled {
+        0x8000_0000
+    } else {
+        0x8028_2828
+    }
+}
+
+/// Whether a shop row shows its equipped badge (objects 48 to 56, over the
+/// icon). Only the sale list shows it, and a sale row is disabled exactly
+/// when its item is equipped.
+#[must_use]
+pub(crate) const fn shop_equipped_badge(subtype: u8, row: &item_select::ItemSelectRow) -> bool {
+    subtype == 9 && !row.enabled
+}
+
 /// A number, or a `value/maximum` pair with `fraction_max`.
 #[allow(clippy::too_many_arguments)]
 fn draw_select_number_with(
@@ -3769,20 +4155,26 @@ pub(crate) fn draw_select_cursor(
     if show_line && !cursor.moving() {
         draw_select_line(items, images, page, target, shift, seq, cursor.line_clock())?;
     }
-    if let Some(hand) = page.member(2)
-        && let Some(p) = primitives(hand).first()
-    {
+    if let Some(setup) = page.member(lycoris_engine::cursor_orbit::CARD_CURSOR_SETUP_PAF) {
+        let hand = crate::camp_cursor_draw::card_hand(
+            setup,
+            page.member(lycoris_engine::cursor_orbit::CARD_CURSOR_DELETE_PAF),
+            cursor,
+        );
+        let Some(p) = primitives(&hand).into_iter().next() else {
+            return Ok(());
+        };
         let hand_shift = [
             position[0].wrapping_sub(p.position[0]),
             position[1].wrapping_sub(p.position[1]),
         ];
-        draw_select_primitive(items, images, page, hand, 1, hand_shift, seq)?;
+        draw_select_primitive(items, images, page, &hand, 1, hand_shift, seq)?;
         // The caller applies the family's widescreen conversion once to all
         // composed quads. The orbit sits one depth behind the hand.
         crate::cursor_orbit_draw::draw(
             items,
             &cursor.orbit.orbit,
-            select_priority(p).saturating_add(1),
+            select_priority(&p).saturating_add(1),
             lycoris_render::view::DisplayMode::FourThree,
             seq,
         );

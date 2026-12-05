@@ -504,10 +504,10 @@ impl Draw<'_, '_> {
                     )?;
                 }
                 ResultDrawValue::Face { character, variant } => {
+                    // A character without a portrait leaves the face sprite
+                    // empty; the rest of the window still draws.
                     if self.source.faces.icon(*character, *variant)?.is_none() {
-                        return Err(invalid(format!(
-                            "Results face {character}/{variant} absent"
-                        )));
+                        continue;
                     }
                     let start = self.items.len();
                     camp_dynamic_draw::draw_face_icon(

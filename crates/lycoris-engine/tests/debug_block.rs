@@ -177,3 +177,44 @@ fn a_confirm_presses_the_button_the_running_script_decides_with() {
     state.press_input(WindowInput::Down, false);
     assert_eq!(state.edge, pad::bit::UP | pad::bit::DOWN);
 }
+
+#[test]
+fn circle_confirm_moves_the_menus_and_the_script_table() {
+    use lycoris_engine::message::WindowInput;
+
+    lycoris_engine::pad::set_confirm_layout(true, false);
+    // Windows read Circle as confirm and Cross as cancel.
+    assert_eq!(
+        pad::window_input_from_words(pad::bit::CIRCLE, 0, None),
+        Some(WindowInput::Confirm)
+    );
+    assert_eq!(
+        pad::window_input_from_words(pad::bit::CROSS, 0, None),
+        Some(WindowInput::Cancel)
+    );
+    // The script table's confirm and cancel entries follow; 2 and 3 do not.
+    let table = pad::button_table();
+    assert_eq!(table[..4], [0x2000, 0x4000, 0x2000, 0x4000]);
+    // Logical bit 0 (confirm) now tests Circle.
+    assert!(pad::evaluate(0x0002_0000, 1, 0, pad::bit::CIRCLE, false, false, false).result);
+    assert!(!pad::evaluate(0x0002_0000, 1, 0, pad::bit::CROSS, false, false, false).result);
+    // With no decision polled, a confirm presses Circle.
+    let mut state = pad::PadState::default();
+    state.begin_run();
+    state.press_input(WindowInput::Confirm, false);
+    assert_eq!(state.edge, pad::bit::CIRCLE);
+    // The map windows close with Cross and jump with L1 or R1.
+    assert_eq!(
+        lycoris_engine::pad::map_buttons(),
+        (
+            lycoris_engine::pad::CROSS,
+            lycoris_engine::pad::L1 | lycoris_engine::pad::R1
+        )
+    );
+    // A disc that confirms with Circle: Swap turns it back to Cross.
+    lycoris_engine::pad::set_confirm_layout(false, true);
+    assert_eq!(lycoris_engine::pad::confirm_button(), pad::bit::CIRCLE);
+    lycoris_engine::pad::set_confirm_layout(true, true);
+    assert_eq!(lycoris_engine::pad::confirm_button(), pad::bit::CROSS);
+    assert_eq!(pad::button_table(), pad::BUTTON_TABLE);
+}

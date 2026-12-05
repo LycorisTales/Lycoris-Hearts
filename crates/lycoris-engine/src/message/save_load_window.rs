@@ -223,23 +223,25 @@ impl SaveLoadWindow {
 
         let sound = match &before.0 {
             State::Confirm { .. } | State::CompletedLoad { .. }
-                if input.pressed & PAD_CONFIRM != 0 =>
+                if input.pressed & crate::pad::confirm_button() != 0 =>
             {
                 Some(Sound::Decide)
             }
             State::Confirm { .. } | State::CompletedLoad { .. }
-                if input.pressed & PAD_CANCEL != 0 =>
+                if input.pressed & crate::pad::cancel_button() != 0 =>
             {
                 Some(Sound::Cancel)
             }
-            State::Select if input.pressed & PAD_CONFIRM != 0 => {
+            State::Select if input.pressed & crate::pad::confirm_button() != 0 => {
                 Some(if self.state == State::Select {
                     Sound::Warning
                 } else {
                     Sound::Decide
                 })
             }
-            State::Select if input.pressed & PAD_CANCEL != 0 => Some(Sound::Cancel),
+            State::Select if input.pressed & crate::pad::cancel_button() != 0 => {
+                Some(Sound::Cancel)
+            }
             State::Select if (before.1, before.2) != (self.selected, self.first) => {
                 Some(Sound::Cursor)
             }
@@ -263,7 +265,7 @@ impl SaveLoadWindow {
         };
         match self.state.clone() {
             State::Select => {
-                if input.pressed & PAD_CONFIRM != 0 {
+                if input.pressed & crate::pad::confirm_button() != 0 {
                     let kind = self.slots[usize::from(self.selected - 1)];
                     let action = match (self.mode, kind) {
                         (_, SlotKind::Damaged) | (Mode::Load, SlotKind::Empty) => return Ok(None),
@@ -284,7 +286,7 @@ impl SaveLoadWindow {
                             yes: action == Confirmation::Load,
                         }
                     };
-                } else if input.pressed & PAD_CANCEL != 0 {
+                } else if input.pressed & crate::pad::cancel_button() != 0 {
                     if self.mode == Mode::Save && !self.saved {
                         self.state = State::Confirm {
                             action: Confirmation::ExitUnsaved,
@@ -316,9 +318,9 @@ impl SaveLoadWindow {
             }
             State::CompletedLoad { mut choice } => {
                 // Confirm is tested before cancel; either one closes.
-                if input.pressed & PAD_CONFIRM != 0 {
+                if input.pressed & crate::pad::confirm_button() != 0 {
                     self.state = State::CompletedLoadClosing { choice };
-                } else if input.pressed & PAD_CANCEL != 0 {
+                } else if input.pressed & crate::pad::cancel_button() != 0 {
                     self.state = State::CompletedLoadClosing {
                         choice: LoadChoice::Cancel,
                     };
@@ -345,9 +347,9 @@ impl SaveLoadWindow {
                 }
             }
             State::Confirm { action, mut yes } => {
-                if input.pressed & PAD_CONFIRM != 0 {
+                if input.pressed & crate::pad::confirm_button() != 0 {
                     self.state = State::ConfirmClosing { action, yes };
-                } else if input.pressed & PAD_CANCEL != 0 {
+                } else if input.pressed & crate::pad::cancel_button() != 0 {
                     self.state = State::ConfirmClosing { action, yes: false };
                 } else if navigation & PAD_UP != 0 {
                     yes = true;
@@ -378,8 +380,8 @@ impl SaveLoadWindow {
             }
             State::Success | State::Error(_) => {
                 let cancel_enabled = self.mode == Mode::Save && self.state == State::Success;
-                if input.pressed & PAD_CONFIRM != 0
-                    || (cancel_enabled && input.pressed & PAD_CANCEL != 0)
+                if input.pressed & crate::pad::confirm_button() != 0
+                    || (cancel_enabled && input.pressed & crate::pad::cancel_button() != 0)
                 {
                     return self.finish_notice();
                 }

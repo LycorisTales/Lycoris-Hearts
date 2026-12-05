@@ -277,8 +277,8 @@ fn camp_restart_drops_a_frame_in_still_waiting_for_the_window() -> io::Result<()
 /// Analyze's Start only creates the window and its Restart does nothing. A
 /// FrameIn or FrameOut before the window has loaded waits, stopped or not;
 /// the Init Run pauses the battle menu, and the first Run after loading takes
-/// the waiting FrameOut. The status answers only shown and stopped, and a
-/// second FrameOut does nothing.
+/// the waiting FrameOut, after which no child window is left and the window
+/// ends. The status answers only shown and stopped.
 #[test]
 fn analyze_frame_messages_follow_the_base_window() -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
@@ -311,15 +311,12 @@ fn analyze_frame_messages_follow_the_base_window() -> io::Result<()> {
     analysis.stage = WindowStage::Loaded;
     world.run_battle_analysis_window(&mut NoAssets, pad, 1.0, None)?;
     assert!(world.battle.presentation.analysis_pause.is_none());
-    let analysis = world.battle.presentation.analysis.as_mut().unwrap();
-    assert_eq!(analysis.frame, WindowFrame::Out);
-    assert_eq!(analysis.result, -1);
-    analysis.result = 0;
+    // The frame-out Run leaves no child windows, so the window process ends;
+    // a second FrameOut finds nothing.
+    assert!(world.battle.presentation.analysis.is_none());
+    assert_eq!(world.battle.presentation.analysis_result, -1);
     world.battle_window_message(4, 12)?;
-    assert_eq!(
-        world.battle.presentation.analysis.as_ref().unwrap().result,
-        0
-    );
+    assert!(world.battle.presentation.analysis.is_none());
     Ok(())
 }
 

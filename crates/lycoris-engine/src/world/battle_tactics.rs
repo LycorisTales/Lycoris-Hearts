@@ -198,6 +198,7 @@ impl TacticsPresentationHost for TacticsBridge<'_> {
                         id,
                         packed: 0,
                         positional: false,
+                        in_world: false,
                         spatial: None,
                         params: audio::SeParams {
                             p5: 0,

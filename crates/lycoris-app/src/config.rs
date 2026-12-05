@@ -257,6 +257,39 @@ impl AudioSettings {
     }
 }
 
+/// Whether a game draws upscaled textures, preparing them first if need be.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UpscaledTextures {
+    #[default]
+    Off,
+    On,
+}
+
+impl UpscaledTextures {
+    /// The value the settings file carries.
+    #[must_use]
+    pub const fn setting(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    #[must_use]
+    pub const fn enabled(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "on" | "true" | "1" => Some(Self::On),
+            "off" | "false" | "0" => Some(Self::Off),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DepthOfFieldSetting {
     #[default]
@@ -453,6 +486,58 @@ impl SavePlaceNames {
     }
 }
 
+/// Whether the Data Feed serves progress to apps, and to which devices.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DataFeedSetting {
+    #[default]
+    Off,
+    ThisDevice,
+    LocalNetwork,
+}
+
+impl DataFeedSetting {
+    /// The value the settings file carries.
+    #[must_use]
+    pub const fn setting(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::ThisDevice => "this_device",
+            Self::LocalNetwork => "local_network",
+        }
+    }
+
+    #[must_use]
+    pub const fn on(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    /// Whether other devices on the local network may connect.
+    #[must_use]
+    pub const fn network(self) -> bool {
+        matches!(self, Self::LocalNetwork)
+    }
+
+    /// The row the setting shows as selected: Off, This Device, Local Network.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Off => 0,
+            Self::ThisDevice => 1,
+            Self::LocalNetwork => 2,
+        }
+    }
+
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "off" => Some(Self::Off),
+            "this_device" => Some(Self::ThisDevice),
+            "local_network" => Some(Self::LocalNetwork),
+            _ => None,
+        }
+    }
+}
+
 /// Settings persisted beside the recent-source list.
 ///
 /// [`Default`] is written out rather than derived because two rows default to
@@ -466,6 +551,8 @@ pub struct AppSettings {
     /// Minification anti-aliasing for ordinary 3-D map and actor materials.
     /// `Console` is the GS's own `TEX1 MXL = 0` sampling and the default.
     pub texture_filtering: crate::materials::TextureFiltering,
+    /// Draw the textures upscaled for the loaded game, once prepared.
+    pub upscaled_textures: UpscaledTextures,
 
     pub depth_of_field: DepthOfFieldSetting,
     /// Draw the event letterbox (obi) bands over the picture.
@@ -481,6 +568,7 @@ pub struct AppSettings {
     pub message_font: crate::live_message::MessageFontRequest,
     /// The save and load lists' place line.
     pub save_place_names: SavePlaceNames,
+    pub data_feed: DataFeedSetting,
     file: Option<PathBuf>,
     /// Canonical values at load/save time, used to merge only this editor's
     /// changes into a file another settings presentation may have updated.
@@ -496,6 +584,7 @@ impl PartialEq for AppSettings {
             && self.dialogue_mode == other.dialogue_mode
             && self.texture_filter == other.texture_filter
             && self.texture_filtering == other.texture_filtering
+            && self.upscaled_textures == other.upscaled_textures
             && self.depth_of_field == other.depth_of_field
             && self.black_bars == other.black_bars
             && self.anti_aliasing == other.anti_aliasing
@@ -505,6 +594,7 @@ impl PartialEq for AppSettings {
             && self.message_font.cell_scale == other.message_font.cell_scale
             && self.message_font.path == other.message_font.path
             && self.save_place_names == other.save_place_names
+            && self.data_feed == other.data_feed
     }
 }
 
@@ -515,12 +605,14 @@ impl Default for AppSettings {
             dialogue_mode: lycoris_engine::game_state::DialogueMode::VoiceAndText,
             texture_filter: crate::materials::TextureFilter::default(),
             texture_filtering: crate::materials::TextureFiltering::default(),
+            upscaled_textures: UpscaledTextures::default(),
             depth_of_field: DepthOfFieldSetting::default(),
             black_bars: true,
             anti_aliasing: AntiAliasing::default(),
             resolution: Resolution::default(),
             message_font: crate::live_message::MessageFontRequest::default(),
             save_place_names: SavePlaceNames::default(),
+            data_feed: DataFeedSetting::default(),
             file: None,
             baseline: None,
             session_overrides: BTreeSet::new(),
@@ -542,12 +634,14 @@ impl AppSettings {
                 dialogue_mode: lycoris_engine::game_state::DialogueMode::VoiceAndText,
                 texture_filter: crate::materials::TextureFilter::default(),
                 texture_filtering: crate::materials::TextureFiltering::default(),
+                upscaled_textures: UpscaledTextures::default(),
                 depth_of_field: DepthOfFieldSetting::default(),
                 black_bars: true,
                 anti_aliasing: AntiAliasing::default(),
                 resolution: Resolution::default(),
                 message_font: crate::live_message::MessageFontRequest::default(),
                 save_place_names: SavePlaceNames::default(),
+                data_feed: DataFeedSetting::default(),
                 file: None,
                 baseline: None,
                 session_overrides: BTreeSet::new(),
@@ -560,12 +654,14 @@ impl AppSettings {
             dialogue_mode: lycoris_engine::game_state::DialogueMode::VoiceAndText,
             texture_filter: crate::materials::TextureFilter::default(),
             texture_filtering: crate::materials::TextureFiltering::default(),
+            upscaled_textures: UpscaledTextures::default(),
             depth_of_field: DepthOfFieldSetting::default(),
             black_bars: true,
             anti_aliasing: AntiAliasing::default(),
             resolution: Resolution::default(),
             message_font: crate::live_message::MessageFontRequest::default(),
             save_place_names: SavePlaceNames::default(),
+            data_feed: DataFeedSetting::default(),
             status: format!("settings: {}", file.display()),
             file: Some(file.clone()),
             baseline: None,
@@ -581,12 +677,14 @@ impl AppSettings {
                 result.dialogue_mode = settings.dialogue_mode;
                 result.texture_filter = settings.texture_filter;
                 result.texture_filtering = settings.texture_filtering;
+                result.upscaled_textures = settings.upscaled_textures;
                 result.depth_of_field = settings.depth_of_field;
                 result.black_bars = settings.black_bars;
                 result.anti_aliasing = settings.anti_aliasing;
                 result.resolution = settings.resolution;
                 result.message_font = settings.message_font;
                 result.save_place_names = settings.save_place_names;
+                result.data_feed = settings.data_feed;
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => result.status = format!("settings unreadable: {error}"),
@@ -746,6 +844,11 @@ impl AppSettings {
             "texture_filtering = {}",
             self.texture_filtering.setting()
         )?;
+        writeln!(
+            handle,
+            "upscaled_textures = {}",
+            self.upscaled_textures.setting()
+        )?;
         writeln!(handle, "depth_of_field = {}", self.depth_of_field.setting())?;
         writeln!(
             handle,
@@ -777,6 +880,7 @@ impl AppSettings {
             "save_place_names = {}",
             self.save_place_names.setting()
         )?;
+        writeln!(handle, "data_feed = {}", self.data_feed.setting())?;
         handle.flush()
     }
 }
@@ -788,12 +892,14 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
     let mut dialogue_mode = lycoris_engine::game_state::DialogueMode::VoiceAndText;
     let mut texture_filter = crate::materials::TextureFilter::default();
     let mut texture_filtering = crate::materials::TextureFiltering::default();
+    let mut upscaled_textures = UpscaledTextures::default();
     let mut depth_of_field = DepthOfFieldSetting::default();
     let mut black_bars = true;
     let mut anti_aliasing = AntiAliasing::default();
     let mut resolution = Resolution::default();
     let mut message_font = crate::live_message::MessageFontRequest::default();
     let mut save_place_names = SavePlaceNames::default();
+    let mut data_feed = DataFeedSetting::default();
     let mut legacy_second_track = false;
     let mut legacy_device_2 = None;
     let mut legacy_voice_source_2 = None;
@@ -906,6 +1012,11 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
                     texture_filtering = parsed;
                 }
             }
+            "upscaled_textures" => {
+                if let Some(parsed) = UpscaledTextures::parse(value) {
+                    upscaled_textures = parsed;
+                }
+            }
             "depth_of_field" => {
                 if let Some(parsed) = DepthOfFieldSetting::parse(value) {
                     depth_of_field = parsed;
@@ -949,6 +1060,11 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
                     save_place_names = parsed;
                 }
             }
+            "data_feed" => {
+                if let Some(parsed) = DataFeedSetting::parse(value) {
+                    data_feed = parsed;
+                }
+            }
             // Retired keys, among them the old movie-decoder rows
             // (`movie_decoder`, `movie_decoder_path_name`,
             // `movie_decoder_executable`) and the old SAC table overrides
@@ -974,12 +1090,14 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
         dialogue_mode,
         texture_filter,
         texture_filtering,
+        upscaled_textures,
         depth_of_field,
         black_bars,
         anti_aliasing,
         resolution,
         message_font,
         save_place_names,
+        data_feed,
         file: None,
         baseline: None,
         session_overrides: BTreeSet::new(),

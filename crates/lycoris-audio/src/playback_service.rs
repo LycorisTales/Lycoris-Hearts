@@ -400,6 +400,7 @@ pub fn session_request(kind: &EngineAudioRequestKind) -> Option<AudioRequestKind
             positional,
             spatial,
             params,
+            ..
         } => AudioRequestKind::Se(AudioRequest::PlaySe(PlaySe {
             bank,
             id,
@@ -3146,6 +3147,7 @@ impl AudioPlaybackService {
         let host = Arc::new(HostAudioState::default());
         let shared = Shared {
             host: Arc::clone(&host),
+            haptic_owner: crate::haptic_tap::HapticTap::shared().owner(),
             cell: Arc::clone(&cell),
             counters: Arc::clone(&counters),
             unsupported: Arc::clone(&unsupported),
@@ -3273,6 +3275,8 @@ impl Drop for AudioPlaybackService {
 
 struct Shared {
     host: Arc<HostAudioState>,
+    /// This service's writes into the process's haptic tap.
+    haptic_owner: u64,
     cell: Arc<ClockCell>,
     counters: Arc<Counters>,
     unsupported: Arc<Mutex<Option<crate::timeline::UnsupportedAudioEffect>>>,
@@ -4968,6 +4972,8 @@ where
 
     let mut scratch = vec![0i16; block_frames * 2];
     let mut block: Vec<StereoFrame> = vec![[0i16; 2]; block_frames];
+    // The block's world-sound share, kept with it until it is accepted.
+    let mut felt: Vec<i16> = Vec::with_capacity(block_frames * 2);
     // Each recording lane's scratch and block, allocated only when the lane
     // exists.
     let mut scratch_secondary: [Vec<i16>; RECORDING_LANES] = std::array::from_fn(|lane| {
@@ -5728,8 +5734,10 @@ where
         }
 
         if let Some(frames) = pending {
+            let felt_start = sink.cursor();
             let submitted = sink.submit(sink.generation(), &block[..frames])?;
             if submitted.accepted() {
+                write_felt(shared, sink.generation(), felt_start, &felt);
                 for (lane, (pcm, submit)) in
                     block_secondary.iter().zip(submit_secondary).enumerate()
                 {
@@ -6064,6 +6072,8 @@ where
                 .fetch_add(1, Ordering::Relaxed);
             account_block(shared, &report);
             copy_block(&scratch, report.frames, &mut block);
+            felt.clear();
+            felt.extend_from_slice(timeline.felt_share());
             for ((lane_scratch, lane_block), submit) in scratch_secondary
                 .iter()
                 .zip(&mut block_secondary)
@@ -6097,6 +6107,7 @@ where
                 .cursor()
                 .saturating_sub(sink.consumed_timeline_sample());
             let submit_started = probe.on().then(Instant::now);
+            let felt_start = sink.cursor();
             let submitted = sink.submit(sink.generation(), &block[..report.frames])?;
             se_output_probe.output(
                 &report,
@@ -6128,6 +6139,7 @@ where
                 || timeline.bgm_consumer_probe(),
             );
             if submitted.accepted() {
+                write_felt(shared, sink.generation(), felt_start, &felt);
                 for (lane, (pcm, submit)) in
                     block_secondary.iter().zip(submit_secondary).enumerate()
                 {
@@ -6515,6 +6527,13 @@ fn producer_wait_stalled(missing_before: u64, missing_now: u64) -> bool {
     missing_now > missing_before
 }
 
+/// Hand an accepted block's world-sound share to the haptic tap.
+fn write_felt(shared: &Shared, generation: u64, start: u64, felt: &[i16]) {
+    if !felt.is_empty() {
+        crate::haptic_tap::HapticTap::shared().write(shared.haptic_owner, generation, start, felt);
+    }
+}
+
 fn publish_clock<K: BlockSink>(
     config: &ServiceConfig,
     shared: &Shared,
@@ -6544,6 +6563,13 @@ fn publish_clock<K: BlockSink>(
         .logical_sample(consumed.saturating_sub(delay_frames))
         .max(*monotonic);
     *monotonic = playback;
+    crate::haptic_tap::HapticTap::shared().playhead(
+        shared.haptic_owner,
+        sink.generation(),
+        consumed.saturating_sub(delay_frames),
+        matches!(state, ServiceState::Running),
+        config.timeline_rate,
+    );
     let callback_device_frames = sink.frames_per_callback();
     let callback_timeline_frames = if sink.device_rate() == 0 {
         0

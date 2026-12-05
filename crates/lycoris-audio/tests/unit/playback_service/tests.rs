@@ -3,6 +3,7 @@ use super::*;
 fn voice_test_shared() -> Shared {
     Shared {
         host: Arc::new(HostAudioState::default()),
+        haptic_owner: 0,
         cell: Arc::new(ClockCell::default()),
         counters: Arc::new(Counters::default()),
         unsupported: Arc::new(Mutex::new(None)),

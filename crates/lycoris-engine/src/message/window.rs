@@ -1251,13 +1251,15 @@ impl MessageBoxWindow {
     }
 
     /// The one arm the message box takes from the real pad words. The
-    /// single-button box (kind 1) tests new-press Cross alone. The choice box
+    /// single-button box (kind 1) tests new-press confirm alone. The choice box
     /// tests repeat Up only above row 0, else repeat Down only above the last
-    /// row, else new-press Cross, else new-press Circle when flag bit 2 allows
+    /// row, else new-press confirm, else new-press cancel when flag bit 2 allows
     /// it.
     fn pad_action(&self, pressed: u16, repeated: u16) -> Option<WindowInput> {
         match self.kind {
-            box_kind::PLAIN => (pressed & pad::CONFIRM != 0).then_some(WindowInput::Confirm),
+            box_kind::PLAIN => {
+                (pressed & crate::pad::confirm_button() != 0).then_some(WindowInput::Confirm)
+            }
             box_kind::CHOICE => {
                 if repeated & pad::UP != 0 && self.cursor > 0 {
                     Some(WindowInput::Up)
@@ -1266,9 +1268,9 @@ impl MessageBoxWindow {
                     && u32::from(self.cursor) + 1 < self.rows
                 {
                     Some(WindowInput::Down)
-                } else if pressed & pad::CONFIRM != 0 {
+                } else if pressed & crate::pad::confirm_button() != 0 {
                     Some(WindowInput::Confirm)
-                } else if pressed & pad::CANCEL != 0 && self.cancelable() {
+                } else if pressed & crate::pad::cancel_button() != 0 && self.cancelable() {
                     Some(WindowInput::Cancel)
                 } else {
                     None
@@ -2194,7 +2196,7 @@ pub struct WindowCursor {
 
     pub held_list_line: Option<HeldListLine>,
     /// The cursor has a current point and stands off the screen, so the camp
-    /// cursor drops a new Cross from both pad words.
+    /// cursor drops a new confirm from both pad words.
     pub offscreen: bool,
 }
 

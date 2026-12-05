@@ -235,7 +235,8 @@ impl SaveLoadPage {
         let mut members = BTreeMap::new();
         let mut aliases = BTreeMap::new();
         for id in [
-            2u16, 4, 6, 8, 10, 12, 30, 32, 34, 40, 42, 44, 46, 48, 50, 60, 62, 64, 80, 82, 84,
+            2u16, 4, 6, 8, 10, 12, 30, 32, 34, 40, 42, 44, 46, 48, 50, 60, 62, 64, 70, 72, 74, 76,
+            80, 82, 84,
         ] {
             members.insert(
                 id,
@@ -729,8 +730,15 @@ fn location_place(
         |laid| {
             let slots = page_slots(laid, laid.drawn, PLACE_BANK);
             let local = name.asset.local_tiles.as_deref();
+            // With upscaled textures the runs kept from when the name was
+            // laid may be the tiles drawn while their fields were not ready.
+            let kept = |atlases: &NameAtlases| {
+                atlases.slots == slots
+                    && (crate::upscaled::active().is_none()
+                        || atlases.images.iter().all(|image| image.sdf.is_some()))
+            };
             match (&name.atlases, raster) {
-                (Some(atlases), None) if atlases.slots == slots => {
+                (Some(atlases), None) if kept(atlases) => {
                     Ok((atlases.set.clone(), atlases.images.clone()))
                 }
                 (_, None) => build_chunked_atlases(font, local, &slots),
@@ -1288,6 +1296,9 @@ pub struct SaveLoadVisualState {
     scroll_clock: f32,
     scroll_paused: bool,
     scroll_changed: bool,
+    /// The save/load IO wait marker: its clock, and whether its end pose
+    /// shows. It goes when the result message does.
+    wait_marker: Option<(f32, bool)>,
     clocks: AnimationClocks,
     phase: Option<u8>,
     settled: bool,
@@ -1350,6 +1361,12 @@ impl SaveLoadVisualState {
         if self.phase.is_none() {
             self.clocks = AnimationClocks::default();
         }
+        self.wait_marker = match (phase, self.wait_marker) {
+            (3, Some((clock, false))) => Some((clock + delta_frames, false)),
+            (3, _) => Some((0.0, false)),
+            (4, Some((clock, _))) => Some((clock, true)),
+            _ => None,
+        };
         if self.phase != Some(phase) {
             if phase == 1 && self.phase == Some(0) {
                 self.clocks.list = 0.0;
@@ -1970,6 +1987,38 @@ fn draw_visuals(
     mode: DisplayMode,
     sequence: &mut u32,
 ) -> io::Result<()> {
+    if let Some((clock, ended)) = state.wait_marker {
+        // Setup 70 plays loops 72 and 74 together; the end pose is 76.
+        let mut marker = page.members[&70].clone();
+        if ended {
+            item_window_draw::replay_paf_animation(&mut marker, &page.members[&76], 0.0);
+        } else {
+            for id in [72, 74] {
+                let track = &page.members[&id];
+                let period = f32::from(track.duration.max(1));
+                item_window_draw::replay_paf_animation(&mut marker, track, clock % period);
+            }
+        }
+        let prims = item_window_draw::primitives(&marker);
+        if let Some(sprite) = prims.get(1) {
+            let offset = page.offset(70, mode);
+            draw_object(
+                items,
+                images,
+                page,
+                &marker,
+                1,
+                [
+                    f32::from(sprite.position[0]) + f32::from(offset[0]),
+                    f32::from(sprite.position[1]) + f32::from(offset[1]),
+                ],
+                None,
+                None,
+                mode,
+                sequence,
+            )?;
+        }
+    }
     if let Some((_, _, target, offset)) = selected_target(page, window, clocks, mode)? {
         let feather_depth = page.members[&2]
             .evaluate(0.0, [0, 0])

@@ -3343,6 +3343,10 @@ pub struct World {
     /// the camera's own window, across and down ([`World::set_view_extent`]).
     /// Checkpoints leave it with the live host session.
     pub(crate) view_extent: [f32; 2],
+    /// Host choice, not game state: Circle confirms and Cross cancels in
+    /// windows and menus ([`World::set_confirm_swapped`]). Checkpoints leave
+    /// it with the live host session.
+    pub(crate) confirm_swapped: bool,
     pub application: application::ApplicationTasks,
     pub game_mode: game_mode::GameMode,
     pub(crate) camp_cursor_layout: Option<Arc<camp_cursor_layout::CampCursorLayout>>,
@@ -3810,6 +3814,7 @@ impl World {
             camp_save: false,
             global_friend_exp: None,
             view_extent: [1.0; 2],
+            confirm_swapped: false,
             application: application::ApplicationTasks::default(),
             game_mode: game_mode::GameMode::default(),
             camp_technique_costs: std::collections::BTreeMap::new(),
@@ -12535,15 +12540,39 @@ impl World {
         if !self.field_active {
             return;
         }
-        for request in self
-            .messages
-            .windows
-            .take_save_load_bgm_requests(self.audio.bgm_playing_bank)
+        let mut requests = Vec::new();
+        if let Some(bank) = self.audio.save_load_resume
+            && !self.save_load_bank_fading(bank)
         {
+            self.audio.save_load_resume = None;
+            requests.push(audio::AudioRequestKind::BgmPlay { bank });
+        }
+        requests.extend(
+            self.messages
+                .windows
+                .take_save_load_bgm_requests(self.audio.bgm_playing_bank),
+        );
+        for request in requests {
+            // Leaving the page before its pause fade ends would lose the
+            // music: the replay waits for the fade to stop the bank.
+            if let audio::AudioRequestKind::BgmPlay { bank } = request
+                && self.save_load_bank_fading(bank)
+            {
+                self.audio.save_load_resume = Some(bank);
+                continue;
+            }
             self.audio.apply(&request);
             self.push_audio_request(request);
             self.audio.last_request_tick = Some(self.tick);
         }
+    }
+
+    /// Whether `bank` is still the active bank while paused: its pause fade
+    /// has not stopped it yet.
+    fn save_load_bank_fading(&self, bank: i32) -> bool {
+        self.audio.native_bgm.as_ref().is_some_and(|controller| {
+            controller.playing() == bank && controller.bank(bank).is_some_and(|bank| bank.paused)
+        })
     }
 
     fn window_send(
@@ -12994,6 +13023,7 @@ impl World {
                 id: u32::from(request.id),
                 packed: 0,
                 positional: false,
+                in_world: false,
                 spatial: None,
                 params: audio::SeParams {
                     p5: 0,
@@ -13267,6 +13297,7 @@ impl World {
             None => ([0; 5], 0, Vec::new(), Vec::new(), 0),
         };
         let mut param_facts = None;
+        let mut carried_count = None;
         let (item_select_rows, item_select_money) = if let (
             Some((subtype, variant, characters)),
             Some(seed),
@@ -13317,6 +13348,12 @@ impl World {
                     .people
                     .get(customer)
                     .map(|person| shop_param_facts(person, &table, &rows))
+                    .transpose()?;
+                carried_count = seed
+                    .state
+                    .people
+                    .get(u32::from(seed.state.config.current_character()))
+                    .map(|person| crate::message::item_select_data::carried_count(&table, person))
                     .transpose()?;
                 crate::message::item_select_data::set_collection_markers(
                     &mut rows,
@@ -13404,6 +13441,7 @@ impl World {
             .windows
             .set_item_select_rows(&item_select_rows, item_select_money);
         self.messages.windows.set_shop_param_facts(param_facts);
+        self.messages.windows.set_shop_carried_count(carried_count);
         self.messages
             .windows
             .set_friend_dictionary_rows(&dictionary_rows);
@@ -13751,6 +13789,7 @@ impl World {
                 id: request.id,
                 packed: 0,
                 positional: false,
+                in_world: false,
                 spatial: None,
                 params: audio::SeParams {
                     p5: 0,
@@ -14136,6 +14175,16 @@ impl World {
     /// `file_read_runs` is the disc read a file sound waits for before it
     /// plays.
     fn push_audio_request_read(&mut self, kind: AudioRequestKind, file_read_runs: u64) {
+        // A later music request replaces a held save/load replay.
+        if matches!(
+            kind,
+            audio::AudioRequestKind::BgmSet { .. }
+                | audio::AudioRequestKind::BgmPlay { .. }
+                | audio::AudioRequestKind::BgmStop { .. }
+                | audio::AudioRequestKind::BgmPause { .. }
+        ) {
+            self.audio.save_load_resume = None;
+        }
         if let AudioRequestKind::SeStop { key, mask, fade } = kind {
             self.audio.spatial.stop(key, mask, fade, self.tick);
         }

@@ -157,6 +157,7 @@ impl World {
                 self.battle.scene_environment = None;
                 self.battle.scene_environment_colour = None;
                 self.battle.scene_time_flag = 0;
+                self.pop_scene_lights(true);
                 return;
             }
             SaveEnvironment::BattleCharacters => {
@@ -1002,7 +1003,7 @@ impl BattleHost<'_> {
                 self.world.push_audio_request(audio::AudioRequestKind::BgmSet { bank: 1, music: u32::from(*number), volume: 0x61a8, field_08: 0, field_0c: 0, flags: 0 });
                 self.world.push_audio_request(audio::AudioRequestKind::BgmPlay { bank: 1 });
             }
-            E::PlaySe { bank, number } => self.world.push_audio_request(audio::AudioRequestKind::SePlay { bank: *bank as i32, id: *number, packed: 0x5000_0000, positional: false, spatial: None, params: audio::SeParams { p5: 0, p6: 0x70, p7: 0x40, p8: 0 } }),
+            E::PlaySe { bank, number } => self.world.push_audio_request(audio::AudioRequestKind::SePlay { bank: *bank as i32, id: *number, packed: 0x5000_0000, positional: false, in_world: false, spatial: None, params: audio::SeParams { p5: 0, p6: 0x70, p7: 0x40, p8: 0 } }),
             E::FadeOutAllSe => self.world.push_audio_request(audio::AudioRequestKind::SeStop { key: 0, mask: 0, fade: 0 }),
             E::DeleteBackgroundData(slot) => {
                 // An attached primary map owns every mode 3 script, including

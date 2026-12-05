@@ -17,6 +17,7 @@ fn play(packed: u32) -> NativeSePlay {
         id: 1,
         packed,
         positional: false,
+        in_world: true,
         spatial: None,
         reverb: 0,
         params: SeParams {
