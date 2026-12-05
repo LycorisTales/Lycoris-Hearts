@@ -71,23 +71,42 @@ for candidate in docker podman; do
 done
 [[ -n "$engine" ]] || die "docker or podman is needed"
 
+# Rootless engines map the container's root to the host user already, so files
+# the container creates are owned correctly and a chown would hand them to a
+# sub-uid instead.
+rootless() {
+    case "$engine" in
+        podman) [[ "$(podman info --format '{{.Host.Security.Rootless}}' 2> /dev/null)" == "true" ]] ;;
+        docker) docker info --format '{{.SecurityOptions}}' 2> /dev/null | grep -q rootless ;;
+    esac
+}
+chown_back=1
+if rootless; then chown_back=0; fi
+
 log "Building in $image with $engine"
+# --platform: only x86-64 is packaged, so an Arm host must run the amd64 image.
+# :Z relabels the repository for SELinux hosts and does nothing elsewhere.
 # shellcheck disable=SC2016
-"$engine" run --rm \
+"$engine" run --rm --platform linux/amd64 \
     -v "$ROOT:/src:Z" -w /src \
     -v lycoris-linux-cargo:/cache/cargo \
     -v lycoris-linux-rustup:/cache/rustup \
     -v lycoris-linux-target:/cache/target \
     -e CARGO_HOME=/cache/cargo -e RUSTUP_HOME=/cache/rustup \
     -e CARGO_TARGET_DIR=/cache/target \
-    -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+    -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e CHOWN_BACK="$chown_back" \
     ${MAX_GLIBC:+-e MAX_GLIBC="$MAX_GLIBC"} \
     "$image" bash -c '
         set -euo pipefail
+        # Hand the generated files back to the user who started this, also
+        # when the build fails part-way.
+        handback() {
+            [[ "$CHOWN_BACK" == 1 ]] || return 0
+            chown -R "$HOST_UID:$HOST_GID" dist THIRD_PARTY_LICENSES.md licensing 2> /dev/null || true
+        }
+        trap handback EXIT
         bash platform/linux/install-deps.sh
         bash platform/linux/build-tarball.sh
-        # Hand the generated files back to the user who started this.
-        chown -R "$HOST_UID:$HOST_GID" dist THIRD_PARTY_LICENSES.md licensing 2> /dev/null || true
     '
 
 verify
