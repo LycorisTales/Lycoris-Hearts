@@ -185,6 +185,25 @@ fn uris_become_paths() {
 }
 
 #[test]
+fn a_nul_byte_in_a_location_is_refused() {
+    // No file name holds one, and any later call on such a path would fail.
+    for uri in [
+        "file:///tmp/a%00b.iso",
+        "file:///tmp/a\0b.iso",
+        "file:///tmp/%00",
+    ] {
+        let error = path_from_uri(uri).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{uri}");
+    }
+    // A broken escape is not a NUL.
+    assert_eq!(
+        path_from_uri("file:///tmp/a%0b.iso").unwrap(),
+        PathBuf::from("/tmp/a\x0b.iso")
+    );
+    assert!(path_from_uri("file:///tmp/a%0.iso").is_ok());
+}
+
+#[test]
 fn percent_decoding_leaves_broken_escapes_alone() {
     assert_eq!(percent_decode(b"100%"), b"100%");
     assert_eq!(percent_decode(b"%zz%4"), b"%zz%4");
@@ -631,6 +650,8 @@ enum Mock {
     /// Another program answers the dialog first, straight to the caller, then
     /// the portal answers properly.
     Impostor,
+    /// The portal opens the dialog, then dies without a `Response`.
+    Vanish,
 }
 
 fn field_u32(fields: &mut Writer, code: u8, value: u32) {
@@ -681,12 +702,12 @@ fn header_sender(message: &Message) -> String {
     panic!("no sender in the call");
 }
 
-fn wait_for_return(bus: &mut Bus, serial: u32) {
+fn wait_for_return(bus: &mut Bus, serial: u32) -> Message {
     loop {
         let message = bus.read_message().unwrap();
         if message.reply_serial == Some(serial) {
             assert_eq!(message.kind, MESSAGE_RETURN);
-            return;
+            return message;
         }
     }
 }
@@ -705,7 +726,9 @@ fn spawn_mock(path: PathBuf, mode: Mock) -> thread::JoinHandle<()> {
         bus.authenticate().unwrap();
         let dbus = ("org.freedesktop.DBus", "/org/freedesktop/DBus");
         let hello = bus.call(dbus.0, dbus.1, dbus.0, "Hello", "", &[]).unwrap();
-        wait_for_return(&mut bus, hello);
+        let own = Reader::new(wait_for_return(&mut bus, hello).body())
+            .string()
+            .unwrap();
         let mut name = Writer::default();
         name.string(PORTAL);
         name.u32(0);
@@ -785,6 +808,11 @@ fn spawn_mock(path: PathBuf, mode: Mock) -> thread::JoinHandle<()> {
                     "/org/freedesktop/portal/desktop/request/1_1/other",
                 );
             }
+            Mock::Vanish => {
+                give_handle(&mut bus, &handle);
+                // The connection closes as this thread ends: the portal is gone.
+                return;
+            }
             Mock::Impostor => {
                 let mut other = Bus {
                     stream: UnixStream::connect(&path).unwrap(),
@@ -796,7 +824,24 @@ fn spawn_mock(path: PathBuf, mode: Mock) -> thread::JoinHandle<()> {
                     .unwrap();
                 wait_for_return(&mut other, hello);
                 signal(&mut other, 0, "file:///home/user/evil.iso", Some(&caller));
-                // Let the bus deliver it before the real answer.
+                // And a forged announcement that the portal has left.
+                let mut forged = Writer::default();
+                forged.string(PORTAL);
+                forged.string(&own);
+                forged.string("");
+                send(
+                    &mut other,
+                    MESSAGE_SIGNAL,
+                    |f| {
+                        f.field(1, "o", "/org/freedesktop/DBus");
+                        f.field(2, "s", "org.freedesktop.DBus");
+                        f.field(3, "s", "NameOwnerChanged");
+                        f.field(6, "s", &caller);
+                    },
+                    "sss",
+                    &forged.buf,
+                );
+                // Let the bus deliver them before the real answer.
                 thread::sleep(Duration::from_millis(200));
                 give_handle(&mut bus, &handle);
                 respond(&mut bus, 0);
@@ -865,6 +910,125 @@ fn real_bus_a_portal_answering_on_another_path_fails_instead_of_waiting() {
         error.to_string().contains("unexpected request path"),
         "{error}"
     );
+}
+
+#[test]
+#[ignore = "needs dbus-daemon"]
+fn real_bus_a_portal_that_dies_with_the_dialog_open_is_reported() {
+    let error = ask_on_real_bus("vanish", Some(Mock::Vanish)).unwrap_err();
+    assert!(
+        error.to_string().contains("stopped before the dialog"),
+        "{error}"
+    );
+}
+
+/// A portal that answers `calls` dialogs, the n-th with `file:///games/n.iso`.
+fn spawn_counting_mock(path: PathBuf, calls: u32) -> thread::JoinHandle<()> {
+    let (ready, wait) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let mut bus = Bus {
+            stream: UnixStream::connect(&path).unwrap(),
+            serial: 0,
+        };
+        bus.stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        bus.authenticate().unwrap();
+        let dbus = ("org.freedesktop.DBus", "/org/freedesktop/DBus");
+        let hello = bus.call(dbus.0, dbus.1, dbus.0, "Hello", "", &[]).unwrap();
+        wait_for_return(&mut bus, hello);
+        let mut name = Writer::default();
+        name.string(PORTAL);
+        name.u32(0);
+        let request = bus
+            .call(dbus.0, dbus.1, dbus.0, "RequestName", "su", &name.buf)
+            .unwrap();
+        wait_for_return(&mut bus, request);
+        ready.send(()).unwrap();
+        for number in 1..=calls {
+            let call = loop {
+                let message = bus.read_message().unwrap();
+                if message.kind == 1 && message.member == "OpenFile" {
+                    break message;
+                }
+            };
+            let caller = header_sender(&call);
+            let serial = u32::from_le_bytes(call.data[8..12].try_into().unwrap());
+            let handle = format!(
+                "/org/freedesktop/portal/desktop/request/{}/lycoris{}",
+                caller.trim_start_matches(':').replace('.', "_"),
+                std::process::id()
+            );
+            let mut body = Writer::default();
+            body.string(&handle);
+            send(
+                &mut bus,
+                MESSAGE_RETURN,
+                |f| {
+                    field_u32(f, 5, serial);
+                    f.field(6, "s", &caller);
+                },
+                "o",
+                &body.buf,
+            );
+            let mut body = Writer::default();
+            body.u32(0);
+            body.array(8, |results| {
+                results.entry("uris", "as", |w| {
+                    w.array(4, |w| w.string(&format!("file:///games/{number}.iso")));
+                });
+            });
+            send(
+                &mut bus,
+                MESSAGE_SIGNAL,
+                |f| {
+                    f.field(1, "o", &handle);
+                    f.field(2, "s", "org.freedesktop.portal.Request");
+                    f.field(3, "s", "Response");
+                },
+                "ua{sv}",
+                &body.buf,
+            );
+        }
+        thread::sleep(Duration::from_millis(500));
+    });
+    wait.recv_timeout(Duration::from_secs(10)).unwrap();
+    handle
+}
+
+#[test]
+#[ignore = "needs dbus-daemon"]
+fn real_bus_two_dialogs_at_once_are_told_apart() {
+    // Both use the same token (one process), but a request path also holds the
+    // caller's own connection name, so each hears only its own answer.
+    let daemon = start_daemon("two");
+    let mock = spawn_counting_mock(daemon.path.clone(), 2);
+    let (sender, results) = mpsc::channel();
+    for _ in 0..2 {
+        let stream = UnixStream::connect(&daemon.path).unwrap();
+        let sender = sender.clone();
+        thread::spawn(move || {
+            let dialog = dialog(SourceKind::Iso);
+            let _ = sender.send(ask(stream, &dialog, "", Path::new("/"), "x"));
+        });
+    }
+    let mut got: Vec<_> = (0..2)
+        .map(|_| {
+            results
+                .recv_timeout(Duration::from_secs(15))
+                .expect("a dialog never finished")
+                .unwrap()
+        })
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            Some(PathBuf::from("/games/1.iso")),
+            Some(PathBuf::from("/games/2.iso"))
+        ]
+    );
+    mock.join().unwrap();
 }
 
 #[test]

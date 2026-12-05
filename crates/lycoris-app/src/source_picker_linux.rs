@@ -34,6 +34,7 @@ const MAX_MESSAGE_BYTES: usize = 128 * 1024;
 /// dialog itself, which waits for the person, has no limit.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(25);
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
+const DBUS: &str = "org.freedesktop.DBus";
 const MESSAGE_RETURN: u8 = 2;
 const MESSAGE_ERROR: u8 = 3;
 const MESSAGE_SIGNAL: u8 = 4;
@@ -144,6 +145,11 @@ impl SourcePicker {
             .name("source-picker-portal".into())
             .spawn(move || {
                 let result = ask(worker, &dialog, &parent, &folder, &name);
+                // Dropping the picker shuts the socket down under this thread,
+                // so a write or read may fail (`BrokenPipe`, end of file) after
+                // nobody is listening. That is the expected end of an abandoned
+                // dialog; the closed channel makes this send fail, and it is
+                // ignored on purpose.
                 let _ = sender.send(result.map_err(|error| complaint(error, hint)));
             })?;
         Ok(Self {
@@ -235,6 +241,25 @@ fn ask(
         }
     };
 
+    // Watch the portal's name from before it is looked up, so that its leaving
+    // at any later point is reported. A portal that dies with the dialog open
+    // sends no `Response`, and the bus keeps this connection open, so the wait
+    // below would otherwise never end.
+    let mut watch = Writer::default();
+    watch.string(&format!(
+        "type='signal',sender='{DBUS}',interface='{DBUS}',\
+         member='NameOwnerChanged',arg0='{PORTAL}'"
+    ));
+    bus.round_trip(
+        DBUS,
+        "/org/freedesktop/DBus",
+        DBUS,
+        "AddMatch",
+        "s",
+        &watch.buf,
+    )?
+    .expect_return("the session bus refused to watch the desktop portal")?;
+
     // Who the portal is, by the bus's own word. Only that connection may answer
     // the dialog: a signal sent straight to this one is delivered whatever the
     // match rule says, so without the check any program in the session could
@@ -301,6 +326,21 @@ fn ask(
                     && message.member == "Response" =>
             {
                 return outcome(&message, dialog.save);
+            }
+            // `NameOwnerChanged(name, old owner, new owner)`, from the bus
+            // itself: the portal leaving ends the dialog without an answer.
+            MESSAGE_SIGNAL
+                if message.sender == DBUS
+                    && message.member == "NameOwnerChanged"
+                    && message.signature == "sss" =>
+            {
+                let mut body = Reader::new(message.body());
+                body.string()?;
+                if body.string()? == owner {
+                    return Err(io::Error::other(
+                        "the desktop portal stopped before the dialog was answered",
+                    ));
+                }
             }
             _ => {}
         }
@@ -415,9 +455,16 @@ fn path_from_uri(uri: &str) -> io::Result<PathBuf> {
             "the portal returned a file on another host",
         ));
     }
-    Ok(PathBuf::from(OsString::from_vec(percent_decode(
-        path.as_bytes(),
-    ))))
+    let bytes = percent_decode(path.as_bytes());
+    // No file name holds a NUL byte, and any later call on such a path would
+    // fail with a message about something else.
+    if bytes.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the portal returned a file name with a NUL byte",
+        ));
+    }
+    Ok(PathBuf::from(OsString::from_vec(bytes)))
 }
 
 fn with_state_extension(path: PathBuf) -> PathBuf {
