@@ -322,13 +322,16 @@ fn no_session_bus_at_all_is_reported_as_a_missing_portal() {
 }
 
 #[test]
-fn dialogs_use_the_window_set_once() {
+fn dialogs_use_the_latest_window_set() {
     // The only test that touches the process-wide setting.
     assert_eq!(parent_window(), "");
     SourcePicker::set_parent_window(SourcePicker::x11_parent(0x3a0_0007));
     assert_eq!(parent_window(), "x11:3a00007");
-    SourcePicker::set_parent_window("x11:1".into());
-    assert_eq!(parent_window(), "x11:3a00007");
+    // A new window has a new id, and a window with no parent (Wayland) clears it.
+    SourcePicker::set_parent_window(SourcePicker::x11_parent(0x1f));
+    assert_eq!(parent_window(), "x11:1f");
+    SourcePicker::set_parent_window(String::new());
+    assert_eq!(parent_window(), "");
 }
 
 #[test]
@@ -459,6 +462,23 @@ fn a_closed_connection_is_named_as_one() {
         bus.read_message().err().unwrap().to_string(),
         "the session bus closed the connection"
     );
+}
+
+#[test]
+fn response_codes_map_to_choice_cancel_or_error() {
+    // 0 success, 1 the user cancelled, 2 and anything else: ended another way.
+    assert_eq!(
+        outcome(&response(0, &["file:///games/a.iso"]), false).unwrap(),
+        Some(PathBuf::from("/games/a.iso"))
+    );
+    assert_eq!(outcome(&response(1, &[]), false).unwrap(), None);
+    for code in [2, 3, u32::MAX] {
+        let error = outcome(&response(code, &[]), false).unwrap_err();
+        assert!(
+            error.to_string().contains(&format!("response {code}")),
+            "{error}"
+        );
+    }
 }
 
 fn response(code: u32, uris: &[&str]) -> Message {

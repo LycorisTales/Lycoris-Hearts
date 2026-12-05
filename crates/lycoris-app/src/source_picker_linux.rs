@@ -3,8 +3,9 @@
 //! with only `std`. The portal shows the dialog; this file frames the few
 //! D-Bus messages that asks for, and accepts the answer only from the
 //! connection the bus names as the portal. A worker thread owns the
-//! connection, so the UI polls, and dropping the picker closes the connection,
-//! which makes the portal close the dialog. Without a session bus or a portal
+//! connection, so the UI polls, and dropping the picker closes the connection;
+//! the portal watches its callers' bus names and closes their requests when one
+//! disappears (no `Request.Close` is sent from here). Without a session bus or a portal
 //! (Steam Deck game mode) the failure message of a dialog that picks the game
 //! points to Recent or `--game-path`.
 //!
@@ -144,17 +145,20 @@ impl SourcePicker {
         kind: SourceKind,
         parent_window: &str,
     ) -> io::Result<Self> {
-        let (folder, name) =
-            super::unix_start(initial, std::env::var_os("HOME").map(PathBuf::from));
         let hint = matches!(kind, SourceKind::Iso | SourceKind::Folder);
         let stream = connect().map_err(|error| complaint(error, hint))?;
         let worker = stream.try_clone()?;
         let dialog = dialog(kind);
         let parent = parent_window.to_owned();
+        let initial = initial.to_owned();
+        let home = std::env::var_os("HOME").map(PathBuf::from);
         let (sender, reply) = mpsc::sync_channel(1);
         thread::Builder::new()
             .name("source-picker-portal".into())
             .spawn(move || {
+                // On a hung mount they block, so they run here and never on
+                // the caller's (UI) thread.
+                let (folder, name) = super::unix_start(&initial, home);
                 let result = ask(worker, &dialog, &parent, &folder, &name);
                 // Dropping the picker shuts the socket down under this thread,
                 // so a write or read may fail (`BrokenPipe`, end of file) after
@@ -393,7 +397,11 @@ fn outcome(message: &Message, save: bool) -> io::Result<Option<PathBuf>> {
     match code {
         0 => {}
         1 => return Ok(None),
-        _ => return Err(io::Error::other("the portal ended the file chooser")),
+        other => {
+            return Err(io::Error::other(format!(
+                "the portal ended the file chooser (response {other})"
+            )));
+        }
     }
     let uri = uris
         .first()
