@@ -242,6 +242,462 @@ fn an_error_reply_names_a_missing_portal_plainly() {
     };
     assert_eq!(
         message.failure("x").to_string(),
-        "no desktop portal is running on the session bus"
+        "no desktop portal is running on the session bus; use Recent or --game-path"
+    );
+}
+
+#[test]
+fn every_way_of_having_no_portal_points_to_the_launch_options() {
+    for error in [
+        "org.freedesktop.DBus.Error.ServiceUnknown",
+        "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.DBus.Error.Spawn.ChildExited",
+        "org.freedesktop.DBus.Error.Spawn.ExecFailed",
+    ] {
+        let message = Message {
+            kind: MESSAGE_ERROR,
+            reply_serial: Some(3),
+            path: String::new(),
+            member: String::new(),
+            error: error.into(),
+            signature: String::new(),
+            data: Vec::new(),
+            body_at: 0,
+        };
+        assert!(
+            message
+                .failure("x")
+                .to_string()
+                .ends_with("use Recent or --game-path"),
+            "{error}"
+        );
+    }
+    let other = Message {
+        kind: MESSAGE_ERROR,
+        reply_serial: Some(3),
+        path: String::new(),
+        member: String::new(),
+        error: "org.freedesktop.DBus.Error.AccessDenied".into(),
+        signature: String::new(),
+        data: Vec::new(),
+        body_at: 0,
+    };
+    assert!(!other.failure("x").to_string().contains("--game-path"));
+}
+
+#[test]
+fn a_closed_connection_is_named_as_one() {
+    let (client, server) = UnixStream::pair().unwrap();
+    drop(server);
+    let mut bus = Bus {
+        stream: client,
+        serial: 0,
+    };
+    assert_eq!(
+        bus.read_message().err().unwrap().to_string(),
+        "the session bus closed the connection"
+    );
+}
+
+fn response(code: u32, uris: &[&str]) -> Message {
+    let mut body = Writer::default();
+    body.u32(code);
+    body.array(8, |results| {
+        if !uris.is_empty() {
+            results.entry("uris", "as", |w| {
+                w.array(4, |w| {
+                    for uri in uris {
+                        w.string(uri);
+                    }
+                });
+            });
+        }
+    });
+    Message {
+        kind: MESSAGE_SIGNAL,
+        reply_serial: None,
+        path: String::new(),
+        member: "Response".into(),
+        error: String::new(),
+        signature: "ua{sv}".into(),
+        data: body.buf,
+        body_at: 0,
+    }
+}
+
+#[test]
+fn a_save_never_replaces_a_file_the_portal_did_not_confirm() {
+    let dir = std::env::temp_dir().join(format!("lycoris-picker-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("slot1.lycostate"), b"x").unwrap();
+    let uri = |name: &str| format!("file://{}/{name}", dir.display());
+
+    // Typed without the extension while the longer name exists: the portal saw
+    // no clash, so this refuses instead of overwriting.
+    let refused = outcome(&response(0, &[&uri("slot1")]), true).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists);
+    assert!(
+        refused
+            .to_string()
+            .starts_with("slot1.lycostate already exists")
+    );
+    // The refusal reaches the person in its own words.
+    assert!(
+        complaint(refused)
+            .to_string()
+            .starts_with("slot1.lycostate already exists")
+    );
+
+    // Picking the existing file by its full name went through the portal's own
+    // confirmation, and a new name just gains the extension.
+    assert_eq!(
+        outcome(&response(0, &[&uri("slot1.lycostate")]), true).unwrap(),
+        Some(dir.join("slot1.lycostate"))
+    );
+    assert_eq!(
+        outcome(&response(0, &[&uri("slot2")]), true).unwrap(),
+        Some(dir.join("slot2.lycostate"))
+    );
+    // Opening never rewrites the name.
+    assert_eq!(
+        outcome(&response(0, &[&uri("slot1")]), false).unwrap(),
+        Some(dir.join("slot1"))
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn polling_after_the_result_reports_nothing_more() {
+    let (stream, _peer) = UnixStream::pair().unwrap();
+    let (sender, reply) = mpsc::sync_channel(1);
+    let mut picker = SourcePicker {
+        stream,
+        reply,
+        finished: false,
+    };
+    assert!(picker.poll().is_none());
+    sender.send(Ok(None)).unwrap();
+    assert!(matches!(picker.poll(), Some(Ok(None))));
+    drop(sender);
+    assert!(picker.poll().is_none());
+}
+
+#[test]
+fn a_worker_that_dies_without_a_result_is_reported_once() {
+    let (stream, _peer) = UnixStream::pair().unwrap();
+    let (sender, reply) = mpsc::sync_channel::<io::Result<Option<PathBuf>>>(1);
+    let mut picker = SourcePicker {
+        stream,
+        reply,
+        finished: false,
+    };
+    drop(sender);
+    assert!(matches!(picker.poll(), Some(Err(_))));
+    assert!(picker.poll().is_none());
+}
+
+#[test]
+fn skip_refuses_an_array_of_empty_structs() {
+    // Eight bytes of array data that an empty struct would never consume.
+    let mut data = vec![8, 0, 0, 0, 0, 0, 0, 0];
+    data.extend_from_slice(&[0; 8]);
+    assert!(Reader::new(&data).skip(b"a()").is_err());
+}
+
+#[test]
+fn a_results_array_shorter_than_its_entries_is_rejected() {
+    let mut body = Writer::default();
+    body.u32(0);
+    body.array(8, |results| {
+        results.entry("uris", "as", |w| w.array(4, |w| w.string("file:///a")));
+    });
+    assert!(parse_response(&body.buf).is_ok());
+    let length = u32::from_le_bytes(body.buf[4..8].try_into().unwrap());
+    body.buf[4..8].copy_from_slice(&(length - 4).to_le_bytes());
+    assert!(parse_response(&body.buf).is_err());
+}
+
+#[test]
+fn a_uri_array_that_overruns_its_results_is_rejected() {
+    let mut body = Writer::default();
+    body.u32(0);
+    body.array(8, |results| {
+        results.entry("uris", "as", |w| w.array(4, |w| w.string("file:///a")));
+    });
+    // Claim more string bytes than the results array holds, with spare bytes
+    // after it so the claim still fits inside the message.
+    let at = body.buf.len() - "file:///a".len() - 1 - 4 - 4;
+    body.buf.extend_from_slice(&[0; 8]);
+    let strings = u32::from_le_bytes(body.buf[at..at + 4].try_into().unwrap());
+    body.buf[at..at + 4].copy_from_slice(&(strings + 4).to_le_bytes());
+    assert!(parse_response(&body.buf).is_err());
+}
+
+// ---- Against a real session bus --------------------------------------------
+//
+// `cargo test -- --ignored` with `dbus-daemon` installed. The daemon checks
+// every message either side frames, so these hold the wire format to a
+// reader and writer this file did not write. A mock portal on a second
+// connection plays the FileChooser.
+
+use std::{
+    io::BufRead,
+    process::{Child, Command, Stdio},
+};
+
+struct Daemon {
+    child: Child,
+    path: PathBuf,
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn start_daemon(tag: &str) -> Daemon {
+    let path = std::env::temp_dir().join(format!("lycoris-bus-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let mut child = Command::new("dbus-daemon")
+        .args(["--session", "--nofork", "--print-address=1"])
+        .arg(format!("--address=unix:path={}", path.display()))
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("dbus-daemon must be installed for the ignored tests");
+    let mut line = String::new();
+    io::BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    Daemon { child, path }
+}
+
+#[derive(Clone, Copy)]
+enum Mock {
+    /// Method return, then `Response` with one file.
+    Choose,
+    /// `Response` first, which the bus is free to deliver before the return.
+    ChooseBeforeReturn,
+    /// Method return, then `Response` code 1.
+    Cancel,
+    /// A return naming a request path other than the one asked for.
+    WrongHandle,
+}
+
+fn field_u32(fields: &mut Writer, code: u8, value: u32) {
+    fields.align(8);
+    fields.u8(code);
+    fields.signature("u");
+    fields.u32(value);
+}
+
+fn send(bus: &mut Bus, kind: u8, fields: impl FnOnce(&mut Writer), signature: &str, body: &[u8]) {
+    bus.serial += 1;
+    let mut message = Writer::default();
+    message.u8(b'l');
+    message.u8(kind);
+    message.u8(0);
+    message.u8(1);
+    message.u32(body.len() as u32);
+    message.u32(bus.serial);
+    message.array(8, |f| {
+        fields(f);
+        if !signature.is_empty() {
+            f.align(8);
+            f.u8(8);
+            f.signature("g");
+            f.signature(signature);
+        }
+    });
+    message.align(8);
+    message.bytes(body);
+    bus.stream.write_all(&message.buf).unwrap();
+}
+
+/// The `sender` header field, which `Message` does not keep.
+fn header_sender(message: &Message) -> String {
+    let fields_length = u32::from_le_bytes(message.data[12..16].try_into().unwrap()) as usize;
+    let end = 16 + fields_length;
+    let mut reader = Reader::new(&message.data[..end]);
+    reader.pos = 16;
+    while reader.pos < end {
+        reader.align(8).unwrap();
+        let code = reader.u8().unwrap();
+        let signature = reader.signature().unwrap();
+        if code == 7 {
+            return reader.string().unwrap();
+        }
+        reader.skip(&signature).unwrap();
+    }
+    panic!("no sender in the call");
+}
+
+fn wait_for_return(bus: &mut Bus, serial: u32) {
+    loop {
+        let message = bus.read_message().unwrap();
+        if message.reply_serial == Some(serial) {
+            assert_eq!(message.kind, MESSAGE_RETURN);
+            return;
+        }
+    }
+}
+
+fn spawn_mock(path: PathBuf, mode: Mock) -> thread::JoinHandle<()> {
+    let (ready, wait) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let mut bus = Bus {
+            stream: UnixStream::connect(&path).unwrap(),
+            serial: 0,
+        };
+        bus.authenticate().unwrap();
+        let dbus = ("org.freedesktop.DBus", "/org/freedesktop/DBus");
+        let hello = bus.call(dbus.0, dbus.1, dbus.0, "Hello", "", &[]).unwrap();
+        wait_for_return(&mut bus, hello);
+        let mut name = Writer::default();
+        name.string(PORTAL);
+        name.u32(0);
+        let request = bus
+            .call(dbus.0, dbus.1, dbus.0, "RequestName", "su", &name.buf)
+            .unwrap();
+        wait_for_return(&mut bus, request);
+        ready.send(()).unwrap();
+
+        let call = loop {
+            let message = bus.read_message().unwrap();
+            if message.kind == 1 && message.member == "OpenFile" {
+                break message;
+            }
+        };
+        let caller = header_sender(&call);
+        let serial = u32::from_le_bytes(call.data[8..12].try_into().unwrap());
+        let handle = format!(
+            "/org/freedesktop/portal/desktop/request/{}/lycoris{}",
+            caller.trim_start_matches(':').replace('.', "_"),
+            std::process::id()
+        );
+        let give_handle = |bus: &mut Bus, handle: &str| {
+            let mut body = Writer::default();
+            body.string(handle);
+            send(
+                bus,
+                MESSAGE_RETURN,
+                |f| {
+                    field_u32(f, 5, serial);
+                    f.field(6, "s", &caller);
+                },
+                "o",
+                &body.buf,
+            );
+        };
+        let respond = |bus: &mut Bus, code: u32| {
+            let mut body = Writer::default();
+            body.u32(code);
+            body.array(8, |results| {
+                if code == 0 {
+                    results.entry("uris", "as", |w| {
+                        w.array(4, |w| w.string("file:///games/a%20b.iso"));
+                    });
+                }
+            });
+            send(
+                bus,
+                MESSAGE_SIGNAL,
+                |f| {
+                    f.field(1, "o", &handle);
+                    f.field(2, "s", "org.freedesktop.portal.Request");
+                    f.field(3, "s", "Response");
+                },
+                "ua{sv}",
+                &body.buf,
+            );
+        };
+        match mode {
+            Mock::Choose => {
+                give_handle(&mut bus, &handle);
+                respond(&mut bus, 0);
+            }
+            Mock::ChooseBeforeReturn => {
+                respond(&mut bus, 0);
+                give_handle(&mut bus, &handle);
+            }
+            Mock::Cancel => {
+                give_handle(&mut bus, &handle);
+                respond(&mut bus, 1);
+            }
+            Mock::WrongHandle => {
+                give_handle(
+                    &mut bus,
+                    "/org/freedesktop/portal/desktop/request/1_1/other",
+                );
+            }
+        }
+        // Keep the connection open until the picker has read everything.
+        thread::sleep(Duration::from_millis(500));
+    });
+    wait.recv_timeout(Duration::from_secs(10)).unwrap();
+    handle
+}
+
+/// Runs one `ask` on a real bus; `None` leaves the portal's name unowned.
+fn ask_on_real_bus(tag: &str, mock: Option<Mock>) -> io::Result<Option<PathBuf>> {
+    let daemon = start_daemon(tag);
+    let mock = mock.map(|mode| spawn_mock(daemon.path.clone(), mode));
+    let stream = UnixStream::connect(&daemon.path).unwrap();
+    let (sender, result) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = sender.send(ask(stream, &dialog(SourceKind::Iso), Path::new("/"), "x"));
+    });
+    let result = result
+        .recv_timeout(Duration::from_secs(15))
+        .expect("ask() neither finished nor failed");
+    if let Some(mock) = mock {
+        mock.join().unwrap();
+    }
+    result
+}
+
+#[test]
+#[ignore = "needs dbus-daemon"]
+fn real_bus_a_chosen_file_arrives() {
+    assert_eq!(
+        ask_on_real_bus("choose", Some(Mock::Choose)).unwrap(),
+        Some(PathBuf::from("/games/a b.iso"))
+    );
+}
+
+#[test]
+#[ignore = "needs dbus-daemon"]
+fn real_bus_a_response_ahead_of_the_return_is_not_lost() {
+    assert_eq!(
+        ask_on_real_bus("early", Some(Mock::ChooseBeforeReturn)).unwrap(),
+        Some(PathBuf::from("/games/a b.iso"))
+    );
+}
+
+#[test]
+#[ignore = "needs dbus-daemon"]
+fn real_bus_a_cancel_is_not_an_error() {
+    assert_eq!(ask_on_real_bus("cancel", Some(Mock::Cancel)).unwrap(), None);
+}
+
+#[test]
+#[ignore = "needs dbus-daemon"]
+fn real_bus_a_portal_answering_on_another_path_fails_instead_of_waiting() {
+    let error = ask_on_real_bus("wrong", Some(Mock::WrongHandle)).unwrap_err();
+    assert!(
+        error.to_string().contains("unexpected request path"),
+        "{error}"
+    );
+}
+
+#[test]
+#[ignore = "needs dbus-daemon"]
+fn real_bus_without_a_portal_points_to_the_launch_options() {
+    let error = ask_on_real_bus("none", None).unwrap_err();
+    assert!(
+        error.to_string().contains("use Recent or --game-path"),
+        "{error}"
     );
 }

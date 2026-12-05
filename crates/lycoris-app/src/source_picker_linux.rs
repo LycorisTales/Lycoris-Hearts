@@ -34,6 +34,7 @@ const MESSAGE_RETURN: u8 = 2;
 const MESSAGE_ERROR: u8 = 3;
 const MESSAGE_SIGNAL: u8 = 4;
 const ALL_FILES: (&str, &[&str]) = ("All files", &["*"]);
+const GAME_PATH_HINT: &str = "use Recent or --game-path";
 
 /// What one kind of picker asks the portal for.
 struct Dialog {
@@ -82,6 +83,9 @@ pub struct SourcePicker {
     /// Shut down on drop, which wakes the worker and closes the dialog.
     stream: UnixStream,
     reply: Receiver<io::Result<Option<PathBuf>>>,
+    /// The result has been handed out. Polling on then reports nothing, as it
+    /// does on the other platforms, rather than a stopped worker.
+    finished: bool,
 }
 
 impl SourcePicker {
@@ -97,18 +101,27 @@ impl SourcePicker {
             .spawn(move || {
                 let _ = sender.send(ask(worker, &dialog, &folder, &name).map_err(complaint));
             })?;
-        Ok(Self { stream, reply })
+        Ok(Self {
+            stream,
+            reply,
+            finished: false,
+        })
     }
 
     /// None means the dialog is still open; Ok(None) is an ordinary cancel.
     pub fn poll(&mut self) -> Option<io::Result<Option<PathBuf>>> {
-        match self.reply.try_recv() {
-            Ok(result) => Some(result),
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => {
-                Some(Err(io::Error::other("source picker portal worker stopped")))
-            }
+        if self.finished {
+            return None;
         }
+        let result = match self.reply.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => {
+                Err(io::Error::other("source picker portal worker stopped"))
+            }
+        };
+        self.finished = true;
+        Some(result)
     }
 }
 
@@ -118,8 +131,12 @@ impl Drop for SourcePicker {
     }
 }
 
-/// The same failure message the other platforms show.
+/// The same failure message the other platforms show. A refusal already worded
+/// for the person (`AlreadyExists`, see `outcome`) is not a picker failure.
 fn complaint(error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::AlreadyExists {
+        return error;
+    }
     io::Error::other(super::failure_message(&error.to_string()))
 }
 
@@ -194,6 +211,17 @@ fn ask(
                 return Err(message.failure("the desktop portal could not open the dialog"));
             }
             MESSAGE_RETURN if message.reply_serial == Some(open) => {
+                // The match above listens on the path computed from the token.
+                // A portal that answers elsewhere would never be heard, and the
+                // wait below has no limit, so refuse it here.
+                let handle = (message.signature == "o")
+                    .then(|| Reader::new(message.body()).string())
+                    .transpose()?;
+                if handle.as_deref() != Some(expected.as_str()) {
+                    return Err(io::Error::other(
+                        "the desktop portal opened the dialog under an unexpected request path",
+                    ));
+                }
                 // The dialog is up; from here the person sets the pace.
                 bus.stream.set_read_timeout(None)?;
             }
@@ -220,7 +248,23 @@ fn outcome(message: &Message, save: bool) -> io::Result<Option<PathBuf>> {
         .first()
         .ok_or_else(|| io::Error::other("the portal returned no selection"))?;
     let path = path_from_uri(uri)?;
-    Ok(Some(if save { with_state_extension(path) } else { path }))
+    if !save {
+        return Ok(Some(path));
+    }
+    let named = with_state_extension(path.clone());
+    // The portal confirms an overwrite for the name that was typed, not for the
+    // one this adds the extension to, so an existing file under the longer name
+    // would be replaced without asking.
+    if named != path && std::fs::symlink_metadata(&named).is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!(
+                "{} already exists; pick it in the dialog to replace it, or choose another name",
+                named.file_name().unwrap_or_default().to_string_lossy()
+            ),
+        ));
+    }
+    Ok(Some(named))
 }
 
 fn parse_response(body: &[u8]) -> io::Result<(u32, Vec<String>)> {
@@ -240,15 +284,21 @@ fn parse_response(body: &[u8]) -> io::Result<(u32, Vec<String>)> {
         if key == "uris" && signature == b"as" {
             let length = reader.u32()? as usize;
             let strings_end = reader.pos.checked_add(length).ok_or_else(bad)?;
-            if strings_end > body.len() {
+            if strings_end > end {
                 return Err(bad());
             }
             while reader.pos < strings_end {
                 uris.push(reader.string()?);
             }
+            if reader.pos != strings_end {
+                return Err(bad());
+            }
         } else {
             reader.skip(&signature)?;
         }
+    }
+    if reader.pos != end {
+        return Err(bad());
     }
     Ok((code, uris))
 }
@@ -358,7 +408,7 @@ fn connect() -> io::Result<UnixStream> {
         }
     }
     Err(io::Error::other(format!(
-        "no session bus for the desktop portal: {last}"
+        "no session bus for the desktop portal: {last}; {GAME_PATH_HINT}"
     )))
 }
 
@@ -431,16 +481,17 @@ impl Bus {
     }
 
     fn read_exact(&mut self, buffer: &mut [u8]) -> io::Result<()> {
-        self.stream.read_exact(buffer).map_err(|error| {
-            if matches!(
-                error.kind(),
-                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-            ) {
-                io::Error::other("the desktop portal did not answer")
-            } else {
-                error
-            }
-        })
+        self.stream
+            .read_exact(buffer)
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
+                    io::Error::other("the desktop portal did not answer")
+                }
+                io::ErrorKind::UnexpectedEof => {
+                    io::Error::other("the session bus closed the connection")
+                }
+                _ => error,
+            })
     }
 
     fn read_message(&mut self) -> io::Result<Message> {
@@ -526,8 +577,10 @@ impl Message {
     /// An error reply as an `io::Error`: the portal being absent is the common
     /// case and gets its own words.
     fn failure(&self, what: &str) -> io::Error {
-        if self.error == "org.freedesktop.DBus.Error.ServiceUnknown" {
-            return io::Error::other("no desktop portal is running on the session bus");
+        if portal_missing(&self.error) {
+            return io::Error::other(format!(
+                "no desktop portal is running on the session bus; {GAME_PATH_HINT}"
+            ));
         }
         let text = if self.signature.starts_with('s') {
             Reader::new(self.body()).string().unwrap_or_default()
@@ -536,6 +589,15 @@ impl Message {
         };
         io::Error::other(format!("{what}: {} {text}", self.error))
     }
+}
+
+/// The bus has nobody to answer for the portal's name: not running, or (as in
+/// Steam Deck game mode) not startable.
+fn portal_missing(error: &str) -> bool {
+    matches!(
+        error,
+        "org.freedesktop.DBus.Error.ServiceUnknown" | "org.freedesktop.DBus.Error.NameHasNoOwner"
+    ) || error.starts_with("org.freedesktop.DBus.Error.Spawn.")
 }
 
 /// `a{sv}` options of `OpenFile`/`SaveFile`.
@@ -768,7 +830,13 @@ impl<'a> Reader<'a> {
                     return Err(bad());
                 }
                 while self.pos < end {
+                    // An empty struct takes no bytes; without this check the
+                    // loop would never end.
+                    let before = self.pos;
                     self.skip(element)?;
+                    if self.pos == before {
+                        return Err(bad());
+                    }
                 }
                 if self.pos != end {
                     return Err(bad());
