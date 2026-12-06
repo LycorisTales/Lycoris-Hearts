@@ -8,12 +8,13 @@
 # Run it from anywhere; it works from the repository root. The Rust toolchain
 # and the system libraries must already be installed (install-deps.sh).
 #
-# MAX_GLIBC  the newest glibc symbol version the binary may need; the build
-#            fails if it needs a newer one.                              (2.36)
+# MAX_GLIBC  highest glibc symbol version the built binary may require;
+#            the build fails if it pulls in a newer one       (2.36)
 # OUT_DIR    where the tarball goes                           (<repo>/dist/linux)
 #
-# Run natively on a distribution newer than the CI image, the glibc check below
-# fails by design; use platform/linux/test-pipeline.sh to build in the CI image.
+# Running natively on a distro newer than the CI baseline may link newer
+# GLIBC_* symbols and fail the check; use platform/linux/test-pipeline.sh
+# to build inside the CI environment.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 ROOT="$PWD"
