@@ -47,6 +47,7 @@ python3 tools/license-notices.py --target x86_64-unknown-linux-gnu
 
 log "Checking glibc requirement (ceiling $MAX_GLIBC)"
 command -v objdump > /dev/null 2>&1 || die "objdump is missing (install binutils)"
+command -v readelf > /dev/null 2>&1 || die "readelf is missing (install binutils)"
 # objdump exits 1 for a static binary, and grep exits 1 when nothing matches;
 # under pipefail either would end the script before the message below.
 symbols="$(objdump -T "$BINARY" 2>&1 || true)"
@@ -79,6 +80,7 @@ trap 'rm -rf "$stage" "$partial"' EXIT
 mkdir -p "$stage/$NAME/licensing" "$OUT_DIR"
 install -m 755 "$BINARY" "$stage/$NAME/$BIN"
 cp LICENSE THIRD_PARTY_LICENSES.md "$stage/$NAME/"
+[[ -d licensing/rust ]] || die "licensing/rust is missing; the licence notices step should have created it"
 cp -R licensing/rust "$stage/$NAME/licensing/"
 # Modes would otherwise follow the builder's umask. Directories and the
 # program end up 755 and other files 644 (X keeps only existing execute bits).
