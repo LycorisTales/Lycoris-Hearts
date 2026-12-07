@@ -132,14 +132,12 @@ impl SourcePicker {
     /// The default parent of every later `open`, so callers need not carry it.
     /// A later call replaces it (a new window has a new id), and an empty one
     /// clears it. `open_for_window` names the parent for one dialog instead.
-    #[allow(dead_code)] // called by the windowing layer
     pub fn set_parent_window(parent: String) {
         *PARENT_WINDOW.lock().unwrap_or_else(PoisonError::into_inner) = parent;
     }
 
     /// A dialog that belongs to the game's window, as the portal's
-    /// `parent_window` string: `x11_parent(xid)` on X11, `wayland_parent(handle)`
-    /// with an exported xdg-foreign handle on Wayland, or empty for none.
+    /// `parent_window` string: `x11_parent(xid)` on X11, or empty for none.
     pub fn open_for_window(
         initial: &Path,
         kind: SourceKind,
@@ -175,15 +173,8 @@ impl SourcePicker {
     }
 
     /// `parent_window` for an X11 window: `x11:` and its id in hex.
-    #[allow(dead_code)] // for the windowing layer, which supplies the id
     pub fn x11_parent(xid: u32) -> String {
         format!("x11:{xid:x}")
-    }
-
-    /// `parent_window` for a Wayland window, from an xdg-foreign export handle.
-    #[allow(dead_code)] // for the windowing layer, which supplies the handle
-    pub fn wayland_parent(handle: &str) -> String {
-        format!("wayland:{handle}")
     }
 
     /// None means the dialog is still open; Ok(None) is an ordinary cancel.

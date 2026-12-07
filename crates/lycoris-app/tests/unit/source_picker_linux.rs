@@ -338,7 +338,6 @@ fn dialogs_use_the_latest_window_set() {
 fn the_dialog_is_attached_to_the_window_it_is_given() {
     assert_eq!(SourcePicker::x11_parent(0x3a0_0007), "x11:3a00007");
     assert_eq!(SourcePicker::x11_parent(255), "x11:ff");
-    assert_eq!(SourcePicker::wayland_parent("abc"), "wayland:abc");
     let body = request_body(
         &dialog_for(SourceKind::LycoStateSave),
         &SourcePicker::x11_parent(0x1f),
@@ -704,24 +703,6 @@ fn send(bus: &mut Bus, kind: u8, fields: impl FnOnce(&mut Writer), signature: &s
     bus.stream.write_all(&message.buf).unwrap();
 }
 
-/// The `sender` header field, which `Message` does not keep.
-fn header_sender(message: &Message) -> String {
-    let fields_length = u32::from_le_bytes(message.data[12..16].try_into().unwrap()) as usize;
-    let end = 16 + fields_length;
-    let mut reader = Reader::new(&message.data[..end]);
-    reader.pos = 16;
-    while reader.pos < end {
-        reader.align(8).unwrap();
-        let code = reader.u8().unwrap();
-        let signature = reader.signature().unwrap();
-        if code == 7 {
-            return reader.string().unwrap();
-        }
-        reader.skip(&signature).unwrap();
-    }
-    panic!("no sender in the call");
-}
-
 fn wait_for_return(bus: &mut Bus, serial: u32) -> Message {
     loop {
         let message = bus.read_message().unwrap();
@@ -764,7 +745,7 @@ fn spawn_mock(path: PathBuf, mode: Mock) -> thread::JoinHandle<()> {
                 break message;
             }
         };
-        let caller = header_sender(&call);
+        let caller = call.sender.clone();
         let serial = u32::from_le_bytes(call.data[8..12].try_into().unwrap());
         let handle = format!(
             "/org/freedesktop/portal/desktop/request/{}/lycoris{}",
@@ -972,7 +953,7 @@ fn spawn_counting_mock(path: PathBuf, calls: u32) -> thread::JoinHandle<()> {
                     break message;
                 }
             };
-            let caller = header_sender(&call);
+            let caller = call.sender.clone();
             let serial = u32::from_le_bytes(call.data[8..12].try_into().unwrap());
             let handle = format!(
                 "/org/freedesktop/portal/desktop/request/{}/lycoris{}",
