@@ -1,7 +1,8 @@
 # Release builds of the game for Windows, Linux, macOS and iOS, started by hand
-# (Actions tab -> Build -> Run workflow) or by the Release workflow. Nothing
-# here runs on push or pull request. Each run uploads four downloads, kept
-# for 7 days:
+# (Actions tab -> Build -> Run workflow, ticking the platforms to build) or by
+# the Release workflow, which builds Windows, Linux and macOS, and iOS when
+# asked. Nothing here runs on push or pull request. Each platform built uploads
+# one download, kept for 7 days:
 #
 #   lycoris-tales-windows-<run>  LycorisTales.exe and the licence notices
 #   lycoris-tales-linux-<run>    lycoris-tales-linux-x64.tar.gz: the program
@@ -10,8 +11,7 @@
 #   lycoris-tales-macos-<run>    Lycoris Tales.app (ad-hoc signed) and the
 #                                licence notices, zipped
 #   lycoris-tales-ios-<run>      Lycoris Tales.ipa (unsigned; sign with
-#                                Feather), the notices inside the app; only
-#                                when the "Also build iOS" box is ticked
+#                                Feather), the notices inside the app
 #
 # The licence notices are generated for each platform's own target at build
 # time (tools/license-notices.py), so every package lists the dependencies
@@ -24,19 +24,49 @@
 #
 # In a private repository every minute is billed against the account's
 # included Actions usage, and a macOS minute costs about six Windows minutes,
-# so macOS and iOS share one job and one Rust cache. See platform/apple/README.md.
+# so a manual run builds only the platforms ticked, and macOS and iOS share
+# one job. See platform/apple/README.md.
 name: Build
 
 on:
+  # Nothing is ticked to begin with; a run with nothing ticked builds nothing.
   workflow_dispatch:
     inputs:
-      ios:
-        description: Also build iOS
+      windows:
+        description: Windows
         required: false
         type: boolean
         default: false
+      linux:
+        description: Linux
+        required: false
+        type: boolean
+        default: false
+      macos:
+        description: macOS
+        required: false
+        type: boolean
+        default: false
+      ios:
+        description: iOS
+        required: false
+        type: boolean
+        default: false
+  # The Release workflow names only iOS, so it builds the other three.
   workflow_call:
     inputs:
+      windows:
+        required: false
+        type: boolean
+        default: true
+      linux:
+        required: false
+        type: boolean
+        default: true
+      macos:
+        required: false
+        type: boolean
+        default: true
       ios:
         required: false
         type: boolean
@@ -45,10 +75,11 @@ on:
 permissions:
   contents: read
 
-# A second run of the same branch replaces one still in progress. The
-# workflow name keeps a Release run's builds out of a manual run's group.
+# A second run of the same branch and platforms replaces one still in
+# progress; a run of other platforms carries on beside it. The workflow name
+# keeps a Release run's builds out of a manual run's group.
 concurrency:
-  group: build-${{ github.workflow }}-${{ github.ref }}
+  group: build-${{ github.workflow }}-${{ github.ref }}-${{ inputs.windows }}-${{ inputs.linux }}-${{ inputs.macos }}-${{ inputs.ios }}
   cancel-in-progress: true
 
 env:
@@ -60,6 +91,7 @@ env:
 jobs:
   windows:
     name: Windows
+    if: ${{ inputs.windows }}
     runs-on: windows-2025
     timeout-minutes: 90
     steps:
@@ -100,6 +132,7 @@ jobs:
 
   linux:
     name: Linux
+    if: ${{ inputs.linux }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     # The oldest glibc this release supports is this image's. When the image
@@ -145,13 +178,15 @@ jobs:
           retention-days: 7
 
   apple:
-    name: ${{ inputs.ios && 'macOS and iOS' || 'macOS' }}
+    name: Apple
+    if: ${{ inputs.macos || inputs.ios }}
     runs-on: macos-26
     timeout-minutes: 120
     env:
       # The Mac scripts build here instead of ~/lycoris-target, so the cache
       # below finds it.
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      MACOS: ${{ inputs.macos }}
       IOS: ${{ inputs.ios }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -165,12 +200,15 @@ jobs:
           rustc --version
           xcodebuild -version
 
-      # One cache with and without iOS: it holds the macOS dependencies either way.
+      # One cache for macOS with and without iOS: it holds the macOS
+      # dependencies either way. A run of iOS alone has its own, so it never
+      # takes that one's place.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: apple-release
+          shared-key: ${{ inputs.macos && 'apple-release' || 'apple-ios-release' }}
 
       - name: macOS app
+        if: ${{ inputs.macos }}
         run: bash platform/apple/macos/bundle-macos.sh
 
       - name: iOS IPA
@@ -190,11 +228,13 @@ jobs:
             cp -R licensing/rust "$1/licensing/"
           }
 
-          python3 tools/license-notices.py --target aarch64-apple-darwin
-          mkdir -p "stage/macos/Lycoris Tales" dist/macos
-          ditto "target/bundle/Lycoris Tales.app" "stage/macos/Lycoris Tales/Lycoris Tales.app"
-          notices "stage/macos/Lycoris Tales"
-          ditto -c -k --keepParent "stage/macos/Lycoris Tales" "dist/macos/Lycoris Tales macOS.zip"
+          if [ "$MACOS" = "true" ]; then
+            python3 tools/license-notices.py --target aarch64-apple-darwin
+            mkdir -p "stage/macos/Lycoris Tales" dist/macos
+            ditto "target/bundle/Lycoris Tales.app" "stage/macos/Lycoris Tales/Lycoris Tales.app"
+            notices "stage/macos/Lycoris Tales"
+            ditto -c -k --keepParent "stage/macos/Lycoris Tales" "dist/macos/Lycoris Tales macOS.zip"
+          fi
 
           if [ "$IOS" = "true" ]; then
             python3 tools/license-notices.py --target aarch64-apple-ios
@@ -205,6 +245,7 @@ jobs:
           fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ inputs.macos }}
         with:
           name: lycoris-tales-macos-${{ github.run_number }}
           path: dist/macos/

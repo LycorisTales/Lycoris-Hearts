@@ -256,12 +256,14 @@ cp ~/Library/Logs/Lycoris\ Tales/*.log "/Volumes/C/Users/ht/Desktop/Radiata Rust
 
 ## Builds on GitHub
 
-`.github/workflows/build.yml` builds Windows, macOS and iOS from the pushed
-commits, only when started by hand: on GitHub, **Actions › Build › Run
-workflow**, pick the branch. A run takes two jobs side by side, Windows and
-"macOS and iOS", and leaves three downloads on the run's page for 7 days:
+`.github/workflows/build.yml` builds Windows, Linux, macOS and iOS from the
+pushed commits, only when started by hand: on GitHub, **Actions › Build › Run
+workflow**, pick the branch and tick the platforms to build. Nothing is ticked
+to begin with. Each platform ticked runs as its own job side by side (macOS
+and iOS share one) and leaves its download on the run's page for 7 days:
 
 - `lycoris-tales-windows-<run>`: `LycorisTales.exe`.
+- `lycoris-tales-linux-<run>`: `lycoris-tales-linux-x64.tar.gz`.
 - `lycoris-tales-macos-<run>`: `Lycoris Tales macOS.zip` holding the app,
   ad-hoc signed like `bundle-macos.sh` makes it. A downloaded app is
   quarantined, so macOS refuses to open it; clear that once after unzipping:
@@ -270,14 +272,15 @@ workflow**, pick the branch. A run takes two jobs side by side, Windows and
   usual.
 
 The jobs run the same commands as the Mac scripts here (`bundle-macos.sh`,
-`build-ipa.sh`) and a plain `cargo build --release` on Windows.
+`build-ipa.sh`), `platform/linux/build-tarball.sh` on Linux and a plain
+`cargo build --release` on Windows.
 
 **Cost.** The repository is private, so Actions time comes out of the
 account's monthly included usage: $12 of runner time on GitHub Free, $18 on
 Pro (500 MB / 1 GB of artifact storage). Windows runners cost $0.010 a
 minute (2 cores), macOS $0.062 a minute (3-core M1), so macOS is where the
-money goes, and macOS and iOS share one job and one cache to pay for setup
-and shared build steps once. Estimates from a timed clean build on the PC
+money goes: tick it only when a run needs it. Built together, macOS and iOS
+share one job and one cache to pay for setup and shared build steps once. Estimates from a timed clean build on the PC
 (4.6 min on 12 threads, 388 crates, 26 of 35.5 compile-minutes in
 dependencies), scaled to the runners:
 
