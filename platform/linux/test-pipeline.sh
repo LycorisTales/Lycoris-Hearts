@@ -85,6 +85,17 @@ chown_back=1
 if rootless; then chown_back=0; fi
 
 mkdir -p "$OUT"
+# The container builds the files git tracks or would track, so ignored folders
+# (game images, build output) are not copied into it.
+git ls-files -z --cached --others --exclude-standard > /dev/null 2>&1 ||
+    die "this needs a git checkout, to tell which files to build"
+git ls-files -z --cached --others --exclude-standard |
+    while IFS= read -r -d '' file; do
+        if [[ -e "$file" || -L "$file" ]]; then printf '%s\0' "$file"; fi
+    done > "$OUT/files.list"
+# The copy has no git history, so the tarball's file times are read here.
+epoch="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}"
+
 log "Building in $image with $engine"
 # --platform: only x86-64 is packaged, so an Arm host must run the amd64 image.
 # :Z relabels the mounts for SELinux hosts and does nothing elsewhere. The
@@ -97,6 +108,7 @@ log "Building in $image with $engine"
     -v lycoris-linux-target:/cache/target \
     -e CARGO_HOME=/cache/cargo -e RUSTUP_HOME=/cache/rustup \
     -e CARGO_TARGET_DIR=/cache/target -e OUT_DIR=/out \
+    -e SOURCE_DATE_EPOCH="$epoch" \
     -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e CHOWN_BACK="$chown_back" \
     ${MAX_GLIBC:+-e MAX_GLIBC="$MAX_GLIBC"} \
     "$image" bash -c '
@@ -106,8 +118,9 @@ log "Building in $image with $engine"
             chown -R "$HOST_UID:$HOST_GID" /out 2> /dev/null || true
         }
         trap handback EXIT
-        # The target directory and any earlier dist/ stay behind.
-        tar -C /repo --exclude=./target --exclude=./dist -cf - . | tar -C /work --no-same-owner -xf -
+        tar -C /repo --null --no-recursion --files-from=/out/files.list -cf - |
+            tar -C /work --no-same-owner -xf -
+        rm -f /out/files.list
         bash platform/linux/install-deps.sh
         bash platform/linux/run-tests.sh
         bash platform/linux/build-tarball.sh
