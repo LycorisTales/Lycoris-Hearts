@@ -7,10 +7,10 @@ fn macos_dialogs_open_in_an_existing_folder_with_a_save_name() -> std::io::Resul
     let home = Some(std::env::temp_dir());
     let state = folder.join("state-12.lycostate");
     let starts = [
-        macos_start(&folder, home.clone()),
-        macos_start(&state, home.clone()),
-        macos_start(&folder.join("missing").join("a.iso"), home.clone()),
-        macos_start(Path::new(""), home.clone()),
+        unix_start(&folder, home.clone()),
+        unix_start(&state, home.clone()),
+        unix_start(&folder.join("missing").join("a.iso"), home.clone()),
+        unix_start(Path::new(""), home.clone()),
     ];
     std::fs::remove_dir_all(&folder)?;
     assert_eq!(starts[0], (folder.clone(), "save.lycostate".to_owned()));
