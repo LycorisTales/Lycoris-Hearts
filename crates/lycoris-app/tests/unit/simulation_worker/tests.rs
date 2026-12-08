@@ -323,6 +323,7 @@ fn preparing_worker_with_payload(
         audio: AudioAttachment::default(),
         audio_lifecycle_fault: None,
         bgm: None,
+        title_bgm: None,
         bgm_frozen_for_host: false,
         settings_music_retained: false,
         committed_motor: None,

@@ -1071,6 +1071,7 @@ impl SimulationWorker {
                         mailbox,
                         audio,
                         bgm: None,
+                        title_bgm: None,
                         bgm_frozen_for_host: false,
                         settings_music_retained: false,
                         committed_motor: None,
@@ -1494,6 +1495,9 @@ struct Worker {
     mailbox: Arc<SnapshotMailbox>,
     audio: AudioAttachment,
     bgm: Option<NativeBgm>,
+    /// The standalone title's own sound service, attached with the session
+    /// and started at its first Run when no owner was carried over.
+    title_bgm: Option<NativeBgm>,
     bgm_frozen_for_host: bool,
     /// The Camp Config music hold keeps the bridge held until the caller's
     /// next Run, after the settings request itself has cleared.
@@ -1677,6 +1681,7 @@ impl Worker {
         }
         self.bgm
             .take()
+            .or_else(|| self.title_bgm.take())
             .map(|bgm| crate::bgm_bridge::RetainedTitleSound::new(bgm, clock))
             .transpose()
     }
@@ -2484,6 +2489,18 @@ impl Worker {
         {
             eprintln!("movie feedback refused: {error}");
         }
+        if self.audio.retained_title_sound.is_none()
+            && let Some(native) = self.title_bgm.take()
+        {
+            let clock = session.world().map.world_clock.current() as u32;
+            match crate::bgm_bridge::RetainedTitleSound::new(native, clock) {
+                Ok(owner) => self.audio.retained_title_sound = Some(owner),
+                Err(error) => {
+                    self.apply_bgm_source_fault(error);
+                    return false;
+                }
+            }
+        }
         // Feedback is a possible live branch input. Latch it before deciding
         // whether this Run reuses a recorded sound observation.
         if let Some(owner) = self.audio.retained_title_sound.as_ref() {
@@ -2879,6 +2896,7 @@ impl Worker {
                     &outcome.audio,
                     session.world().map.displayed,
                     prepared,
+                    Vec::new(),
                     Some(session.world().map.world_clock.current() as u32),
                 )
             })();
@@ -3595,6 +3613,31 @@ impl Worker {
                         return;
                     }
                 };
+                // The standalone title has no service of its own. Without an
+                // owner carried over from a menu or a reset, give it one.
+                let title_bgm = if bgm.is_none() && self.audio.retained_title_sound.is_none() {
+                    let attached = session.title_sound_port().and_then(|port| {
+                        port.map(|port| {
+                            NativeBgm::attach(
+                                port,
+                                self.audio.sender.clone(),
+                                self.audio.control.clone(),
+                            )
+                        })
+                        .transpose()
+                    });
+                    match attached {
+                        Ok(title_bgm) => title_bgm,
+                        Err(error) => {
+                            self.set_phase(PlaybackPhase::Failed {
+                                message: format!("title sound start failed: {error}"),
+                            });
+                            return;
+                        }
+                    }
+                } else {
+                    None
+                };
                 // A load installs its snapshot before visual preparation, so
                 // the dependencies below are the restored maps'.
                 self.restored = None;
@@ -3657,6 +3700,7 @@ impl Worker {
                 let boundary_tick = session.tick();
                 self.session = Some(session);
                 self.bgm = bgm;
+                self.title_bgm = title_bgm;
                 self.bgm_frozen_for_host = native_restore;
                 self.awaiting_preparation = Some(epoch);
                 self.first_picture_armed =
@@ -3996,6 +4040,7 @@ impl Worker {
         }
         // Join the independent host driver before invalidating its session cut.
         self.bgm.take();
+        self.title_bgm.take();
         self.bgm_frozen_for_host = false;
         if let Some(reply) = self.pending_normal_save_reply.take() {
             let _ = reply.try_send(Err(

@@ -45,6 +45,16 @@ impl PlaybackSession {
         Ok(())
     }
 
+    /// A sound service for the standalone title when the host carries none
+    /// over. None away from the standalone title, or when the provider has no
+    /// native sound.
+    pub fn title_sound_port(&mut self) -> io::Result<Option<Arc<dyn BgmServicePort>>> {
+        if self.validate_retained_title_sound_observation().is_err() {
+            return Ok(None);
+        }
+        self.assets.bgm_service_port()
+    }
+
     /// Prepare immutable title music on the fresh visual session's provider.
     /// The retained service still owns the selected source and native clock.
     pub fn prepare_retained_title_music(
@@ -74,6 +84,7 @@ impl PlaybackSession {
         port: &dyn BgmServicePort,
         audio: &mut crate::world::audio::AudioPublication,
         prepared: Vec<crate::bgm_source::BgmPreparedAdmission>,
+        sound_banks: Vec<crate::native_sound::NativeSoundBankAdmission>,
         selected_clock_word: u32,
     ) -> io::Result<crate::bgm_service::BgmRunCommitted> {
         if !matches!(audio.bgm_dispatch, BgmDispatch::LegacyRequests) {
@@ -85,6 +96,9 @@ impl PlaybackSession {
         let result = (|| {
             for admission in prepared {
                 port.bind_prepared(admission)?;
+            }
+            for admission in sound_banks {
+                port.bind_sound_bank(admission)?;
             }
             let tick = base
                 .cut

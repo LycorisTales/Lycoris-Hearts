@@ -228,7 +228,6 @@ impl SettingsAudio {
             self.new_game && stopping && self.prepared_title_music.is_none(),
             std::mem::take(&mut self.sounds),
         );
-        let voiced = !self.voices.is_empty();
         for (bank, id, volume) in std::mem::take(&mut self.voices) {
             publication.requests.push(AudioRequestRecord {
                 tick: self.tick,
@@ -271,23 +270,26 @@ impl SettingsAudio {
                 self.new_game, self.tick,
             );
         }
-        if let Some(prepared) = start_bgm
-            .then(|| self.prepared_title_music.take())
-            .flatten()
-        {
-            // Bind the new immutable SAC at the existing owner's
-            // joined Run boundary; requests are committed only once.
-            self.lane
-                .retained_title_sound()
-                .ok_or_else(|| io::Error::other("prepared settings music lost its native owner"))?
-                .publish(&publication, None, vec![prepared], None)?;
+        if let Some(owner) = self.lane.retained_title_sound() {
+            let sound_banks = match self.voice_bank_admissions(&owner) {
+                Ok(banks) => banks,
+                Err(error) => {
+                    eprintln!("settings.audio stage=flau-voice error={error}");
+                    Vec::new()
+                }
+            };
+            let prepared = start_bgm
+                .then(|| self.prepared_title_music.take())
+                .flatten()
+                .into_iter()
+                .collect();
+            // Bind the new immutable SAC and any file vocals at the existing
+            // owner's joined Run boundary; requests are committed only once.
+            owner.publish(&publication, None, prepared, sound_banks, None)?;
+        } else if start_bgm && self.prepared_title_music.is_some() {
+            return Err(io::Error::other("Settings music has no sound service"));
         } else {
             self.lane.publish_title_sound(&publication)?;
-        }
-        if voiced || self.assets.is_some() {
-            if let Err(error) = self.bind_voice_banks() {
-                eprintln!("settings.audio stage=flau-voice error={error}");
-            }
         }
         self.tick = self
             .tick
@@ -302,32 +304,37 @@ impl SettingsAudio {
         Ok(())
     }
 
-    /// A retained game sound owner plays file vocals only once their bank is
-    /// bound (the session does this after each Run); the
-    /// ordinary menu lane loads them on demand by itself.
-    fn bind_voice_banks(&mut self) -> io::Result<()> {
+    /// The file vocals a retained game sound owner is waiting for, to bind
+    /// with its next Run (the session does the same before each Run); the
+    /// ordinary menu lane loads them on demand by itself. A vocal the source
+    /// lacks is answered as absent, so its Play retires silently.
+    fn voice_bank_admissions(
+        &mut self,
+        owner: &crate::bgm_bridge::RetainedTitleSound,
+    ) -> io::Result<Vec<lycoris_engine::native_sound::NativeSoundBankAdmission>> {
+        use lycoris_engine::native_sound::NativeSoundBankAdmission;
         use lycoris_engine::world::EventAssets;
-        let Some(owner) = self.lane.retained_title_sound() else {
-            return Ok(());
-        };
-        let port = owner.port()?;
-        for request in port.sound_demands()? {
-            let kind = match request.bank {
-                -2 => 1,
-                -3 => 2,
+        let mut wanted = std::collections::BTreeSet::new();
+        for request in owner.port()?.sound_demands()? {
+            match request.bank {
+                -2 => wanted.insert((-2, 1, request.id)),
+                -3 => wanted.insert((-3, 2, request.id)),
                 _ => continue,
             };
+        }
+        let mut banks = Vec::with_capacity(wanted.len());
+        for (bank, kind, id) in wanted {
             if self.assets.is_none() {
                 self.assets = Some(lycoris_session_assets::SourceAssets::open(&self.source)?.0);
             }
             let assets = self.assets.as_mut().unwrap();
-            if let Some(admission) =
-                assets.prepare_native_sound_bank(request.bank, kind, request.id)?
-            {
-                port.bind_sound_bank(admission)?;
-            }
+            banks.push(
+                assets
+                    .prepare_native_sound_bank(bank, kind, id)?
+                    .unwrap_or_else(|| NativeSoundBankAdmission::absent(bank, kind, id)),
+            );
         }
-        Ok(())
+        Ok(banks)
     }
 
     fn retained_music_transition_idle(&self) -> io::Result<bool> {

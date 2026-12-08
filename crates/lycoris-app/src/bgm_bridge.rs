@@ -858,6 +858,7 @@ impl RetainedTitleSound {
         publication: &lycoris_engine::world::audio::AudioPublication,
         map: Option<u32>,
         prepared: Vec<lycoris_engine::bgm_source::BgmPreparedAdmission>,
+        sound_banks: Vec<lycoris_engine::native_sound::NativeSoundBankAdmission>,
         selected_clock_word: Option<u32>,
     ) -> io::Result<()> {
         let mut state = self
@@ -891,6 +892,7 @@ impl RetainedTitleSound {
                 native.bridge.port.as_ref(),
                 &mut audio,
                 prepared,
+                sound_banks,
                 state.selected_clock_word,
             );
             drop(preparation);

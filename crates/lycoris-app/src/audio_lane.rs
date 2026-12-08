@@ -1136,7 +1136,7 @@ impl AudioLane {
         publication: &lycoris_engine::world::audio::AudioPublication,
     ) -> io::Result<()> {
         if let Some(owner) = &self.retained_title_sound {
-            owner.publish(publication, None, Vec::new(), None)
+            owner.publish(publication, None, Vec::new(), Vec::new(), None)
         } else if let Some(sender) = self.sender() {
             sender.publish_with_map(publication, None)
         } else {
@@ -1176,6 +1176,7 @@ impl AudioLane {
                     ..Default::default()
                 },
                 None,
+                Vec::new(),
                 Vec::new(),
                 None,
             );

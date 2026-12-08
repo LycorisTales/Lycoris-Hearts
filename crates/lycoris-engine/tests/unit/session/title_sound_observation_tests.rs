@@ -53,6 +53,10 @@ impl EventAssets for Assets {
 }
 
 fn session(kind: u8, flags: u16) -> io::Result<PlaybackSession> {
+    session_with(Box::new(Assets), kind, flags)
+}
+
+fn session_with(assets: Box<dyn EventAssets>, kind: u8, flags: u16) -> io::Result<PlaybackSession> {
     let prepared = PreparedEvent {
         identity: PreparedIdentity {
             source_revision: "retained-title-observation".into(),
@@ -87,11 +91,45 @@ fn session(kind: u8, flags: u16) -> io::Result<PlaybackSession> {
     };
     let mut session = PlaybackSession::start(
         prepared,
-        Box::new(Assets),
+        assets,
         SessionOptions::new(EventFlags::from_words([0; 256]), EngineRandom::from_seed(1)),
     )?;
     session.world.map.displayed = Some(990);
     Ok(session)
+}
+
+/// Offers a service only once armed, so the session itself starts without one.
+struct TitleServiceAssets {
+    port: Arc<ObservationProbe>,
+    armed: Arc<std::sync::atomic::AtomicBool>,
+}
+impl EventAssets for TitleServiceAssets {
+    crate::world::background_global::empty_controller_fixture!();
+    fn bgm_service_port(&mut self) -> io::Result<Option<Arc<dyn BgmServicePort>>> {
+        Ok(self
+            .armed
+            .load(Ordering::Relaxed)
+            .then(|| Arc::clone(&self.port) as Arc<dyn BgmServicePort>))
+    }
+}
+
+#[test]
+fn title_sound_port_is_offered_only_at_the_standalone_title() -> io::Result<()> {
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut title = session_with(
+        Box::new(TitleServiceAssets {
+            port: Arc::default(),
+            armed: Arc::clone(&armed),
+        }),
+        2,
+        0x40,
+    )?;
+    assert!(title.title_sound_port()?.is_none());
+    armed.store(true, Ordering::Relaxed);
+    assert!(title.title_sound_port()?.is_some());
+    title.world.map.displayed = Some(1);
+    assert!(title.title_sound_port()?.is_none());
+    Ok(())
 }
 
 #[test]
