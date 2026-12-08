@@ -1,14 +1,11 @@
 //! Playback service scheduling, clocks, restores, generations, diagnostics and pause/resume. Tests use
-//! a simulated bounded sink and never open an audio device. Source-backed cases require explicit
-//! game paths.
+//! a simulated bounded sink and never open an audio device.
 use lycoris_audio::{
-    bank::SeBank,
-    bgm_schedule::{BgmInfo, BgmRequest},
     playback_service::{
-        AssetEvent, AssetKey, AudioAssets, AudioPlaybackService, AudioRequestKind,
-        AudioRequestSource, BlockSink, FaultInjection, RecordedRequestSource, ServiceConfig,
-        ServiceState, SimulatedSink, SinkGap, SinkSubmit, SinkTotals, TickAudioRequest,
-        TickAudioRequests, asset_channel, channel_source, session_publication_channel,
+        AudioPlaybackService, AudioRequestKind, AudioRequestSource, BlockSink, FaultInjection,
+        RecordedRequestSource, ServiceConfig, ServiceState, SimulatedSink, SinkGap, SinkSubmit,
+        SinkTotals, TickAudioRequest, TickAudioRequests, channel_source,
+        session_publication_channel,
     },
     recovery::LossCause,
     se_schedule::{AudioRequest, ENGINE_TICK_RATE},
@@ -231,8 +228,7 @@ fn short_sources_prime_before_start_and_drain_every_committed_frame() -> io::Res
         .free_running();
         let (sink, _) = RecordingSink::new(SimulatedSink::try_new(48_000, 48_000, 8_192)?);
         let starts = Arc::clone(&sink.start_leads);
-        let service =
-            AudioPlaybackService::start(fast_config(800), AudioAssets::default(), source, sink)?;
+        let service = AudioPlaybackService::start(fast_config(800), source, sink)?;
         let report = service.join()?;
         let expected_starts = if ticks == 0 {
             Vec::new()
@@ -253,7 +249,8 @@ fn short_sources_prime_before_start_and_drain_every_committed_frame() -> io::Res
 
 /// Every published tick is rendered exactly once, in order, at the sample the
 /// integer rational puts it at — and a request that arrives for a tick already
-/// rendered is counted late instead of being played in the wrong place.
+/// rendered is counted late. The lane has no sound service, so its requests
+/// are dropped with one note.
 #[test]
 fn requests_are_scheduled_by_the_tick_that_ran_them() -> io::Result<()> {
     let ticks = 120u64;
@@ -292,8 +289,7 @@ fn requests_are_scheduled_by_the_tick_that_ran_them() -> io::Result<()> {
 
     let source = RecordedRequestSource::new(batches, ENGINE_TICK_RATE, 1).free_running();
     let sink = SimulatedSink::try_new(48_000, 48_000, 8_192)?.with_consume_speed(40);
-    let service =
-        AudioPlaybackService::start(fast_config(800), AudioAssets::default(), source, sink)?;
+    let service = AudioPlaybackService::start(fast_config(800), source, sink)?;
     let report = service.join()?;
 
     let submitted: Vec<&_> = report
@@ -312,10 +308,17 @@ fn requests_are_scheduled_by_the_tick_that_ran_them() -> io::Result<()> {
     assert_eq!(report.diagnostics.blocks_rendered, ticks);
     assert_eq!(report.diagnostics.timeline_frames_submitted, ticks * 800);
     assert_eq!(report.diagnostics.late_se, 1);
-    // Lateness is not starvation and not an underrun.
-    assert_eq!(report.diagnostics.starvation_frames_bgm, 0);
-    assert_eq!(report.diagnostics.late_bgm, 0);
+    // Lateness is not an underrun.
     assert_eq!(report.diagnostics.late_voice, 0);
+    assert_eq!(report.totals.missing_frames, 0);
+    assert_eq!(
+        report
+            .notes
+            .iter()
+            .filter(|note| note.code == "audio.sound.no_service")
+            .count(),
+        1
+    );
     Ok(())
 }
 
@@ -331,8 +334,7 @@ fn the_published_clock_is_monotonic_and_maps_onto_ticks() -> io::Result<()> {
         .collect();
     let source = RecordedRequestSource::new(batches, ENGINE_TICK_RATE, 1).free_running();
     let sink = SimulatedSink::try_new(48_000, 48_000, 8_192)?.with_consume_speed(30);
-    let service =
-        AudioPlaybackService::start(fast_config(800), AudioAssets::default(), source, sink)?;
+    let service = AudioPlaybackService::start(fast_config(800), source, sink)?;
     let clock = service.clock();
     assert_eq!(clock.sample_rate(), 48_000);
 
@@ -414,8 +416,7 @@ fn a_stale_generation_is_refused_and_never_played() -> io::Result<()> {
     batches.extend((41..60).map(|tick| TickAudioRequests::empty(tick, 1)));
     let source = RecordedRequestSource::new(batches, ENGINE_TICK_RATE, 1).free_running();
     let sink = SimulatedSink::try_new(48_000, 48_000, 8_192)?.with_consume_speed(40);
-    let service =
-        AudioPlaybackService::start(fast_config(800), AudioAssets::default(), source, sink)?;
+    let service = AudioPlaybackService::start(fast_config(800), source, sink)?;
     // A snapshot restore must carry a newer generation; reusing one is refused.
     let _refused = service.control().restore_snapshot(10, 1, None)?;
     wait_for("the refused restore to be counted", || {
@@ -426,9 +427,8 @@ fn a_stale_generation_is_refused_and_never_played() -> io::Result<()> {
     assert_eq!(report.diagnostics.stale_requests_refused, 2);
     assert_eq!(report.diagnostics.restores_refused, 1);
     assert_eq!(report.diagnostics.snapshot_restores, 0);
-    // A refused batch is not a late one, and not silence.
+    // A refused batch is not a late one.
     assert_eq!(report.diagnostics.late_se, 0);
-    assert_eq!(report.diagnostics.starvation_frames_bgm, 0);
     assert_eq!(report.final_generation, 1);
     Ok(())
 }
@@ -439,8 +439,7 @@ fn a_stale_generation_is_refused_and_never_played() -> io::Result<()> {
 ///
 /// The fault is on the producer: it stops rendering for long enough that the
 /// queue's lead is consumed. Nothing tells the counters what to say — the
-/// device's own missing-frame count rises, the late counters do not, and the
-/// starvation counter does not.
+/// device's own missing-frame count rises and the late counters do not.
 #[test]
 fn a_stalled_producer_is_an_underrun_and_not_a_late_event() -> io::Result<()> {
     let batches: Vec<TickAudioRequests> = (0..90)
@@ -457,7 +456,7 @@ fn a_stalled_producer_is_an_underrun_and_not_a_late_event() -> io::Result<()> {
         },
         ..fast_config(800)
     };
-    let service = AudioPlaybackService::start(config, AudioAssets::default(), source, sink)?;
+    let service = AudioPlaybackService::start(config, source, sink)?;
     let report = service.join()?;
 
     assert_eq!(report.diagnostics.injected_faults, 1);
@@ -470,11 +469,9 @@ fn a_stalled_producer_is_an_underrun_and_not_a_late_event() -> io::Result<()> {
         report.totals.missing_frames
     );
     assert!(report.diagnostics.device_underrun_chunks > 0);
-    // Three counters, and an underrun feeds neither of the other two.
+    // An underrun feeds no other counter.
     assert_eq!(report.diagnostics.late_se, 0);
-    assert_eq!(report.diagnostics.late_bgm, 0);
     assert_eq!(report.diagnostics.late_voice, 0);
-    assert_eq!(report.diagnostics.starvation_frames_bgm, 0);
     assert_eq!(report.diagnostics.device_gaps, 0);
     Ok(())
 }
@@ -549,12 +546,7 @@ impl BlockSink for HandDevice {
 fn a_lean_queue_is_not_a_producer_stall_but_a_starved_wait_is() -> io::Result<()> {
     let device = HandDevice::default();
     let (sender, source) = channel_source();
-    let service = AudioPlaybackService::start(
-        fast_config(800),
-        AudioAssets::default(),
-        source,
-        device.clone(),
-    )?;
+    let service = AudioPlaybackService::start(fast_config(800), source, device.clone())?;
     // Four blocks prime and start the device.
     for tick in 0..4 {
         sender.send(TickAudioRequests::empty(tick, 1))?;
@@ -599,8 +591,7 @@ fn backpressure_retains_the_block_rather_than_dropping_it() -> io::Result<()> {
     // Room for two blocks only, against a lead bound of eight.
     let mut sink = SimulatedSink::try_new(48_000, 48_000, 8_192)?.with_consume_speed(40);
     sink.clamp_queue_to = Some(1_600);
-    let service =
-        AudioPlaybackService::start(fast_config(800), AudioAssets::default(), source, sink)?;
+    let service = AudioPlaybackService::start(fast_config(800), source, sink)?;
     let report = service.join()?;
     assert_eq!(report.diagnostics.blocks_rendered, ticks);
     assert_eq!(report.diagnostics.blocks_submitted, ticks);
@@ -609,119 +600,6 @@ fn backpressure_retains_the_block_rather_than_dropping_it() -> io::Result<()> {
         report.diagnostics.backpressure_retries > 0,
         "the clamped queue never actually refused a block"
     );
-    Ok(())
-}
-
-/// A minimal finite SE bank, using the same SEQW layout as `sequencer.rs`'s
-/// synthetic fixtures: one instrument, one note and three audible ADPCM blocks.
-fn retry_test_bank() -> io::Result<SeBank> {
-    retry_test_bank_with_track([60, 4, 127, 0xb0, 0, 0x7f, 0])
-}
-
-fn retry_test_bank_with_track(track: [u8; 7]) -> io::Result<SeBank> {
-    let mut bytes = vec![0u8; 0xb0];
-    bytes[..4].copy_from_slice(b"SEQW");
-    for (at, value) in [
-        (0x04, 0x40u32), // WAV offset
-        (0x14, 0x30),    // ADPCM bytes
-        (0x20, u32::MAX),
-        (0x24, 8),    // indexed bank's first record
-        (0x28, 0x18), // sequence record size
-        (0x34, 4),    // track offset relative to record + 0x0c
-        (0x44, 0x70), // WAV block size
-        (0x48, 0x40), // WAV header and instrument
-        (0x4c, 0x20), // instrument bytes
-        (0x54, 0x30), // ADPCM bytes
-        (0x58, 0x0001_0001),
-    ] {
-        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
-    }
-    // Tempo 75 advances one sequence tick on the first engine frame. A gate
-    // of four avoids keying off before the first PCM block is rendered; the
-    // three-block ADPCM body still finishes within that first PCM block.
-    bytes[0x30..0x34].copy_from_slice(&[64, 1, 75, 1]); // priority/tracks/tempo/gate mode
-    bytes[0x38..0x3f].copy_from_slice(&track);
-    bytes[0x40..0x44].copy_from_slice(b"WAV ");
-    bytes[0x60..0x62].copy_from_slice(&0x20u16.to_le_bytes());
-    bytes[0x64..0x66].copy_from_slice(&(-1i16).to_le_bytes()); // final zone
-    bytes[0x6c..0x72].copy_from_slice(&[0, 127, 0, 127, 64, 64]);
-    for (index, block) in bytes[0x80..].as_chunks_mut::<16>().0.iter_mut().enumerate() {
-        block.fill(0x77);
-        block[0] = 0; // predictor 0, shift 0: audibly nonzero
-        block[1] = u8::from(index == 2); // final block ends the sample
-    }
-    SeBank::load(9, "dual retry fixture", bytes)
-}
-
-#[test]
-fn a_retried_primary_block_delivers_its_current_secondary_mix_exactly_once() -> io::Result<()> {
-    let ticks = 8u64;
-    // Exercise both an interior block and the final block before EOF/drain.
-    for refused_tick in [1, ticks - 1] {
-        let batches = (0..ticks)
-            .map(|tick| {
-                let mut kind = play_se(0);
-                if let AudioRequestKind::Se(AudioRequest::PlaySe(request)) = &mut kind {
-                    request.params.p6 = 32 + tick as u8 * 8;
-                }
-                TickAudioRequests {
-                    tick,
-                    generation: 1,
-                    sync_count: 1.0,
-                    pause: Default::default(),
-                    bgm_dispatch: lycoris_engine::bgm_service::BgmDispatch::LegacyRequests,
-                    requests: vec![TickAudioRequest {
-                        tick,
-                        order: 0,
-                        kind,
-                    }],
-                }
-            })
-            .collect();
-        let source = RecordedRequestSource::new(batches, ENGINE_TICK_RATE, 1).free_running();
-        let (mut sink, primary) = RecordingSink::new(
-            SimulatedSink::try_new(48_000, 48_000, 8_192)?.with_consume_speed(40),
-        );
-        let secondary = Arc::new(Mutex::new(Vec::new()));
-        sink.secondary_log = Some(Arc::clone(&secondary));
-        sink.reject_once_at = Some(refused_tick * 800);
-        let refusals = Arc::clone(&sink.forced_refusals);
-        let mut assets = AudioAssets::default();
-        assets.banks.insert(retry_test_bank()?);
-        let config = ServiceConfig {
-            voice_lanes: [true, false, false],
-            ..fast_config(800)
-        };
-        let report = AudioPlaybackService::start(config, assets, source, sink)?.join()?;
-
-        assert_eq!(refusals.load(Ordering::Relaxed), 1);
-        assert!(report.diagnostics.backpressure_retries > 0);
-        assert_eq!(report.diagnostics.blocks_rendered, ticks);
-        assert_eq!(report.diagnostics.blocks_submitted, ticks);
-        assert_eq!(report.diagnostics.timeline_frames_submitted, ticks * 800);
-        let first = locked(&primary)?;
-        let second = locked(&secondary)?;
-        assert_eq!(first.len(), ticks as usize);
-        for (tick, (generation, block)) in first.iter().enumerate() {
-            let peak = block
-                .iter()
-                .flatten()
-                .map(|sample| i32::from(*sample).abs())
-                .max()
-                .unwrap_or(0);
-            assert_eq!(*generation, 1, "tick {tick}");
-            assert_eq!(block.len(), 800, "tick {tick}");
-            assert!(
-                peak > 0,
-                "tick {tick} must contain the fixture's audible SE"
-            );
-        }
-        assert!(first.windows(2).all(|pair| pair[0].1 != pair[1].1));
-        assert_eq!(
-            *first, *second,
-            "every accepted tick must keep its paired PCM"
-        );
-    }
     Ok(())
 }
 
@@ -739,8 +617,7 @@ fn pause_holds_the_clock_and_resume_continues_from_it() -> io::Result<()> {
         released: Arc::clone(&released),
     };
     let sink = SimulatedSink::try_new(48_000, 48_000, 8_192)?.with_consume_speed(10);
-    let service =
-        AudioPlaybackService::start(fast_config(800), AudioAssets::default(), source, sink)?;
+    let service = AudioPlaybackService::start(fast_config(800), source, sink)?;
     let clock = service.clock();
 
     for batch in (0..120).map(|tick| TickAudioRequests::empty(tick, 1)) {
@@ -785,88 +662,6 @@ fn pause_holds_the_clock_and_resume_continues_from_it() -> io::Result<()> {
     assert_eq!(report.diagnostics.device_gaps, 0);
     assert_eq!(report.diagnostics.snapshot_restores, 0);
     assert!(!report.final_clock.playing);
-    Ok(())
-}
-
-// --- 8. lazy residency ------------------------------------------------------
-
-/// Batches over `0..ticks`, with each `(tick, kind)` placed on its own tick.
-fn batches_with(ticks: u64, placed: &[(u64, AudioRequestKind)]) -> Vec<TickAudioRequests> {
-    (0..ticks)
-        .map(|tick| TickAudioRequests {
-            tick,
-            generation: 1,
-            sync_count: 1.0,
-            pause: Default::default(),
-            bgm_dispatch: lycoris_engine::bgm_service::BgmDispatch::LegacyRequests,
-            requests: placed
-                .iter()
-                .filter(|(at, _)| *at == tick)
-                .enumerate()
-                .map(|(order, (at, kind))| TickAudioRequest {
-                    tick: *at,
-                    order,
-                    kind: kind.clone(),
-                })
-                .collect(),
-        })
-        .collect()
-}
-
-/// The EE tick waits while IOP blocks continue. A named loader refusal
-/// releases the set/play pair in original order.
-#[test]
-fn a_held_request_preserves_domain_order_without_displacing_ticks() -> io::Result<()> {
-    let (delivery, inbox) = asset_channel();
-    delivery.pending(AssetKey::Bgm(25))?;
-    let placed = vec![
-        (
-            10u64,
-            AudioRequestKind::Bgm(BgmRequest::Set(BgmInfo {
-                bank: 2,
-                music: 25,
-                volume: 25_000,
-                field_08: 0,
-                field_0c: 0,
-                flags: 0,
-            })),
-        ),
-        (11, AudioRequestKind::Bgm(BgmRequest::Play { bank: 2 })),
-        (12, play_se(1)),
-    ];
-    let source =
-        RecordedRequestSource::new(batches_with(40, &placed), ENGINE_TICK_RATE, 1).free_running();
-    // Observe the held EE boundary at the actual rate. An overloaded 40x debug
-    // sink can underrun past it before the test delivers its named refusal.
-    let sink = SimulatedSink::try_new(48_000, 48_000, 8_192)?;
-    let config = ServiceConfig {
-        asset_hold_ticks: 120,
-        ..fast_config(800)
-    };
-    let service = AudioPlaybackService::start_with_inbox(
-        config,
-        AudioAssets::default(),
-        Some(inbox),
-        source,
-        sink,
-    )?;
-    wait_for("render to stop at the pending BGM set", || {
-        service.clock().reading().tick == 10
-    })?;
-    delivery.send(AssetEvent::Unavailable {
-        key: AssetKey::Bgm(25),
-        reason: "test loader refusal".to_owned(),
-    })?;
-    let report = service.join()?;
-
-    assert_eq!(report.diagnostics.assets_late, 0);
-    assert_eq!(report.diagnostics.late_bgm, 0);
-    assert_eq!(report.diagnostics.late_se, 0);
-    assert_eq!(report.diagnostics.starvation_frames_bgm, 0);
-    assert_eq!(report.diagnostics.assets_refused, 0);
-    assert_eq!(report.diagnostics.assets_unavailable, 1);
-    assert_eq!(report.final_positions.tick, 40);
-    assert!(report.diagnostics.blocks_rendered >= 40);
     Ok(())
 }
 
@@ -1129,7 +924,6 @@ fn native_bgm_worker_slow_host_holds_preserve_constant_pcm_without_inserted_zero
             lead_blocks: 1,
             ..fast_config(800)
         },
-        AudioAssets::default(),
         source,
         sink,
     )?;
@@ -1272,7 +1066,6 @@ fn native_sound_startup_hold_primes_and_drains_before_the_first_ordinary_waterma
             lead_blocks: 5,
             ..fast_config(800)
         },
-        AudioAssets::default(),
         source,
         sink,
     )?;
@@ -1385,6 +1178,66 @@ fn native_sound_startup_hold_primes_and_drains_before_the_first_ordinary_waterma
     Ok(())
 }
 
+/// A refused primary block is offered again with the recording lane's block
+/// kept beside it, so both lanes receive every tick exactly once.
+#[test]
+fn a_retried_primary_block_delivers_its_current_secondary_mix_exactly_once() -> io::Result<()> {
+    let ticks = 8u64;
+    // Exercise both an interior block and the final block before EOF/drain.
+    for refused_tick in [1, ticks - 1] {
+        let (sender, source, _link) = session_publication_channel(1);
+        let (mut sink, primary) = RecordingSink::new(
+            SimulatedSink::try_new(48_000, 48_000, 8_192)?.with_consume_speed(40),
+        );
+        let secondary = Arc::new(Mutex::new(Vec::new()));
+        sink.secondary_log = Some(Arc::clone(&secondary));
+        sink.reject_once_at = Some(refused_tick * 800);
+        let refusals = Arc::clone(&sink.forced_refusals);
+        let config = ServiceConfig {
+            voice_lanes: [true, false, false],
+            ..fast_config(800)
+        };
+        let service = AudioPlaybackService::start(config, source, sink)?;
+        let mut expected_first = Vec::new();
+        let mut expected_second = Vec::new();
+        for tick in 0..ticks {
+            let mut batch = startup_sound_transport_batch(tick + 1, tick)?;
+            let other: Arc<[[i16; 2]]> =
+                Arc::from(vec![[300 + tick as i16, -400 - tick as i16]; 800]);
+            let mixed: Vec<_> = other
+                .iter()
+                .zip(batch.output[0].pcm.iter())
+                .map(|(sound, music)| [sound[0] + music[0], sound[1] + music[1]])
+                .collect();
+            expected_first.push(startup_sound_expected(&batch)?);
+            expected_second.push(native_master_pcm(&mixed));
+            if let Some(body) = batch.sound_output.as_mut() {
+                body.alternate_pcm[0] = Some(other);
+            }
+            sender.publish(&native_transport_publication(1, batch))?;
+        }
+        sender.close();
+        let report = service.join()?;
+
+        assert_eq!(refusals.load(Ordering::Relaxed), 1);
+        assert!(report.diagnostics.backpressure_retries > 0);
+        assert_eq!(report.diagnostics.blocks_rendered, ticks);
+        assert_eq!(report.diagnostics.blocks_submitted, ticks);
+        assert_eq!(report.diagnostics.timeline_frames_submitted, ticks * 800);
+        let blocks = |log: &SubmissionLog| -> io::Result<Vec<Vec<StereoFrame>>> {
+            Ok(locked(log)?.iter().map(|row| row.1.clone()).collect())
+        };
+        assert_eq!(blocks(&primary)?, expected_first);
+        assert_eq!(
+            blocks(&secondary)?,
+            expected_second,
+            "every accepted tick must keep its paired PCM"
+        );
+        assert!(expected_first.windows(2).all(|pair| pair[0] != pair[1]));
+    }
+    Ok(())
+}
+
 // --- 9. snapshot restores ------------------------------------------------------
 
 /// A snapshot load re-primes a cold service at the saved tick with no history:
@@ -1398,9 +1251,7 @@ fn a_cold_service_restored_at_a_saved_tick_accepts_the_next_batch() -> io::Resul
     let (sender, source, link) = session_publication_channel(1);
     let (sink, log) =
         RecordingSink::new(SimulatedSink::try_new(48_000, 48_000, 8_192)?.with_consume_speed(40));
-    let mut assets = AudioAssets::default();
-    assets.banks.insert(retry_test_bank()?);
-    let service = AudioPlaybackService::start(fast_config(800), assets, source, sink)?;
+    let service = AudioPlaybackService::start(fast_config(800), source, sink)?;
     let control = service.control();
     let generation = link.next_generation();
     assert!(link.begin_snapshot_generation(generation, SAVED));
@@ -1458,13 +1309,21 @@ fn a_cold_service_restored_at_a_saved_tick_accepts_the_next_batch() -> io::Resul
             .collect::<Vec<_>>()
     );
     assert_eq!(report.final_positions.tick, SAVED + 7);
+    // This lane has no sound service: its request is dropped and noted once.
     assert!(
         locked(&log)?
             .iter()
             .flat_map(|(_, block)| block)
             .flatten()
-            .any(|sample| *sample != 0),
-        "the first request after the restore sounds"
+            .all(|sample| *sample == 0)
+    );
+    assert_eq!(
+        report
+            .notes
+            .iter()
+            .filter(|note| note.code == "audio.sound.no_service")
+            .count(),
+        1
     );
     Ok(())
 }
@@ -1486,7 +1345,6 @@ fn a_restored_native_cut_accepts_the_next_credit_and_plays_its_pcm() -> io::Resu
             lead_blocks: 2,
             ..fast_config(800)
         },
-        AudioAssets::default(),
         source,
         sink,
     )?;

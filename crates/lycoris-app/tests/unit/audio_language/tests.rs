@@ -132,14 +132,8 @@ fn disc_sources_validate_all_required_vocals_and_event_failures_before_route_sel
         );
         let active_source = open_base_source(active, DEFAULT_READ_LIMIT)?;
         let alternate_source = open_base_source(alternate, DEFAULT_READ_LIMIT)?;
-        let active_index = SoundIndex::load(
-            active_source.as_ref(),
-            crate::audio_assets::SOUND_INDEX_LIMIT,
-        )?;
-        let alternate_index = SoundIndex::load(
-            alternate_source.as_ref(),
-            crate::audio_assets::SOUND_INDEX_LIMIT,
-        )?;
+        let active_index = SoundIndex::load(active_source.as_ref(), SOUND_INDEX_LIMIT)?;
+        let alternate_index = SoundIndex::load(alternate_source.as_ref(), SOUND_INDEX_LIMIT)?;
         let kind = SOUND_KINDS.iter().find(|kind| kind.kind == 3).unwrap();
         let required = live_aliases(alternate_source.as_ref(), &alternate_index, kind)?;
         let (&alias, range) = required.first_key_value().unwrap();

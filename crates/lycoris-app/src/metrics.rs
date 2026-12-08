@@ -1076,7 +1076,6 @@ impl DriftStatistics {
 /// and are reported separately.
 #[must_use]
 pub fn audio_report_json(status: &crate::audio_lane::AudioLaneStatus) -> serde_json::Value {
-    use crate::audio_lane::VoiceComparison;
     let drift = DriftStatistics::of(&status.samples);
     let phases: Vec<f64> = status
         .picture_samples
@@ -1092,28 +1091,6 @@ pub fn audio_report_json(status: &crate::audio_lane::AudioLaneStatus) -> serde_j
     let phase_p95 = percentile(&absolute, 0.95);
     let diagnostics = &status.diagnostics;
     let publication = &status.publication;
-    let voices: Vec<serde_json::Value> = status
-        .voices
-        .iter()
-        .map(|voice| {
-            serde_json::json!({
-                "tick": voice.tick,
-                "alias": voice.alias,
-                "session_hold_ticks": voice.session_hold_ticks,
-                "service_first_tick": voice.service_first_tick,
-                "service_last_tick": voice.service_last_tick,
-                "service_span_ticks": voice.service_span_ticks,
-                "service_voiced_ticks": voice.service_voiced_ticks,
-                "silent": voice.silent,
-                "agrees": voice.agrees(),
-            })
-        })
-        .collect();
-    let disagreements = status
-        .voices
-        .iter()
-        .filter(|voice| !VoiceComparison::agrees(voice))
-        .count();
     serde_json::json!({
         "attached": status.attached,
         "master": status.master,
@@ -1135,11 +1112,9 @@ pub fn audio_report_json(status: &crate::audio_lane::AudioLaneStatus) -> serde_j
         },
         "late_events": {
             "se": diagnostics.late_se,
-            "bgm": diagnostics.late_bgm,
             "voice": diagnostics.late_voice,
         },
         "starvation": {
-            "bgm_frames": diagnostics.starvation_frames_bgm,
             "producer_stalls": diagnostics.producer_stalls,
         },
         "device_underruns": {
@@ -1196,30 +1171,7 @@ pub fn audio_report_json(status: &crate::audio_lane::AudioLaneStatus) -> serde_j
             "estimate_within_one_tick": phase_p95.map(|value| value <= 1.0),
             "note": "Actual picture tick minus raw endpoint playback tick, sampled after the window present call, including held-picture redraws. Point estimate only; uncertainty is reported separately. Neither the display's physical scanout nor speaker latency is measured; physical audio/video alignment requires observation.",
         },
-        "assets": {
-            "probe_ticks": status.probe.ticks,
-            "probe_seconds": number(status.probe.seconds),
-            "probe_truncated": status.probe.truncated,
-            "probe_publications": status.probe.publications,
-            "probe_requests": status.probe.requests,
-            "bank_aliases": status.probe.bank_aliases,
-            "voice_aliases": status.probe.voice_aliases,
-            "music": status.probe.music,
-            "banks_loaded": status.assets.banks_loaded,
-            "voices_loaded": status.assets.voices_loaded,
-            "voice_bytes": status.assets.voice_bytes,
-            "music_prepared": status.assets.music_prepared,
-            "music_refused": status.assets.music_refused,
-        },
-        "voices": voices,
-        "voice_disagreements": disagreements,
-        "notes": status
-            .notes
-            .iter()
-            .chain(status.probe.notes.iter())
-            .chain(status.assets.notes.iter())
-            .cloned()
-            .collect::<Vec<String>>(),
+        "notes": status.notes,
     })
 }
 
@@ -1233,12 +1185,7 @@ pub fn audio_report_lines(status: &crate::audio_lane::AudioLaneStatus) -> Vec<St
              than zero and picture selection used the wall clock"
                 .to_owned(),
         );
-        for note in status
-            .notes
-            .iter()
-            .chain(status.probe.notes.iter())
-            .chain(status.assets.notes.iter())
-        {
+        for note in &status.notes {
             lines.push(format!("AUDIO NOTE {note}"));
         }
         return lines;
@@ -1263,13 +1210,11 @@ pub fn audio_report_lines(status: &crate::audio_lane::AudioLaneStatus) -> Vec<St
         status.publication.generation,
     ));
     lines.push(format!(
-        "AUDIO COUNTERS late se/bgm/voice {}/{}/{}; starvation {} BGM frames and {} producer \
-         stall(s); device underruns {} frames in {} chunk(s); gaps {} device ({} frames) and {} \
-         restore(s) ({} frames), {} restore(s) refused",
+        "AUDIO COUNTERS late se/voice {}/{}; {} producer stall(s); device underruns {} frames in \
+         {} chunk(s); gaps {} device ({} frames) and {} restore(s) ({} frames), {} restore(s) \
+         refused",
         diagnostics.late_se,
-        diagnostics.late_bgm,
         diagnostics.late_voice,
-        diagnostics.starvation_frames_bgm,
         diagnostics.producer_stalls,
         diagnostics.device_underrun_frames,
         diagnostics.device_underrun_chunks,
@@ -1331,74 +1276,7 @@ pub fn audio_report_lines(status: &crate::audio_lane::AudioLaneStatus) -> Vec<St
         value(drift.max_ticks),
         value(drift.spread_ticks),
     ));
-    lines.push(format!(
-        "AUDIO ASSETS residency was read while the run ran, over {} probe Run(s) — there is no \
-         probe — and {:.3} s on the loader thread{}; the script asked for {} bank alias(es), {} \
-         voice alias(es) and {} music id(s); prepared {} bank(s), {} voice body(ies) ({} bytes) \
-         and {} music stream(s), {} refused",
-        status.probe.ticks,
-        status.probe.seconds,
-        if status.probe.truncated {
-            " (truncated on its own bound)"
-        } else {
-            ""
-        },
-        status.probe.bank_aliases.len(),
-        status.probe.voice_aliases.len(),
-        status.probe.music.len(),
-        status.assets.banks_loaded,
-        status.assets.voices_loaded,
-        status.assets.voice_bytes,
-        status.assets.music_prepared,
-        status.assets.music_refused,
-    ));
-    for voice in &status.voices {
-        lines.push(format!(
-            "AUDIO VOICE tick {} alias {}: the body is {} Run(s) long and the session holds the \
-             page for exactly that; the service rendered voice on ticks {}..{} — a {}-Run span \
-             with {} voiced — {}",
-            voice.tick,
-            voice.alias,
-            voice.session_hold_ticks,
-            voice.service_first_tick,
-            voice.service_last_tick,
-            voice.service_span_ticks,
-            voice.service_voiced_ticks,
-            if voice.agrees() {
-                "AGREE".to_owned()
-            } else if voice.silent {
-                "DISAGREE: the service rendered no voice at all for this request".to_owned()
-            } else if voice.service_voiced_ticks != voice.service_span_ticks {
-                format!(
-                    "DISAGREE: {} tick(s) inside the span carried no voice, which is a gap and \
-                     not a short tail",
-                    voice.service_span_ticks - voice.service_voiced_ticks
-                )
-            } else if voice
-                .session_hold_ticks
-                .saturating_sub(voice.service_span_ticks)
-                == 1
-            {
-                "DISAGREE by 1 Run: the span is one Run short with no gap in it. \
-                 `VoiceLength::ticks` is a `div_ceil`, so a body that does not end on a Run \
-                 boundary spends its last Run only partly sounding, and a per-tick RMS over the \
-                 whole 800-frame block can read zero there. This reading is consistent with that \
-                 rounding and is reported, not absorbed: it is not evidence that the two agree."
-                    .to_owned()
-            } else {
-                format!(
-                    "DISAGREE by {} Run(s)",
-                    voice.service_span_ticks.abs_diff(voice.session_hold_ticks)
-                )
-            },
-        ));
-    }
-    for note in status
-        .notes
-        .iter()
-        .chain(status.probe.notes.iter())
-        .chain(status.assets.notes.iter())
-    {
+    for note in &status.notes {
         lines.push(format!("AUDIO NOTE {note}"));
     }
     lines

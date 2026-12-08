@@ -115,8 +115,8 @@ impl PlaybackRuntime {
     /// before the first Run publishes into it: a service started late runs
     /// behind the picture by however long it took to start, and the whole point
     /// of the clock is that the offset is the stated priming lead and nothing
-    /// else. `AudioLane::attach_to_output` therefore does its asset probe and its device
-    /// open here, inside the startup trace, and both are measured.
+    /// else. `AudioLane::attach_to_output` therefore does its device open here,
+    /// inside the startup trace, where it is measured.
     pub fn start_with_audio(
         request: PlayRequest,
         build: GameBuild,
@@ -206,15 +206,7 @@ impl PlaybackRuntime {
         retained_audio: Option<AudioLane>,
     ) -> Self {
         let started = Instant::now();
-        // The duration provider and audible route must use the same captured
-        // source, including a viewer start and a historical snapshot restore.
         let mut options = options.clone();
-        options
-            .primary_voice_source
-            .clone_from(&request.primary_voice_source);
-        options
-            .primary_voice_plan
-            .clone_from(&request.primary_voice_plan);
         options.recording.clone_from(&request.recording);
         match crate::audio_language::policy_for_primary_source(
             &request.game_path,
@@ -235,11 +227,11 @@ impl PlaybackRuntime {
         // `PlaybackSession` restarts its own generation at 1, so that is the
         // token the first publications carry and the token the service must
         // start under.
-        // The probe and the device open are a startup stage of their own, so
-        // the trace attributes them rather than folding them into selection.
+        // The device open is a startup stage of its own, so the trace
+        // attributes it rather than folding it into selection.
         let _ = startup.stage("audio_preparation", 0.0);
         let audio = retained_audio
-            .unwrap_or_else(|| AudioLane::attach_to_output(&request, &options, 1, media_output));
+            .unwrap_or_else(|| AudioLane::attach_to_output(&options, 1, media_output));
         let _ = startup.stage("selection_and_control", started.elapsed().as_secs_f64());
         // Audio output can lag the simulation by both the service's priming
         // lead and the device's output buffer. Retain two seconds of snapshot
@@ -391,7 +383,6 @@ impl PlaybackRuntime {
             let diagnostics = self.audio.counters().diagnostics;
             let faults = diagnostics.device_underrun_frames
                 + diagnostics.device_gap_frames
-                + diagnostics.starvation_frames_bgm
                 + diagnostics.producer_stalls;
             if faults > self.preparation_audio_faults
                 && let Some(service) = &service
@@ -406,19 +397,16 @@ impl PlaybackRuntime {
                 metrics::cadence_probe::record(
                     "audio_diag",
                     &format!(
-                        "{},{},{},{},{},{},{},{},{},{},{},{}",
+                        "{},{},{},{},{},{},{},{},{}",
                         self.admitted_epoch.unwrap_or(0),
                         diagnostics.device_underrun_frames,
                         diagnostics.device_underrun_chunks,
                         diagnostics.device_gap_frames,
-                        diagnostics.starvation_frames_bgm,
                         diagnostics.producer_stalls,
                         diagnostics.late_se,
-                        diagnostics.late_bgm,
                         diagnostics.late_voice,
                         diagnostics.blocks_submitted,
                         diagnostics.timeline_frames_submitted,
-                        diagnostics.assets_late,
                     ),
                 );
             }
@@ -784,18 +772,16 @@ impl PlaybackRuntime {
     }
 
     /// A live Audio Language change: the session records it at its next Run
-    /// boundary (voice lengths time page waits) and the audio lane reads
-    /// speech from the new source from then on.
+    /// boundary (voice lengths time page waits) and reads speech from the new
+    /// source from then on.
     pub fn set_primary_voice_source(
         &mut self,
         path: Option<std::path::PathBuf>,
         plan: lycoris_formats::voice_cast::VoicePlan,
     ) -> Result<(), String> {
         self.simulation
-            .set_primary_voice_source(path.clone(), plan.clone())
-            .map_err(|error| error.to_string())?;
-        self.audio.switch_primary_voice_source(path, plan);
-        Ok(())
+            .set_primary_voice_source(path, plan)
+            .map_err(|error| error.to_string())
     }
 
     /// Speaker Settings: recorded at the next Run boundary, then positional
@@ -2833,12 +2819,6 @@ impl CutsceneState {
 
     fn audio_options_for_request(&self, request: &PlayRequest) -> Result<AudioOptions, String> {
         let mut options = self.audio.clone();
-        options
-            .primary_voice_source
-            .clone_from(&request.primary_voice_source);
-        options
-            .primary_voice_plan
-            .clone_from(&request.primary_voice_plan);
         options.primary_movie_policy = crate::audio_language::policy_for_primary_source(
             &request.game_path,
             request.primary_voice_source.as_deref(),

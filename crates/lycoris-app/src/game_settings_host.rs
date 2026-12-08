@@ -186,9 +186,9 @@ impl<'a> HostEffects<'a> {
     }
 
     /// A live Audio Language change: the running session records the new
-    /// spoken-audio source at its next Run boundary and the audio lane reads
-    /// speech from it from then on. Without a session it is resolved again
-    /// when the next one starts.
+    /// spoken-audio source at its next Run boundary and reads speech from it
+    /// from then on. Without a session it is resolved again when the next one
+    /// starts.
     fn set_voice_language(&mut self, target: &SettingsBundle) -> io::Result<()> {
         let Some(path) = self.game.source.clone() else {
             return Ok(());

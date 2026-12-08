@@ -206,49 +206,7 @@ fn primary_start_failure_does_not_leave_secondary_playing_alone() {
 
 #[test]
 fn audio_off_is_a_named_refusal_not_a_silent_one() {
-    let request = PlayRequest {
-        dialogue_mode: Default::default(),
-        sound_output: 0,
-        speaker_angles: None,
-        // The recording tracks are off in these fixtures.
-        recording: None,
-        primary_voice_source: None,
-        primary_voice_plan: Default::default(),
-        dual_voice_wait: false,
-        game_path: PathBuf::from("."),
-        file: 757,
-        script: 2,
-        mode: 1,
-        seed: 0,
-        fast_seed: Some(0),
-        current_character: crate::playback::DEFAULT_CURRENT_CHARACTER,
-        widescreen: false,
-        world_clock_start_ticks: crate::playback::DEFAULT_WORLD_CLOCK_TICKS,
-        ticks: Some(1),
-        witness: None,
-        fast_forward: None,
-        capture_hold: None,
-        window_capture_holds: Vec::new(),
-        window_capture_fast_forward_lead: None,
-        session_seed: None,
-        field_entry: None,
-        normal_playtime: None,
-        title_save_available: None,
-        title_resume_flags: None,
-        preload_trigger_map: true,
-        starting_map: None,
-        debug_block: false,
-        // A recorded audio-lane harness has no window and no pad.
-        player_attached: false,
-        window_auto_confirm: None,
-        message_auto_advance: false,
-    };
-    let lane = AudioLane::attach_to_output(
-        &request,
-        &AudioOptions::off(),
-        1,
-        MediaOutputClient::detached(),
-    );
+    let lane = AudioLane::attach_to_output(&AudioOptions::off(), 1, MediaOutputClient::detached());
     assert!(!lane.attached());
     let status = lane.status();
     assert_eq!(status.notes.len(), 1);
@@ -257,17 +215,16 @@ fn audio_off_is_a_named_refusal_not_a_silent_one() {
 
 /// A snapshot load re-primes the lane's cold service at the restored tick
 /// with no history. The restored session's next publication (its own
-/// generation on the record) is stamped with the new one and accepted, and
-/// the legacy music its logical state says is playing is started again once.
+/// generation on the record) is stamped with the new one and accepted. The
+/// lane has no sound service, so it names no music.
 #[test]
-fn a_snapshot_restore_accepts_the_next_publication_and_restarts_legacy_music() -> io::Result<()> {
+fn a_snapshot_restore_accepts_the_next_publication() -> io::Result<()> {
     let (sender, source, link) = session_publication_channel(1);
     let service = AudioPlaybackService::start(
         ServiceConfig {
             block_frames: BLOCK_FRAMES,
             ..ServiceConfig::default()
         },
-        AudioAssets::default(),
         source,
         EndpointProbe::new(1),
     )?;
@@ -287,15 +244,11 @@ fn a_snapshot_restore_accepts_the_next_publication_and_restarts_legacy_music() -
         sync: 1.0,
         ..Default::default()
     };
-    publication.state.bgm_playing_bank = Some(0);
-    publication.state.bgm[0].staged_music = Some(7);
-    publication.state.bgm[0].staged_volume = 100;
-    publication.state.bgm[0].committed = true;
     let sender = lane
         .sender()
         .ok_or_else(|| io::Error::other("sender absent"))?;
     sender.publish(&publication)?;
-    assert_eq!(lane.published_bgm_bank()?, Some(0));
+    assert_eq!(lane.published_bgm_bank()?, None);
     publication.tick = 90_002;
     sender.publish(&publication)?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -314,8 +267,7 @@ fn a_snapshot_restore_accepts_the_next_publication_and_restarts_legacy_music() -
             publication_stats.flushed_stale,
             publication_stats.generation,
         ),
-        (2, 2, 0, 2),
-        "only the first publication restarts the music"
+        (2, 0, 0, 2)
     );
     drop(sender);
     lane.finish();

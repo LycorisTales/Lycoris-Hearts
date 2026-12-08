@@ -1,16 +1,16 @@
 //! The audio playback service: one worker between the session and the device.
 //!
 //! [`AudioPlaybackService`] owns an [`AudioTimeline`], a resampler and a [`DeviceSession`] on its
-//! own thread. It schedules per-tick requests tagged with their tick and session generation,
-//! renders whole ticks ahead of the device by at most [`ServiceConfig::lead_blocks`] (default
-//! [`DEFAULT_LEAD_BLOCKS`], 133.3 ms at 48 kHz), starts the device after
-//! [`ServiceConfig::prime_blocks`], and publishes the [`AudioClockReading`] pictures are selected
-//! against. Nothing runs in the device callback, which only drains PCM from [`crate::transport`];
-//! a block the queue refuses is retained and offered again. Late events, starvation silence,
-//! device underruns and recovery gaps stay four separate counters ([`ServiceDiagnostics`]). A
-//! batch from a generation the service has left is refused and counted; a snapshot restore
-//! ([`ServiceControl::restore_snapshot`]) starts a new generation and renders nothing before it.
-use crate::bank::{SeBank, SeBankSet};
+//! own thread. It takes the sound service's committed PCM and the per-tick requests tagged with
+//! their tick and session generation, renders whole ticks ahead of the device by at most
+//! [`ServiceConfig::lead_blocks`] (default [`DEFAULT_LEAD_BLOCKS`], 133.3 ms at 48 kHz), starts
+//! the device after [`ServiceConfig::prime_blocks`], and publishes the [`AudioClockReading`]
+//! pictures are selected against. Nothing runs in the device callback, which only drains PCM
+//! from [`crate::transport`]; a block the queue refuses is retained and offered again. Late
+//! events, producer stalls, device underruns and recovery gaps stay four separate counters
+//! ([`ServiceDiagnostics`]). A batch from a generation the service has left is refused and
+//! counted; a snapshot restore ([`ServiceControl::restore_snapshot`]) starts a new generation
+//! and renders nothing before it. Without a sound service the lane is silent.
 pub use crate::bgm_output::{
     BgmConsumerCut, BgmConsumerInspection, BgmDeliveryDisposition, BgmDeliveryOverrun,
     BgmDeliveryOverrunReason, BgmDeliveryReceipt,
@@ -18,31 +18,24 @@ pub use crate::bgm_output::{
 use crate::bgm_output::{MAX_BGM_DELIVERY_PCM_BYTES, MAX_BGM_DELIVERY_SPANS};
 #[path = "se_output_probe.rs"]
 mod se_output_probe;
-use crate::bgm_schedule::{BgmRequest, BgmSource, ScheduledBgm};
 use crate::clock::{ClockError, RateRatio, tick_to_sample};
 use crate::recovery::{DeviceGap, DeviceSession, LossCause, Resume, SessionState};
-use crate::sac_playback::PreparedSac;
 use crate::se_schedule::{AudioRequest, ENGINE_TICK_RATE, ScheduledRequest};
 use crate::sequencer::{Diagnostic, PlaySe};
-use crate::timeline::{
-    AudioPositions, AudioTimeline, BlockReport, LaneBlocks, RECORDING_LANES, VoiceFutureInspection,
-};
+use crate::timeline::{AudioPositions, AudioTimeline, BlockReport, LaneBlocks, RECORDING_LANES};
 use crate::transport::StereoFrame;
-use crate::voice_schedule::{
-    PreparedVoice, ScheduledVoice, VoiceLibrary, VoiceProducerStamp, VoiceRequest,
-};
-use lycoris_core::digest::Digest;
+use crate::voice_schedule::{ScheduledVoice, VoiceProducerStamp, VoiceRequest};
 use lycoris_engine::bgm_control::BgmControlSnapshot;
 use lycoris_engine::bgm_service::{BgmCommittedBatch, BgmDispatch};
 use lycoris_engine::world::audio::{
     AudioPublication as EngineAudioPublication, AudioRequestKind as EngineAudioRequestKind,
-    AudioRequestRecord, AudioState as EngineAudioState, InGameAudioPause,
+    InGameAudioPause,
 };
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::HashMap,
     io,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender, SyncSender, TryRecvError, TrySendError},
     },
@@ -66,16 +59,14 @@ const MAX_RECOVERY_TICKS: u64 = 1_000_000;
 // Requests
 // ---------------------------------------------------------------------------
 
-/// One decoded audio request, on whichever of the three schedules owns it.
+/// One decoded audio request, on whichever schedule owns it.
 ///
-/// Opcode decoding is deliberately **not** here. `BgmRequest::decode` already
-/// owns `0x70`-`0x73`, and the transcribed `0x75`/`0x76` operand layouts live
-/// with the caller that reads them (`lycoris-cli/src/se_commands.rs`), so this
-/// module never becomes a second, divergent command table.
+/// Opcode decoding is deliberately **not** here: the transcribed operand
+/// layouts live with the caller that reads them, so this module never becomes
+/// a second, divergent command table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AudioRequestKind {
     Se(AudioRequest),
-    Bgm(BgmRequest),
     Voice(VoiceRequest),
 }
 
@@ -276,8 +267,8 @@ pub fn channel_source() -> (AudioRequestSender, ChannelRequestSource) {
 ///
 /// Tick `N` is released at `ceil(N * denominator * 1e9 / numerator)` nanoseconds
 /// after [`RecordedRequestSource::start`], which is `session::TickRate`'s own
-/// deadline rule. Used by `lycoris audio-service-run`, and by any test that
-/// wants a real-time producer without a simulation.
+/// deadline rule. Used by any test that wants a real-time producer without a
+/// simulation.
 #[derive(Debug)]
 pub struct RecordedRequestSource {
     batches: Vec<TickAudioRequests>,
@@ -356,18 +347,6 @@ impl AudioRequestSource for RecordedRequestSource {
 pub fn session_batch(publication: &EngineAudioPublication) -> TickAudioRequests {
     let mut requests = Vec::new();
     for record in &publication.requests {
-        if matches!(publication.bgm_dispatch, BgmDispatch::NativeCommitted(_))
-            && matches!(
-                record.kind,
-                EngineAudioRequestKind::BgmSet { .. }
-                    | EngineAudioRequestKind::BgmPlay { .. }
-                    | EngineAudioRequestKind::BgmStop { .. }
-                    | EngineAudioRequestKind::BgmPause { .. }
-                    | EngineAudioRequestKind::BgmVolume { .. }
-            )
-        {
-            continue;
-        }
         let Some(kind) = session_request(&record.kind) else {
             continue;
         };
@@ -387,8 +366,8 @@ pub fn session_batch(publication: &EngineAudioPublication) -> TickAudioRequests 
     }
 }
 
-/// One engine record on the schedule that owns it, or `None` for the two
-/// residency records.
+/// One engine record on the schedule that owns it, or `None` for the music
+/// and residency records, which only the sound service acts on.
 #[must_use]
 pub fn session_request(kind: &EngineAudioRequestKind) -> Option<AudioRequestKind> {
     use EngineAudioRequestKind as Engine;
@@ -416,29 +395,6 @@ pub fn session_request(kind: &EngineAudioRequestKind) -> Option<AudioRequestKind
         Engine::SeStop { key, mask, fade } => {
             AudioRequestKind::Se(AudioRequest::StopSe { key, mask, fade })
         }
-        Engine::BgmSet {
-            bank,
-            music,
-            volume,
-            field_08,
-            field_0c,
-            flags,
-        } => AudioRequestKind::Bgm(BgmRequest::Set(crate::bgm_schedule::BgmInfo {
-            bank,
-            music,
-            volume,
-            field_08,
-            field_0c,
-            flags,
-        })),
-        Engine::BgmPlay { bank } => AudioRequestKind::Bgm(BgmRequest::Play { bank }),
-        Engine::BgmStop { bank, fade } => AudioRequestKind::Bgm(BgmRequest::Stop { bank, fade }),
-        Engine::BgmPause { bank, fade } => AudioRequestKind::Bgm(BgmRequest::Pause { bank, fade }),
-        Engine::BgmVolume { bank, volume, time } => {
-            AudioRequestKind::Bgm(BgmRequest::Volume { bank, volume, time })
-        }
-        // The legacy voice stream has no 3D send; only source sound pans
-        // a Surround page voice.
         Engine::Voice {
             base_word,
             page_voice,
@@ -458,21 +414,15 @@ pub fn session_request(kind: &EngineAudioRequestKind) -> Option<AudioRequestKind
                 p8: params.p8,
             },
         }),
-        Engine::LoadBank { .. } | Engine::VoiceBase { .. } | Engine::Room { .. } => return None,
+        Engine::BgmSet { .. }
+        | Engine::BgmPlay { .. }
+        | Engine::BgmStop { .. }
+        | Engine::BgmPause { .. }
+        | Engine::BgmVolume { .. }
+        | Engine::LoadBank { .. }
+        | Engine::VoiceBase { .. }
+        | Engine::Room { .. } => return None,
     })
-}
-
-#[must_use]
-pub fn session_residency(publication: &EngineAudioPublication) -> Vec<(u32, u32)> {
-    let mut out = Vec::new();
-    for record in &publication.requests {
-        match record.kind {
-            EngineAudioRequestKind::LoadBank { alias, .. } => out.push((5, alias)),
-            EngineAudioRequestKind::Voice { alias, .. } => out.push((3, alias)),
-            _ => {}
-        }
-    }
-    out
 }
 
 fn se_params(params: lycoris_engine::world::audio::SeParams) -> crate::sequencer::SeParams {
@@ -604,7 +554,6 @@ pub struct PublishedBgmState {
 struct PublishedBgmManager {
     generation: u64,
     tick: Option<u64>,
-    state: crate::bgm_schedule::BgmState,
     native: Option<(u64, BgmControlSnapshot)>,
     native_attachment: Option<u64>,
 }
@@ -613,7 +562,6 @@ impl PublishedBgmManager {
         Self {
             generation,
             tick: None,
-            state: crate::bgm_schedule::BgmState::new(),
             native: None,
             native_attachment: None,
         }
@@ -638,43 +586,21 @@ impl PublishedBgmManager {
         if self.native.is_some() {
             return false;
         }
-        for request in &batch.requests {
-            if let AudioRequestKind::Bgm(request) = request.kind {
-                match request {
-                    BgmRequest::Set(info) => self.state.set_bgm(info),
-                    BgmRequest::Play { bank } => self.state.play_bgm(bank),
-                    BgmRequest::Stop { bank, fade } => self.state.stop_bgm(bank, fade),
-                    BgmRequest::Pause { bank, fade } => self.state.pause_bgm(bank, fade),
-                    BgmRequest::Volume { bank, volume, time } => {
-                        self.state.set_bgm_volume(bank, volume, time)
-                    }
-                }
-            }
-        }
-        if !batch.pause.scene_held {
-            self.state.run(batch.sync_count);
-        }
         self.tick = Some(batch.tick);
         true
     }
+    /// `None` until the sound service has committed a music state.
     fn snapshot(&self) -> Option<PublishedBgmState> {
-        if let Some((_, control)) = &self.native {
-            return Some(PublishedBgmState {
-                generation: self.generation,
-                tick: self.tick?,
-                bank: control.active_bank,
-                music: usize::try_from(control.active_bank)
-                    .ok()
-                    .and_then(|bank| control.banks.get(bank))
-                    .map(|bank| bank.music)
-                    .filter(|music| *music != 0),
-            });
-        }
+        let (_, control) = self.native.as_ref()?;
         Some(PublishedBgmState {
             generation: self.generation,
             tick: self.tick?,
-            bank: self.state.playing(),
-            music: self.state.bank(self.state.playing()).map(|bank| bank.music),
+            bank: control.active_bank,
+            music: usize::try_from(control.active_bank)
+                .ok()
+                .and_then(|bank| control.banks.get(bank))
+                .map(|bank| bank.music)
+                .filter(|music| *music != 0),
         })
     }
 
@@ -717,9 +643,6 @@ struct PublicationCell {
     generations_adopted: AtomicU64,
     out_of_order: AtomicU64,
     closed: AtomicBool,
-    /// The generation a snapshot restore began, until its first ordinary
-    /// publication has re-declared the restored residency; 0 is none.
-    restore_resync: AtomicU64,
 }
 
 impl PublicationCell {
@@ -738,7 +661,6 @@ impl PublicationCell {
             generations_adopted: AtomicU64::new(0),
             out_of_order: AtomicU64::new(0),
             closed: AtomicBool::new(false),
-            restore_resync: AtomicU64::new(0),
         }
     }
 
@@ -771,8 +693,8 @@ pub struct PublicationLink {
 }
 
 impl PublicationLink {
-    /// EE sound-manager state at the last published tick, independent of
-    /// queued PCM/device latency. Uses the same BgmState as the playback schedule.
+    /// The sound service's music state at the last published tick,
+    /// independent of queued PCM/device latency.
     pub fn published_bgm_state(&self) -> io::Result<Option<PublishedBgmState>> {
         self.cell
             .bgm_manager
@@ -821,11 +743,9 @@ impl PublicationLink {
     /// Declare a snapshot restore at `tick` (service coordinates): queued
     /// batches from older generations are discarded, and the producer watermark
     /// becomes `tick` itself — the restored session already ran it, and its next
-    /// publication is `tick + 1`. The sound-manager mirror starts empty, and
-    /// the first ordinary publication of `generation` re-declares what the
-    /// restored logical audio state still holds (see
-    /// [`SessionPublicationSender::publish`]). The service must then be told
-    /// with [`ServiceControl::restore_snapshot`] under the same generation.
+    /// publication is `tick + 1`. The sound-manager mirror starts empty. The
+    /// service must then be told with [`ServiceControl::restore_snapshot`]
+    /// under the same generation.
     pub fn begin_snapshot_generation(&self, generation: u64, tick: u64) -> bool {
         if !self.begin_generation(generation) {
             return false;
@@ -836,46 +756,7 @@ impl PublicationLink {
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = PublishedBgmManager::new(generation);
         self.cell.last_submitted_tick.store(tick, Ordering::Release);
-        self.cell
-            .restore_resync
-            .store(generation, Ordering::Release);
         true
-    }
-}
-
-/// The legacy BGM a restored session's logical state says is playing, as the
-/// two requests that start it again. The decoder position is not part of the
-/// engine state, so the music restarts from its beginning at the staged
-/// volume; fades, ramps and the BGM info side fields are not restored.
-/// BGM with a qualified source owner never takes this path.
-fn restored_legacy_bgm(publication: &EngineAudioPublication) -> Vec<EngineAudioRequestKind> {
-    if !matches!(publication.bgm_dispatch, BgmDispatch::LegacyRequests)
-        || publication.state.native_bgm.is_some()
-    {
-        return Vec::new();
-    }
-    let Some(bank) = publication.state.bgm_playing_bank else {
-        return Vec::new();
-    };
-    let Some(state) = usize::try_from(bank)
-        .ok()
-        .and_then(|index| publication.state.bgm.get(index))
-    else {
-        return Vec::new();
-    };
-    match state.staged_music {
-        Some(music) if music != 0 && state.committed && !state.paused => vec![
-            EngineAudioRequestKind::BgmSet {
-                bank,
-                music,
-                volume: state.staged_volume,
-                field_08: 0,
-                field_0c: 0,
-                flags: 0,
-            },
-            EngineAudioRequestKind::BgmPlay { bank },
-        ],
-        _ => Vec::new(),
     }
 }
 
@@ -949,7 +830,6 @@ pub struct SessionPublicationSender {
     tick_origin: u64,
     sender: Sender<TickAudioRequests>,
     cell: Arc<PublicationCell>,
-    demand: Option<AssetDemandSender>,
     bgm_sender: SyncSender<BgmServiceDelivery>,
     bgm_budget: Arc<Mutex<BgmDeliveryBudget>>,
 }
@@ -972,46 +852,7 @@ impl SessionPublicationSender {
         self
     }
 
-    /// Declare this run's residency lazily.
-    ///
-    /// With a demand sender attached, every publication's `LoadBank`,
-    /// `BgmSet` and `Voice` records are declared **before** the batch carrying
-    /// them is sent, so the hold the service must apply to those requests is
-    /// always in force by the time the batch reaches it.
-    #[must_use]
-    pub fn with_demand(mut self, demand: AssetDemandSender) -> Self {
-        self.demand = Some(demand);
-        self
-    }
-
-    /// Make the next page naming any dialogue voice a fresh declaration. See
-    /// [`AssetDemandSender::forget_voices`]; every clone shares the record.
-    /// Without a demand sender attached there is nothing to forget.
-    pub fn forget_voice_declarations(&self) {
-        if let Some(demand) = self.demand.as_ref() {
-            demand.forget_voices();
-        }
-    }
-
     pub fn publish(&self, publication: &EngineAudioPublication) -> io::Result<()> {
-        self.publish_inner(publication, None)
-    }
-
-    /// Publish audio and residency from the same snapshot. Map ids are catalog
-    /// identities, not event-SE aliases. None retires the previous map bank.
-    pub fn publish_with_map(
-        &self,
-        publication: &EngineAudioPublication,
-        displayed_map: Option<u32>,
-    ) -> io::Result<()> {
-        self.publish_inner(publication, Some(displayed_map))
-    }
-
-    fn publish_inner(
-        &self,
-        publication: &EngineAudioPublication,
-        displayed_map: Option<Option<u32>>,
-    ) -> io::Result<()> {
         let translated;
         let publication = if self.tick_origin == 0 {
             publication
@@ -1019,56 +860,6 @@ impl SessionPublicationSender {
             translated = translate_publication(publication, self.tick_origin)?;
             &translated
         };
-        let generation = publication
-            .generation
-            .max(self.cell.generation.load(Ordering::Acquire));
-        let source_sound = matches!(&publication.bgm_dispatch,
-            BgmDispatch::NativeCommitted(batch) if batch.control.sound.is_some());
-        // The first ordinary publication after a snapshot restore carries the
-        // restored logical state. The service saw none of the history that
-        // made it, so what the legacy path still needs is re-declared here:
-        // the event/battle SE banks (map and keep banks follow the new
-        // generation through `declare_scene`) and the playing legacy BGM. A
-        // second restore before that first Run moves the generation on; the state still
-        // has to be declared once, under whichever generation publishes first.
-        let restored = self.cell.restore_resync.load(Ordering::Acquire);
-        let resync = restored != 0
-            && generation >= restored
-            && self
-                .cell
-                .restore_resync
-                .compare_exchange(restored, 0, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok();
-        let restarted;
-        let publication = match resync.then(|| restored_legacy_bgm(publication)) {
-            Some(kinds) if !kinds.is_empty() => {
-                let mut rebuilt = publication.clone();
-                rebuilt.requests.splice(
-                    0..0,
-                    kinds
-                        .into_iter()
-                        .enumerate()
-                        .map(|(order, kind)| AudioRequestRecord {
-                            tick: publication.tick,
-                            generation,
-                            order,
-                            kind,
-                        }),
-                );
-                restarted = rebuilt;
-                &restarted
-            }
-            _ => publication,
-        };
-        if let Some(demand) = self.demand.as_ref().filter(|_| !source_sound) {
-            if let Some(map) = displayed_map {
-                demand.declare_scene(publication.tick, generation, map);
-            }
-            if resync {
-                demand.declare_restored_banks(&publication.state, generation);
-            }
-            demand.declare_generation(publication, generation);
-        }
         let mut batch = session_batch(publication);
         batch.generation = batch
             .generation
@@ -1245,7 +1036,6 @@ pub fn session_publication_channel(
             tick_origin: 0,
             sender,
             cell: Arc::clone(&cell),
-            demand: None,
             bgm_sender,
             bgm_budget,
         },
@@ -2022,10 +1812,8 @@ pub struct ServiceFailure {
 pub struct ServiceDiagnostics {
     // --- late events: a request for a tick already rendered ---
     pub late_se: u64,
-    pub late_bgm: u64,
     pub late_voice: u64,
-    // --- starvation: silence a source could not fill ---
-    pub starvation_frames_bgm: u64,
+    // --- producer stalls: the producer was late enough to cost audio ---
     /// Waits for an unpublished tick, begun with **less than one block**
     /// queued, during which the device actually ran short: the producer was
     /// late enough to cost audio.
@@ -2060,28 +1848,12 @@ pub struct ServiceDiagnostics {
     pub converter_clipped_samples: u64,
     pub mix_clipped_samples: u64,
     pub injected_faults: u64,
-    // --- lazy residency: an asset read while the run is running ---
-    /// Assets a loader thread delivered and the libraries took.
-    pub assets_loaded: u64,
-    /// Assets a loader thread said would never arrive.
-    pub assets_unavailable: u64,
-    /// Requests released **after** the tick that asked for them, because the
-    /// asset was not resident by then. This is `audio.asset-late`: a late
-    /// start, counted, and never silence.
-    pub assets_late: u64,
-    /// Runs those late requests were displaced by, summed.
-    pub assets_late_ticks: u64,
-    /// Requests the hold queue could not retain, and streams past the arena's
-    /// stated slot count. Submitted or dropped by name, never silently.
-    pub assets_refused: u64,
 }
 
 #[derive(Debug, Default)]
 struct Counters {
     late_se: AtomicU64,
-    late_bgm: AtomicU64,
     late_voice: AtomicU64,
-    starvation_frames_bgm: AtomicU64,
     producer_stalls: AtomicU64,
     device_underrun_frames: AtomicU64,
     device_underrun_chunks: AtomicU64,
@@ -2100,11 +1872,6 @@ struct Counters {
     converter_clipped_samples: AtomicU64,
     mix_clipped_samples: AtomicU64,
     injected_faults: AtomicU64,
-    assets_loaded: AtomicU64,
-    assets_unavailable: AtomicU64,
-    assets_late: AtomicU64,
-    assets_late_ticks: AtomicU64,
-    assets_refused: AtomicU64,
     state: AtomicU64,
 }
 
@@ -2113,9 +1880,7 @@ impl Counters {
         let load = |value: &AtomicU64| value.load(Ordering::Relaxed);
         ServiceDiagnostics {
             late_se: load(&self.late_se),
-            late_bgm: load(&self.late_bgm),
             late_voice: load(&self.late_voice),
-            starvation_frames_bgm: load(&self.starvation_frames_bgm),
             producer_stalls: load(&self.producer_stalls),
             device_underrun_frames: load(&self.device_underrun_frames),
             device_underrun_chunks: load(&self.device_underrun_chunks),
@@ -2134,11 +1899,6 @@ impl Counters {
             converter_clipped_samples: load(&self.converter_clipped_samples),
             mix_clipped_samples: load(&self.mix_clipped_samples),
             injected_faults: load(&self.injected_faults),
-            assets_loaded: load(&self.assets_loaded),
-            assets_unavailable: load(&self.assets_unavailable),
-            assets_late: load(&self.assets_late),
-            assets_late_ticks: load(&self.assets_late_ticks),
-            assets_refused: load(&self.assets_refused),
         }
     }
 }
@@ -2206,13 +1966,10 @@ pub struct TickRecord {
     pub mix_rms: u32,
     pub mix_peak: i32,
     pub clipped: usize,
-    pub bgm_starved_frames: usize,
     /// True for a block rendered silently while recovering from a device loss:
     /// produced to reach the resumed state, never submitted, never audible.
     pub silent_replay: bool,
     pub clock: AudioClockReading,
-    /// Scoped dialogue future AFTER this rendered block, in every lane.
-    pub voice_future: [u8; 32],
 }
 
 /// What one recovered device loss did.
@@ -2220,8 +1977,8 @@ pub struct TickRecord {
 pub struct RecoveryRecord {
     pub cause: &'static str,
     pub gap: SinkGap,
-    /// Ticks the timeline had to skip forward, rendered silently so the decoder
-    /// state matches an uninterrupted run.
+    /// Ticks the timeline had to skip forward, rendered silently so its state
+    /// matches an uninterrupted run.
     pub skipped_ticks: u64,
 }
 
@@ -2242,46 +1999,10 @@ pub struct ServiceReport {
     pub final_generation: u64,
     pub final_positions: AudioPositions,
     pub final_bgm_consumer: Option<BgmConsumerInspection>,
-    pub final_voice_future: VoiceFutureInspection,
-    /// Includes the timeline plus worker-held voice operations and relevant
-    /// recorded future source completions, with no device/transport state.
-    pub final_voice_service_future: [u8; 32],
-    pub final_voice_holds: Vec<VoiceHeldInspection>,
-    pub voice_completion_receipts: Vec<VoiceCompletionInspection>,
     pub ticks: Vec<TickRecord>,
     pub recoveries: Vec<RecoveryRecord>,
     pub notes: Vec<Diagnostic>,
     pub final_clock: AudioClockReading,
-}
-
-#[derive(Clone, Debug)]
-pub struct VoiceHeldInspection {
-    pub request: TickAudioRequest,
-    pub producer: VoiceProducerStamp,
-    pub primary_key: Option<AssetKey>,
-    pub secondary_key: Option<AssetKey>,
-    pub admission_floor: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VoicePreparationState {
-    Pending,
-    Ready {
-        identity: [u8; 32],
-    },
-    /// A recording-lane key: each lane's container identity, `None` where the
-    /// lane does not carry the line.
-    ReadyLanes {
-        identities: [Option<[u8; 32]>; RECORDING_LANES],
-    },
-    Unavailable,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct VoiceCompletionInspection {
-    pub observed_tick: u64,
-    pub key: AssetKey,
-    pub state: VoicePreparationState,
 }
 
 // ---------------------------------------------------------------------------
@@ -2319,21 +2040,13 @@ pub struct ServiceConfig {
     pub tick_record_limit: usize,
     /// The starting session generation. Requests must match it.
     pub generation: u64,
-    /// Wall-time wait limit for a declared asset, expressed in engine ticks.
-    /// Rendering stays at the request's committed tick during that wait.
-    pub asset_hold_ticks: u64,
     /// How long the worker idles when there is nothing to do.
     pub poll_interval: Duration,
     /// Stop once the source is finished and the timeline has caught up.
     pub stop_when_source_finishes: bool,
-    /// Arm recording lane `i` even before any of its containers has arrived,
-    /// so the first voiced page is not missed while the loader reads.
-    /// `AudioAssets::voices_secondary` carrying a container for the lane arms
-    /// it too; this is the explicit switch for a lazy loader. A sink endpoint
-    /// alone never arms a lane.
+    /// Arm recording lane `i`, so its sound bus is mixed and submitted. A
+    /// sink endpoint alone never arms a lane.
     pub voice_lanes: [bool; RECORDING_LANES],
-    /// Reject reached sound effects whose consumer is absent.
-    pub accuracy_strict: bool,
     /// How long a qualified sound owner waits, silent, for the host's rebind
     /// after a physical BGM delivery overrun before the worker stops with it.
     pub bgm_rebind_wait: Duration,
@@ -2351,415 +2064,21 @@ impl Default for ServiceConfig {
             prime_blocks: DEFAULT_PRIME_BLOCKS,
             tick_record_limit: DEFAULT_TICK_RECORD_LIMIT,
             generation: 1,
-            asset_hold_ticks: DEFAULT_ASSET_HOLD_TICKS,
             poll_interval: Duration::from_millis(1),
             stop_when_source_finishes: true,
             voice_lanes: [false; RECORDING_LANES],
-            accuracy_strict: false,
             bgm_rebind_wait: BGM_REBIND_WAIT,
             faults: FaultInjection::default(),
         }
     }
 }
 
-/// Assets available without disc access. A loader may prepare them before playback or deliver them
-/// through AssetInbox while playback runs; the timeline never opens files.
-#[derive(Default)]
-pub struct AudioAssets {
-    /// `(music id, prepared SAC input and tables)`.
-    pub bgm: Vec<(u32, PreparedSac)>,
-    /// `(voice alias, container bytes)`.
-    pub voices: Vec<(u32, Vec<u8>)>,
-    /// `(voice alias, container bytes per recording lane)`, each lane being
-    /// the recording mode's other release. A container for a lane — or
-    /// `ServiceConfig::voice_lanes` — arms that lane; none leaves the
-    /// timeline single-laned and every existing run byte-identical.
-    pub voices_secondary: Vec<(u32, [Option<Vec<u8>>; RECORDING_LANES])>,
-    pub banks: SeBankSet,
-}
-
-// ---------------------------------------------------------------------------
-// Lazy residency
-// ---------------------------------------------------------------------------
-
-pub const BGM_CATALOG_SLOTS: usize = crate::bgm_schedule::MUSIC_COUNT as usize;
-/// Wall duration in engine Runs a committed tick may wait for an asset before
-/// the service reports a named timeout.
-pub const DEFAULT_ASSET_HOLD_TICKS: u64 = 900;
-/// Requests the hold queue retains. Overflow is explicitly refused; a blocked
-/// stop must never bypass a previously held play.
-pub const ASSET_HOLD_LIMIT: usize = 4_096;
 /// How long a qualified sound owner waits, silent, for the host to rebind
 /// physical BGM delivery after an overrun before the worker stops with it.
 pub const BGM_REBIND_WAIT: Duration = Duration::from_secs(10);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum AssetKey {
-    Bank(i32),
-
-    FileSe {
-        bank: i32,
-        alias: u32,
-    },
-    Voice(u32),
-    /// The same kind-3 alias, read from every recording lane's voice source.
-    /// A separate key so one alias can be resident on the main lane and
-    /// missing on a recording lane, which is what a line voiced in one
-    /// language only is.
-    VoiceSecondary(u32),
-    Bgm(u32),
-}
-
-impl AssetKey {
-    #[must_use]
-    pub fn label(self) -> String {
-        match self {
-            Self::Bank(slot) => format!("SE bank slot {slot}"),
-            Self::FileSe { bank, alias } => format!("file SE bank {bank} alias {alias}"),
-            Self::Voice(alias) => format!("page voice alias {alias}"),
-            Self::VoiceSecondary(alias) => format!("recording-lane page voice alias {alias}"),
-            Self::Bgm(music) => format!("music {music}"),
-        }
-    }
-}
-
-/// A residency that needs a disc read, as one Run asked for it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AssetDemand {
-    /// The Run whose script asked. This is the deadline: an asset that is not
-    /// resident when this tick renders is late, and counted.
-    pub tick: u64,
-    pub key: AssetKey,
-
-    pub alias: u32,
-    /// A voice's body length in Runs, as the session decided it. Zero for
-    /// everything else.
-    pub hold_ticks: u64,
-    /// False when the same `(key, alias)` was already declared, so the loader
-    /// records the request but reads nothing and delivers nothing.
-    pub fresh: bool,
-    /// Typed bank origin and activation fence; absent for voice/BGM and old
-    /// callers that supply an already prepared bank directly.
-    pub bank: Option<BankLoad>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum BankSource {
-    Keep,
-    Map(u32),
-    Event(u32),
-    /// Battle voice files: selectors 1..6 use kind 0; selector 7 kind 4.
-    Battle {
-        kind: u32,
-        alias: u32,
-    },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BankStamp {
-    pub tick: u64,
-    pub generation: u64,
-    pub revision: u64,
-    pub slot: i32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BankLoad {
-    pub stamp: BankStamp,
-    pub source: BankSource,
-}
-
-/// What a loader thread hands the running service.
-pub enum AssetEvent {
-    Pending(AssetKey),
-    Bank(SeBank),
-    FileSe {
-        bank: i32,
-        alias: u32,
-        container: Vec<u8>,
-    },
-    BankPending(BankStamp),
-    /// None explicitly retires a bank, including an absent map slot. A failed
-    /// read is separately named by reason; it never preserves a stale bank.
-    BankReady {
-        stamp: BankStamp,
-        bank: Option<SeBank>,
-        reason: Option<String>,
-    },
-    Voice {
-        alias: u32,
-        container: Vec<u8>,
-    },
-    /// The same alias's container from each recording lane's voice source;
-    /// `None` is a lane that does not carry the line.
-    VoiceSecondary {
-        alias: u32,
-        containers: [Option<Vec<u8>>; RECORDING_LANES],
-    },
-    Bgm {
-        music: u32,
-        prepared: PreparedSac,
-    },
-    /// The asset will never arrive. Held requests are released at once and the
-    /// timeline names the miss itself (`bgm_music_unavailable` and friends).
-    Unavailable {
-        key: AssetKey,
-        reason: String,
-    },
-}
-
-impl std::fmt::Debug for AssetEvent {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Pending(key) => write!(formatter, "Pending({key:?})"),
-            Self::Bank(bank) => write!(formatter, "Bank(slot {})", bank.slot()),
-            Self::FileSe {
-                bank,
-                alias,
-                container,
-            } => write!(
-                formatter,
-                "FileSe({bank}/{alias}, {} bytes)",
-                container.len()
-            ),
-            Self::BankPending(stamp) => write!(formatter, "BankPending({stamp:?})"),
-            Self::BankReady {
-                stamp,
-                bank,
-                reason,
-            } => write!(
-                formatter,
-                "BankReady({stamp:?}, loaded={}, {reason:?})",
-                bank.is_some()
-            ),
-            Self::Voice { alias, container } => {
-                write!(formatter, "Voice({alias}, {} bytes)", container.len())
-            }
-            Self::VoiceSecondary { alias, containers } => {
-                write!(
-                    formatter,
-                    "VoiceSecondary({alias}, {:?} bytes)",
-                    containers
-                        .each_ref()
-                        .map(|container| container.as_ref().map(Vec::len))
-                )
-            }
-            Self::Bgm { music, .. } => write!(formatter, "Bgm({music})"),
-            Self::Unavailable { key, reason } => {
-                write!(formatter, "Unavailable({key:?}: {reason})")
-            }
-        }
-    }
-}
-
-/// The loader's half of [`asset_channel`]. Cloneable: the producer thread uses
-/// one to declare a hold, the loader thread another to deliver.
-#[derive(Clone, Debug)]
-pub struct AssetDelivery {
-    sender: Sender<AssetEvent>,
-}
-
-impl AssetDelivery {
-    pub fn send(&self, event: AssetEvent) -> io::Result<()> {
-        self.sender
-            .send(event)
-            .map_err(|_| io::Error::other("the audio playback service is no longer receiving"))
-    }
-    /// Arm the hold for one key before any request that needs it can arrive.
-    pub fn pending(&self, key: AssetKey) -> io::Result<()> {
-        self.send(AssetEvent::Pending(key))
-    }
-}
-
-/// The service's half: drained on the worker, never blocked on.
-#[derive(Debug)]
-pub struct AssetInbox {
-    receiver: Receiver<AssetEvent>,
-}
-
-/// A channel for assets prepared while the service runs.
-#[must_use]
-pub fn asset_channel() -> (AssetDelivery, AssetInbox) {
-    let (sender, receiver) = mpsc::channel();
-    (AssetDelivery { sender }, AssetInbox { receiver })
-}
-
-/// The producer's half of lazy residency: it declares what a Run asked for.
-///
-/// Held beside [`SessionPublicationSender`] and used from the same thread, so
-/// the hold for a batch's own requests is armed **before** the batch is sent.
-#[derive(Clone, Debug)]
-pub struct AssetDemandSender {
-    demand: Sender<AssetDemand>,
-    delivery: AssetDelivery,
-    declared: Arc<Mutex<HashSet<(AssetKey, u32)>>>,
-    bank_identities: Arc<Mutex<BankIdentities>>,
-    bank_revision: Arc<AtomicU64>,
-}
-
-type BankIdentities = HashMap<i32, (u64, Option<BankSource>)>;
-
-impl AssetDemandSender {
-    #[must_use]
-    pub fn new(demand: Sender<AssetDemand>, delivery: AssetDelivery) -> Self {
-        Self {
-            demand,
-            delivery,
-            declared: Arc::new(Mutex::new(HashSet::new())),
-            bank_identities: Arc::new(Mutex::new(HashMap::new())),
-            bank_revision: Arc::new(AtomicU64::new(0)),
-        }
-    }
-
-    /// Declare every asset one publication's records need.
-    ///
-    /// `LoadBank` and `VoiceBase` are the residency records `session_request`
-    /// drops by name; this is where they are read instead of thrown away. A
-    /// `BgmSet` names the stream `0x71` will commit, and a `Voice` names its
-    /// own container.
-    pub fn declare(&self, publication: &EngineAudioPublication) {
-        self.declare_generation(publication, publication.generation);
-    }
-
-    fn declare_generation(&self, publication: &EngineAudioPublication, generation: u64) {
-        for record in &publication.requests {
-            let (key, alias, hold_ticks) = match record.kind {
-                EngineAudioRequestKind::LoadBank { slot, alias } => {
-                    let source = match slot {
-                        1..=6 => BankSource::Battle { kind: 0, alias },
-                        7 => BankSource::Battle { kind: 4, alias },
-                        _ => BankSource::Event(alias),
-                    };
-                    self.declare_bank(record.tick, generation, slot, Some(source));
-                    continue;
-                }
-                EngineAudioRequestKind::SePlay { bank, id, .. } if matches!(bank, -2 | -3) => {
-                    (AssetKey::FileSe { bank, alias: id }, id, 0)
-                }
-                EngineAudioRequestKind::Voice { alias, .. } => (
-                    AssetKey::Voice(alias),
-                    alias,
-                    if publication.state.voice.alias == Some(alias) {
-                        publication.state.voice.ticks
-                    } else {
-                        0
-                    },
-                ),
-                EngineAudioRequestKind::BgmSet { music, .. }
-                    if music != 0
-                        && matches!(publication.bgm_dispatch, BgmDispatch::LegacyRequests) =>
-                {
-                    (AssetKey::Bgm(music), music, 0)
-                }
-                _ => continue,
-            };
-            self.declare_one(record.tick, key, alias, hold_ticks);
-        }
-    }
-
-    /// Declare one asset. The hold reaches the service first, the read second.
-    pub fn declare_one(&self, tick: u64, key: AssetKey, alias: u32, hold_ticks: u64) {
-        let fresh = match self.declared.lock() {
-            Ok(mut declared) => declared.insert((key, alias)),
-            // A poisoned set costs a duplicate read, never a missed one.
-            Err(_) => true,
-        };
-        if fresh {
-            let _ = self.delivery.pending(key);
-        }
-        let _ = self.demand.send(AssetDemand {
-            tick,
-            key,
-            alias,
-            hold_ticks,
-            fresh,
-            bank: None,
-        });
-    }
-
-    /// Forget every dialogue voice declared so far, for a live change of the
-    /// primary speech source. The loader must have been switched first.
-    ///
-    /// The worker needs no command of its own for this. The next page naming
-    /// a forgotten alias is declared fresh, and its `Pending` reaches the
-    /// inbox ahead of the batch, as every first declaration's does: the newer
-    /// receipt is selected over the old body, which takes that body out of the
-    /// voice library and holds the page until the loader delivers the new one.
-    /// A voice already started keeps its own copy and plays out. File SEs and
-    /// SE banks stay declared: their residency is not replaced in place.
-    pub fn forget_voices(&self) {
-        // A poisoned set already declares every asset fresh.
-        if let Ok(mut declared) = self.declared.lock() {
-            declared.retain(|(key, _)| !matches!(key, AssetKey::Voice(_)));
-        }
-    }
-
-    fn declare_scene(&self, tick: u64, generation: u64, map: Option<u32>) {
-        self.declare_bank(0, generation, 0, Some(BankSource::Keep));
-        self.declare_bank(tick, generation, 8, map.map(BankSource::Map));
-    }
-
-    /// Re-declare the event and battle SE banks a snapshot-restored session
-    /// already holds: their `LoadBank` records were published before the save
-    /// point, to a service that no longer exists. Stamped at tick 0 like the
-    /// keep bank, so they are resident before the restored tick renders.
-    fn declare_restored_banks(&self, state: &EngineAudioState, generation: u64) {
-        for (index, alias) in state.battle_bank_aliases.iter().enumerate() {
-            let (Some(alias), Ok(slot)) = (*alias, i32::try_from(index + 1)) else {
-                continue;
-            };
-            // The same selector split `declare_generation` gives `LoadBank`.
-            let kind = if slot == 7 { 4 } else { 0 };
-            self.declare_bank(
-                0,
-                generation,
-                slot,
-                Some(BankSource::Battle { kind, alias }),
-            );
-        }
-        if let Some(alias) = state.event_bank_alias {
-            self.declare_bank(0, generation, 9, Some(BankSource::Event(alias)));
-        }
-    }
-
-    fn declare_bank(&self, tick: u64, generation: u64, slot: i32, source: Option<BankSource>) {
-        if let Ok(mut identities) = self.bank_identities.lock() {
-            if identities.get(&slot) == Some(&(generation, source)) {
-                return;
-            }
-            identities.insert(slot, (generation, source));
-        }
-        let stamp = BankStamp {
-            tick,
-            generation,
-            slot,
-            revision: self.bank_revision.fetch_add(1, Ordering::Relaxed),
-        };
-        let _ = self.delivery.send(AssetEvent::BankPending(stamp));
-        let Some(source) = source else {
-            let _ = self.delivery.send(AssetEvent::BankReady {
-                stamp,
-                bank: None,
-                reason: None,
-            });
-            return;
-        };
-        let alias = match source {
-            BankSource::Keep => lycoris_formats::seqw::KEEP_SE_DISK,
-            BankSource::Map(map) => map,
-            BankSource::Event(alias) => alias,
-            BankSource::Battle { alias, .. } => alias,
-        };
-        let _ = self.demand.send(AssetDemand {
-            tick,
-            key: AssetKey::Bank(slot),
-            alias,
-            hold_ticks: 0,
-            fresh: true,
-            bank: Some(BankLoad { stamp, source }),
-        });
-    }
-}
+/// Tick states and scheduled requests the timeline may hold ahead of its
+/// render before music delivery is detached instead.
+const REQUEST_LOOKAHEAD_LIMIT: usize = 4_096;
 
 // ---------------------------------------------------------------------------
 // The service handle
@@ -3050,11 +2369,11 @@ impl ServiceControl {
     pub fn resume(&self) -> io::Result<()> {
         self.send(ServiceCommand::Resume)
     }
-    /// Observe completion of every SE already published through `tick`,
-    /// including released SPU voices. The producer must keep supplying its
-    /// own audio ticks until this completes. This advances no caller timeline
-    /// and does not finish or pause the endpoint. A dropped receiver means
-    /// the service stopped before acknowledging completion.
+    /// Observe every block through `tick` rendered and handed to the endpoint.
+    /// The producer must keep supplying its own audio ticks until this
+    /// completes. This advances no caller timeline and does not finish or
+    /// pause the endpoint. A dropped receiver means the service stopped
+    /// before acknowledging completion.
     pub fn effects_complete_after(&self, tick: u64) -> io::Result<Receiver<()>> {
         let (complete, receiver) = mpsc::channel();
         self.send(ServiceCommand::EffectsCompleteAfter { tick, complete })?;
@@ -3067,7 +2386,7 @@ impl ServiceControl {
     ///
     /// `native_bgm` is the restored music owner's attachment and consumer cut:
     /// its next batch (serial `cut.service_serial + 1`) continues the music at
-    /// its saved position. `None` is the legacy path. Call
+    /// its saved position. `None` is a lane with no sound service. Call
     /// [`PublicationLink::begin_snapshot_generation`] with the same generation
     /// first; the receiver completes once the worker has adopted the restore,
     /// and nothing should be published for the new generation before that.
@@ -3108,29 +2427,7 @@ pub struct AudioPlaybackService {
 impl AudioPlaybackService {
     /// Start the worker. The timeline, the converter and the device all live on
     /// it; this call returns as soon as the thread exists.
-    pub fn start<S, K>(
-        config: ServiceConfig,
-        assets: AudioAssets,
-        source: S,
-        sink: K,
-    ) -> io::Result<Self>
-    where
-        S: AudioRequestSource + 'static,
-        K: BlockSink + 'static,
-    {
-        Self::start_with_inbox(config, assets, None, source, sink)
-    }
-
-    /// Start a worker with assets delivered through inbox. A request waits until its declared asset
-    /// arrives. Its tick remains unrendered while the queued lead plays; exhausting that queue
-    /// counts as a device underrun.
-    pub fn start_with_inbox<S, K>(
-        config: ServiceConfig,
-        assets: AudioAssets,
-        inbox: Option<AssetInbox>,
-        source: S,
-        sink: K,
-    ) -> io::Result<Self>
+    pub fn start<S, K>(config: ServiceConfig, source: S, sink: K) -> io::Result<Self>
     where
         S: AudioRequestSource + 'static,
         K: BlockSink + 'static,
@@ -3155,7 +2452,7 @@ impl AudioPlaybackService {
         let worker = thread::Builder::new()
             .name("lycoris-audio-playback".to_owned())
             .spawn(move || {
-                let result = run_worker(config, assets, inbox, source, sink, &shared, &commands);
+                let result = run_worker(config, source, sink, &shared, &commands);
                 if let Err(error) = &result
                     && error.kind() == io::ErrorKind::Unsupported
                     && let Some(fault) = error.get_ref().and_then(|cause| {
@@ -3283,7 +2580,7 @@ struct Shared {
 }
 
 fn apply_committed_bgm(
-    timeline: &mut AudioTimeline<'_>,
+    timeline: &mut AudioTimeline,
     batch: &BgmCommittedBatch,
     attachment: &mut Option<u64>,
     shared: &Shared,
@@ -3347,25 +2644,19 @@ fn discarded_bgm_receipt(batch: &BgmCommittedBatch) -> BgmDeliveryReceipt {
     }
 }
 
-/// Extra publications must not turn an EE asset hold into unbounded
-/// SE/dialogue lookahead. A held stop can fan out into two scheduled operations;
-/// reserve that worst case before changing any schedule or watermark.
+/// Extra publications must not grow the request lookahead without bound. A
+/// stop can fan out into two scheduled operations; reserve that worst case
+/// before changing any schedule or watermark.
 fn native_ordinary_admission_fits(
-    timeline: &AudioTimeline<'_>,
-    held_requests: usize,
+    timeline: &AudioTimeline,
     batch: &TickAudioRequests,
     limit: usize,
 ) -> bool {
-    held_requests
+    batch
+        .requests
+        .len()
         .checked_mul(2)
-        .and_then(|held| timeline.pending_ordinary_items().checked_add(held))
-        .and_then(|items| {
-            batch
-                .requests
-                .len()
-                .checked_mul(2)
-                .and_then(|extra| items.checked_add(extra))
-        })
+        .and_then(|extra| timeline.pending_ordinary_items().checked_add(extra))
         .and_then(|items| items.checked_add(1))
         .is_some_and(|items| items <= limit)
 }
@@ -3378,1022 +2669,66 @@ fn clock_error(error: ClockError) -> io::Error {
     io::Error::other(error.to_string())
 }
 
-#[allow(clippy::too_many_lines)]
-/// Ordering domains for held requests. A stop capable of matching a dialogue
-/// key joins the SE and voice domains, so it cannot overtake either play.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum HoldDomain {
-    Se,
-    Bgm(i32),
-    Voice,
-    SeAndVoice,
-}
-
-impl HoldDomain {
-    fn includes_voice(self) -> bool {
-        matches!(self, Self::Voice | Self::SeAndVoice)
-    }
-    fn overlaps(self, other: Self) -> bool {
-        self == other
-            || matches!(
-                (self, other),
-                (Self::SeAndVoice, Self::Se | Self::Voice)
-                    | (Self::Se | Self::Voice, Self::SeAndVoice)
-            )
-    }
-}
-
-/// One request waiting for the asset it named.
-struct HeldRequest {
-    request: TickAudioRequest,
-    key: Option<AssetKey>,
-    domain: HoldDomain,
-    producer: VoiceProducerStamp,
-    secondary_key: Option<AssetKey>,
-    admission_floor: u64,
-}
-
-/// The asset a request cannot sound without, if it names one.
-fn request_asset(request: &TickAudioRequest) -> Option<AssetKey> {
+/// Whether a request also enters the voice schedule: a voice, or a stop whose
+/// key can match one.
+fn reaches_voice(request: &TickAudioRequest) -> bool {
     match &request.kind {
-        AudioRequestKind::Se(AudioRequest::PlaySe(play)) if matches!(play.bank, -2 | -3) => {
-            Some(AssetKey::FileSe {
-                bank: play.bank,
-                alias: play.id,
-            })
+        AudioRequestKind::Se(AudioRequest::StopSe { key, mask, .. }) => {
+            key & !mask == 0 && (0xa000_0000 & mask & 0xf000_0000) == (key & 0xf000_0000)
         }
-        AudioRequestKind::Se(AudioRequest::PlaySe(play)) if play.bank >= 0 => {
-            Some(AssetKey::Bank(play.bank))
-        }
-        AudioRequestKind::Bgm(BgmRequest::Set(info)) if info.music != 0 => {
-            Some(AssetKey::Bgm(info.music))
-        }
-        AudioRequestKind::Voice(voice) => Some(AssetKey::Voice(voice.alias)),
-        _ => None,
+        AudioRequestKind::Se(_) => false,
+        AudioRequestKind::Voice(_) => true,
     }
 }
 
-fn request_domain(request: &TickAudioRequest) -> HoldDomain {
-    match &request.kind {
-        AudioRequestKind::Se(AudioRequest::StopSe { key, mask, .. })
-            if key & !mask == 0 && (0xa000_0000 & mask & 0xf000_0000) == (key & 0xf000_0000) =>
-        {
-            HoldDomain::SeAndVoice
-        }
-        AudioRequestKind::Se(_) => HoldDomain::Se,
-        AudioRequestKind::Bgm(command) => HoldDomain::Bgm(match command {
-            BgmRequest::Set(info) => info.bank,
-            BgmRequest::Play { bank }
-            | BgmRequest::Stop { bank, .. }
-            | BgmRequest::Pause { bank, .. }
-            | BgmRequest::Volume { bank, .. } => *bank,
-        }),
-        AudioRequestKind::Voice(_) => HoldDomain::Voice,
-    }
-}
-
-/// Submit one admitted request to its schedule.
+/// Submit one request to its schedule.
 fn submit_admitted(
-    timeline: &mut AudioTimeline<'_>,
+    timeline: &mut AudioTimeline,
     shared: &Shared,
     mut request: TickAudioRequest,
     producer: VoiceProducerStamp,
     probe: &mut se_output_probe::SeOutputProbe,
 ) {
-    if request_domain(&request).includes_voice() {
+    if reaches_voice(&request) {
         request.tick = request.tick.max(timeline.voice_admission_floor(producer));
     }
     probe.request("submit", &request, timeline.clock().tick());
     submit_request(timeline, shared, &request, producer);
 }
 
-/// Submit a batch's sync count and in-game pause, once per tick.
+/// Submit a batch's in-game pause, once per tick.
 fn submit_batch_state(
-    timeline: &mut AudioTimeline<'_>,
+    timeline: &mut AudioTimeline,
     last: &mut Option<u64>,
     batch: &TickAudioRequests,
 ) {
     // Requests in an older batch can still take the existing late-request
     // path. Its watermark control must not rewind the newer published state.
     if last.is_some_and(|tick| batch.tick <= tick)
-        || !timeline.submit_tick_state(batch.tick, batch.sync_count, batch.pause)
+        || !timeline.submit_tick_state(batch.tick, batch.pause)
     {
         return;
     }
     *last = Some(batch.tick);
 }
 
-/// The lazy arena: the inbox, the music slots it writes into, and the keys a
-/// loader has declared but not yet delivered.
-struct LazyAssets<'a> {
-    inbox: Option<AssetInbox>,
-    /// Sized before the timeline borrows it and never grown.
-    slots: &'a [OnceLock<PreparedSac>],
-    /// Declared and not yet delivered. A request naming one of these is held.
-    pending: HashSet<AssetKey>,
-    banks: BankHistory,
-    voices: VoiceCompletionHistory,
-}
-
-/// Receipts kept before the history is folded at the current tick (the
-/// worker loop). One receipt per key survives every fold, so the threshold
-/// follows twice the distinct keys a long session has observed, which keeps
-/// folding amortized. Each key also names a body resident in a voice library, so the
-/// receipts are never the memory that binds.
-const VOICE_COMPLETION_BUDGET: usize = 4096;
-
-#[derive(Clone)]
-enum VoiceCompletion {
-    Pending,
-    Ready(PreparedVoice),
-    /// A recording-lane key's containers, one per lane; `None` is a lane
-    /// that does not carry the line.
-    ReadyLanes([Option<PreparedVoice>; RECORDING_LANES]),
-    Unavailable,
-}
-
-/// Prepare each lane's container once; a lane whose bytes match an earlier
-/// lane's shares that lane's allocation.
-fn prepare_lanes(
-    containers: [Option<Vec<u8>>; RECORDING_LANES],
-) -> [Option<PreparedVoice>; RECORDING_LANES] {
-    let mut prepared: [Option<PreparedVoice>; RECORDING_LANES] = Default::default();
-    for (lane, container) in containers.into_iter().enumerate() {
-        let Some(container) = container else {
-            continue;
-        };
-        let fresh = VoiceLibrary::prepare(container);
-        let earlier = prepared[..lane]
-            .iter()
-            .flatten()
-            .find(|earlier| earlier.1 == fresh.1)
-            .cloned();
-        prepared[lane] = Some(earlier.unwrap_or(fresh));
-    }
-    prepared
-}
-
-/// Install a recording-lane key's containers into every armed lane; a lane
-/// without one loses the alias, so it stays silent for that line.
-fn install_lanes(
-    timeline: &mut AudioTimeline<'_>,
-    alias: u32,
-    lanes: &[Option<PreparedVoice>; RECORDING_LANES],
-) {
-    for (lane, prepared) in lanes.iter().enumerate() {
-        if !timeline.secondary_voice_lane_armed(lane) {
-            continue;
-        }
-        let library = timeline.arm_secondary_voice_lane(lane);
-        match prepared {
-            Some(prepared) => library.insert_prepared(alias, prepared.clone()),
-            None => library.remove(alias),
-        }
-    }
-}
-
-struct VoiceCompletionReceipt {
-    tick: u64,
-    key: AssetKey,
-    completion: VoiceCompletion,
-}
-
-/// Actual preparation observations, separate from checkpoint cache presence.
-/// Payloads share the library's immutable bytes. The historical boundary is a
-/// receipt, never a delay synthesized from device latency or cache warmth.
-///
-/// At tick `t` a key uses its last-arrived receipt observed at or before `t`.
-/// A receipt that arrived before the one selected at a fold tick can
-/// therefore never be selected at or after that tick again, which is what
-/// [`Self::trim_before`] drops.
-#[derive(Default)]
-struct VoiceCompletionHistory {
-    receipts: Vec<VoiceCompletionReceipt>,
-    by_key: HashMap<AssetKey, Vec<usize>>,
-    selected: HashMap<AssetKey, Option<usize>>,
-    /// Distinct payload bytes the receipts name. Accounting only: the same
-    /// bodies are resident in the voice libraries.
-    bytes: usize,
-    /// The tick `selected` describes for every key outside `dirty`; `None`
-    /// makes the next [`Self::apply_at`] visit every key.
-    applied_at: Option<u64>,
-    /// Keys whose receipts changed since `applied_at`.
-    dirty: HashSet<AssetKey>,
-    /// Keys by receipt tick. A key's selection can change only when the
-    /// applied tick crosses one of its receipts, so a pass visits those alone.
-    by_tick: BTreeMap<u64, Vec<AssetKey>>,
-}
-
-impl VoiceCompletionHistory {
-    fn completion_floor(&self, key: AssetKey, tick: u64) -> u64 {
-        let Some(indexes) = self.by_key.get(&key) else {
-            return 0;
-        };
-        let selected = indexes
-            .iter()
-            .rev()
-            .copied()
-            .find(|index| self.receipts[*index].tick <= tick);
-        if selected.is_some_and(|index| {
-            !matches!(self.receipts[index].completion, VoiceCompletion::Pending)
-        }) {
-            return 0;
-        }
-        indexes
-            .iter()
-            .copied()
-            .filter(|index| selected.is_none_or(|selected| *index > selected))
-            .filter_map(|index| {
-                let receipt = &self.receipts[index];
-                (receipt.tick > tick && !matches!(receipt.completion, VoiceCompletion::Pending))
-                    .then_some(receipt.tick)
-            })
-            .min()
-            .unwrap_or(0)
-    }
-    fn inspection(&self) -> Vec<VoiceCompletionInspection> {
-        self.receipts
-            .iter()
-            .map(|receipt| VoiceCompletionInspection {
-                observed_tick: receipt.tick,
-                key: receipt.key,
-                state: match &receipt.completion {
-                    VoiceCompletion::Pending => VoicePreparationState::Pending,
-                    VoiceCompletion::Ready(prepared) => VoicePreparationState::Ready {
-                        identity: prepared.1,
-                    },
-                    VoiceCompletion::ReadyLanes(lanes) => VoicePreparationState::ReadyLanes {
-                        identities: lanes
-                            .each_ref()
-                            .map(|prepared| prepared.as_ref().map(|prepared| prepared.1)),
-                    },
-                    VoiceCompletion::Unavailable => VoicePreparationState::Unavailable,
-                },
-            })
-            .collect()
-    }
-    /// Record one observation. Never refused: a long session folds its oldest
-    /// receipts at the current tick instead of stopping the service.
-    fn record(&mut self, tick: u64, key: AssetKey, mut completion: VoiceCompletion) {
-        if !matches!(key, AssetKey::Voice(_) | AssetKey::VoiceSecondary(_)) {
-            return;
-        }
-        let mut added_bytes = 0;
-        if let VoiceCompletion::Ready(prepared) = &mut completion {
-            if let Some(previous) = self
-                .by_key
-                .get(&key)
-                .into_iter()
-                .flatten()
-                .find_map(|index| match &self.receipts[*index].completion {
-                    VoiceCompletion::Ready(previous) if previous.1 == prepared.1 => Some(previous),
-                    _ => None,
-                })
-            {
-                *prepared = previous.clone();
-            } else {
-                added_bytes = prepared.0.len();
-            }
-        }
-        if let VoiceCompletion::ReadyLanes(lanes) = &mut completion {
-            // Each distinct body counts once, however many lanes or receipts
-            // name it.
-            for lane in 0..RECORDING_LANES {
-                let Some(identity) = lanes[lane].as_ref().map(|prepared| prepared.1) else {
-                    continue;
-                };
-                if let Some(earlier) = lanes[..lane]
-                    .iter()
-                    .flatten()
-                    .find(|earlier| earlier.1 == identity)
-                    .cloned()
-                {
-                    lanes[lane] = Some(earlier);
-                    continue;
-                }
-                let previous = self
-                    .by_key
-                    .get(&key)
-                    .into_iter()
-                    .flatten()
-                    .find_map(|index| match &self.receipts[*index].completion {
-                        VoiceCompletion::ReadyLanes(previous) => previous
-                            .iter()
-                            .flatten()
-                            .find(|previous| previous.1 == identity),
-                        _ => None,
-                    });
-                match previous {
-                    Some(previous) => lanes[lane] = Some(previous.clone()),
-                    None => {
-                        added_bytes += lanes[lane].as_ref().map_or(0, |prepared| prepared.0.len());
-                    }
-                }
-            }
-        }
-        let index = self.receipts.len();
-        self.receipts.push(VoiceCompletionReceipt {
-            tick,
-            key,
-            completion,
-        });
-        self.by_key.entry(key).or_default().push(index);
-        self.by_tick.entry(tick).or_default().push(key);
-        self.dirty.insert(key);
-        self.bytes = self.bytes.saturating_add(added_bytes);
-    }
-
-    /// Whether folding at a newer floor is due.
-    fn over_budget(&self) -> bool {
-        self.receipts.len() >= VOICE_COMPLETION_BUDGET.max(self.by_key.len().saturating_mul(2))
-    }
-
-    /// Drop every receipt that no selection at or after `floor` can reach, and
-    /// return how many were dropped.
-    ///
-    /// Per key, the receipt selected at `floor` survives, restamped to tick 0:
-    /// at or after the floor it is selected exactly as before, and a snapshot
-    /// restored before the floor sees the alias as it stood at the floor
-    /// instead of waiting for a load that already happened. Receipts that
-    /// arrived after it are untouched.
-    fn trim_before(&mut self, floor: u64) -> usize {
-        let mut first = HashMap::with_capacity(self.by_key.len());
-        for (key, indexes) in &self.by_key {
-            if let Some(index) = indexes
-                .iter()
-                .rev()
-                .copied()
-                .find(|index| self.receipts[*index].tick <= floor)
-            {
-                first.insert(*key, index);
-            }
-        }
-        let receipts = std::mem::take(&mut self.receipts);
-        let before = receipts.len();
-        let mut moved = vec![None; before];
-        let mut payloads = HashSet::new();
-        self.bytes = 0;
-        for (index, mut receipt) in receipts.into_iter().enumerate() {
-            let start = first.get(&receipt.key).copied();
-            if start.is_some_and(|start| index < start) {
-                continue;
-            }
-            if start == Some(index) {
-                receipt.tick = 0;
-            }
-            if let VoiceCompletion::Ready(prepared) = &receipt.completion
-                && payloads.insert((receipt.key, prepared.1))
-            {
-                self.bytes = self.bytes.saturating_add(prepared.0.len());
-            }
-            if let VoiceCompletion::ReadyLanes(lanes) = &receipt.completion {
-                for prepared in lanes.iter().flatten() {
-                    if payloads.insert((receipt.key, prepared.1)) {
-                        self.bytes = self.bytes.saturating_add(prepared.0.len());
-                    }
-                }
-            }
-            moved[index] = Some(self.receipts.len());
-            self.receipts.push(receipt);
-        }
-        self.by_key.clear();
-        self.by_tick.clear();
-        for (index, receipt) in self.receipts.iter().enumerate() {
-            self.by_key.entry(receipt.key).or_default().push(index);
-            self.by_tick
-                .entry(receipt.tick)
-                .or_default()
-                .push(receipt.key);
-        }
-        // The applied tick is at or after the floor, so every cached selection
-        // survives. A lost one is only forgotten and visited again.
-        let mut lost = Vec::new();
-        self.selected.retain(|key, selected| match *selected {
-            None => true,
-            Some(index) => match moved[index] {
-                Some(index) => {
-                    *selected = Some(index);
-                    true
-                }
-                None => {
-                    lost.push(*key);
-                    false
-                }
-            },
-        });
-        self.dirty.extend(lost);
-        before - self.receipts.len()
-    }
-
-    fn restore_at(
-        &mut self,
-        tick: u64,
-        timeline: &mut AudioTimeline<'_>,
-        pending: &mut HashSet<AssetKey>,
-    ) {
-        self.selected.clear();
-        self.applied_at = None;
-        self.apply_at(tick, timeline, pending);
-    }
-
-    /// Install each key's selection at `tick` into the libraries and the
-    /// pending set. Only keys whose selection can have changed since the last
-    /// pass are visited: those with a new receipt, and those with a receipt
-    /// between the two ticks. Every other key would compare equal to its
-    /// cached selection and be skipped anyway.
-    fn apply_at(
-        &mut self,
-        tick: u64,
-        timeline: &mut AudioTimeline<'_>,
-        pending: &mut HashSet<AssetKey>,
-    ) {
-        let keys: Vec<AssetKey> = match self.applied_at {
-            None => {
-                self.dirty.clear();
-                self.by_key.keys().copied().collect()
-            }
-            Some(previous) => {
-                let mut keys = std::mem::take(&mut self.dirty);
-                let (low, high) = (previous.min(tick), previous.max(tick));
-                if low < high {
-                    for (_, at) in self.by_tick.range(low + 1..=high) {
-                        keys.extend(at.iter().copied());
-                    }
-                }
-                keys.into_iter().collect()
-            }
-        };
-        self.applied_at = Some(tick);
-        for key in &keys {
-            let Some(indexes) = self.by_key.get(key) else {
-                continue;
-            };
-            // Later real completions after a restore may have a smaller EE tick;
-            // receipt arrival order resolves that fork, not a numeric timer.
-            let selected = indexes
-                .iter()
-                .rev()
-                .copied()
-                .find(|index| self.receipts[*index].tick <= tick);
-            if self.selected.get(key) == Some(&selected) {
-                continue;
-            }
-            let completion = selected.map(|index| &self.receipts[index].completion);
-            match *key {
-                AssetKey::Voice(alias) => {
-                    let library = timeline.voice_library_mut();
-                    match completion {
-                        Some(VoiceCompletion::Ready(prepared)) => {
-                            library.insert_prepared(alias, prepared.clone());
-                        }
-                        Some(
-                            VoiceCompletion::Unavailable
-                            | VoiceCompletion::ReadyLanes(_)
-                            | VoiceCompletion::Pending,
-                        )
-                        | None => library.remove(alias),
-                    }
-                }
-                AssetKey::VoiceSecondary(alias) => {
-                    // Only lanes already armed take part; a lane without a
-                    // ready container loses the alias.
-                    let none: [Option<PreparedVoice>; RECORDING_LANES] = Default::default();
-                    let lanes = match completion {
-                        Some(VoiceCompletion::ReadyLanes(lanes)) => lanes,
-                        _ => &none,
-                    };
-                    install_lanes(timeline, alias, lanes);
-                }
-                _ => unreachable!("voice completion history owns only dialogue keys"),
-            }
-            match completion {
-                Some(VoiceCompletion::Pending) | None => {
-                    pending.insert(*key);
-                }
-                Some(_) => {
-                    pending.remove(key);
-                }
-            }
-            self.selected.insert(*key, selected);
-        }
-    }
-}
-
-fn refresh_voice_hold_floors(
-    held: &mut [HeldRequest],
-    history: &VoiceCompletionHistory,
-    tick: u64,
-) {
-    for index in 0..held.len() {
-        if !held[index].domain.includes_voice() {
-            continue;
-        }
-        let source_floor = [held[index].key, held[index].secondary_key]
-            .into_iter()
-            .flatten()
-            .map(|key| history.completion_floor(key, tick))
-            .max()
-            .unwrap_or(0);
-        let predecessor = held[..index]
-            .iter()
-            .filter(|entry| entry.domain.overlaps(held[index].domain))
-            .map(|entry| entry.admission_floor)
-            .max()
-            .unwrap_or(0);
-        held[index].admission_floor = held[index]
-            .admission_floor
-            .max(source_floor)
-            .max(predecessor);
-    }
-}
-
-fn voice_service_future(
-    timeline: &AudioTimeline<'_>,
-    held: &[HeldRequest],
-    history: &VoiceCompletionHistory,
-    pending_assets: &HashSet<AssetKey>,
-) -> [u8; 32] {
-    use crate::voice::{fold_u64, fold_usize};
-    use crate::voice_schedule::VoiceOperation;
-    let mut hash = Digest::new();
-    // The receipt count and byte total are not folded: no completion is ever
-    // refused for capacity, and a folded history describes the same future as
-    // one that was not.
-    hash.update(b"lycoris-dialogue-worker-future-v2");
-    hash.update(&timeline.voice_future_digest());
-    let mut word = |value: u32| hash.update(&value.to_le_bytes());
-    // An earlier SE hold can delay a fanout stop. Include only its causal
-    // dependency closure; this does not fingerprint unrelated SE synthesis.
-    let mut relevant_holds = held
-        .iter()
-        .map(|entry| entry.domain.includes_voice())
-        .collect::<Vec<_>>();
-    for successor in (0..held.len()).rev() {
-        if relevant_holds[successor] {
-            for predecessor in 0..successor {
-                if held[predecessor].domain.overlaps(held[successor].domain) {
-                    relevant_holds[predecessor] = true;
-                }
-            }
-        }
-    }
-    fold_usize(&mut word, held.len()); // Shared bounded admission capacity.
-    fold_usize(
-        &mut word,
-        relevant_holds.iter().filter(|included| **included).count(),
-    );
-    let mut keys = std::collections::BTreeSet::new();
-    for (entry, included) in held.iter().zip(relevant_holds) {
-        if !included {
-            continue;
-        }
-        fold_u64(&mut word, entry.request.tick);
-        fold_u64(&mut word, entry.admission_floor);
-        fold_u64(&mut word, entry.producer.tick);
-        fold_usize(&mut word, entry.producer.order);
-        for dependency in [entry.key, entry.secondary_key] {
-            match dependency {
-                None => word(0),
-                Some(AssetKey::Voice(alias)) => {
-                    word(1);
-                    word(alias);
-                    keys.insert((false, alias));
-                }
-                Some(AssetKey::VoiceSecondary(alias)) => {
-                    word(2);
-                    word(alias);
-                    keys.insert((true, alias));
-                }
-                Some(AssetKey::Bank(slot)) => {
-                    word(3);
-                    word(slot as u32);
-                }
-                Some(AssetKey::FileSe { bank, alias }) => {
-                    word(4);
-                    word(bank as u32);
-                    word(alias);
-                }
-                Some(AssetKey::Bgm(music)) => {
-                    word(5);
-                    word(music);
-                }
-            }
-            if let Some(key) = dependency {
-                word(u32::from(pending_assets.contains(&key)));
-            }
-        }
-        match &entry.request.kind {
-            AudioRequestKind::Voice(request) => {
-                word(0);
-                request.fold_future(&mut word);
-                // Admission dependencies were captured when this hold began.
-                // Playback still fans out to every lane armed at dispatch.
-                keys.insert((false, request.alias));
-                if timeline.secondary_voice_lane() {
-                    keys.insert((true, request.alias));
-                }
-            }
-            AudioRequestKind::Se(AudioRequest::StopSe { key, mask, fade }) => {
-                word(1);
-                word(*key);
-                word(*mask);
-                word(*fade);
-            }
-            AudioRequestKind::Se(request) => {
-                word(2);
-                word(u32::from(request.opcode()));
-                match request {
-                    AudioRequest::PlaySe(play) => {
-                        word(0);
-                        word(play.bank as u32);
-                        word(play.id);
-                        word(play.packed);
-                        word(u32::from(play.positional));
-                        word(u32::from(play.spatial.is_some()));
-                        if let Some(spatial) = play.spatial {
-                            fold_u64(&mut word, spatial.token);
-                            word(spatial.left as u32);
-                            word(spatial.right as u32);
-                        }
-                        word(play.params.p5 as u32);
-                        word(u32::from(play.params.p6));
-                        word(u32::from(play.params.p7));
-                        word(play.params.p8 as u32);
-                    }
-                    AudioRequest::Spatial(spatial) => {
-                        word(1);
-                        fold_u64(&mut word, spatial.token);
-                        word(spatial.left as u32);
-                        word(spatial.right as u32);
-                    }
-                    AudioRequest::Stack { pushed, fade } => {
-                        word(2);
-                        word(u32::from(*pushed));
-                        word(*fade);
-                    }
-                    AudioRequest::LoadBank { slot, alias } => {
-                        word(3);
-                        word(*slot as u32);
-                        word(*alias);
-                    }
-                    AudioRequest::Bgm { operands, .. }
-                    | AudioRequest::Positional { operands, .. }
-                    | AudioRequest::Other { operands, .. } => {
-                        word(4);
-                        fold_usize(&mut word, operands.len());
-                        for operand in operands {
-                            fold_u64(&mut word, *operand as u64);
-                        }
-                    }
-                    AudioRequest::StopSe { .. } => unreachable!("stops folded above"),
-                }
-            }
-            _ => unreachable!("a dialogue hold can depend only on SE or voice requests"),
-        }
-    }
-    for pending in timeline.voice_future_inspection().pending {
-        if let VoiceOperation::Play(request) = pending.operation {
-            keys.insert((false, request.alias));
-            if timeline.secondary_voice_lane() {
-                keys.insert((true, request.alias));
-            }
-        }
-    }
-    fold_usize(&mut word, keys.len());
-    for (secondary, alias) in keys {
-        word(u32::from(secondary));
-        word(alias);
-        let key = if secondary {
-            AssetKey::VoiceSecondary(alias)
-        } else {
-            AssetKey::Voice(alias)
-        };
-        let indexes = history
-            .by_key
-            .get(&key)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let selected = indexes
-            .iter()
-            .rev()
-            .copied()
-            .find(|index| history.receipts[*index].tick <= timeline.clock().tick());
-        let relevant = indexes
-            .iter()
-            .copied()
-            .filter(|index| {
-                Some(*index) == selected
-                    || (selected.is_none_or(|selected| *index > selected)
-                        && history.receipts[*index].tick > timeline.clock().tick())
-            })
-            .collect::<Vec<_>>();
-        fold_usize(&mut word, relevant.len());
-        for index in relevant {
-            let receipt = &history.receipts[index];
-            let future = receipt.tick > timeline.clock().tick();
-            word(u32::from(future));
-            if future {
-                fold_u64(&mut word, receipt.tick);
-            }
-            match &receipt.completion {
-                VoiceCompletion::Pending => word(0),
-                VoiceCompletion::Unavailable => word(1),
-                VoiceCompletion::Ready(prepared) => {
-                    word(2);
-                    for bytes in prepared.1.chunks_exact(4) {
-                        word(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
-                    }
-                }
-                VoiceCompletion::ReadyLanes(lanes) => {
-                    word(3);
-                    for prepared in lanes {
-                        word(u32::from(prepared.is_some()));
-                        if let Some(prepared) = prepared {
-                            for part in prepared.1.as_chunks::<4>().0 {
-                                word(u32::from_le_bytes(*part));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    hash.finish()
-}
-
-struct BankChange {
-    stamp: BankStamp,
-    ready: Option<Option<SeBank>>,
-}
-
-/// Residency follows committed audio ticks, including a device-loss
-/// recovery's silent render. A change waits here until its tick renders; a
-/// delivery never replaces a bank merely because simulation/IO is ahead of the
-/// consumer. Applied changes, and those of a generation the service has left
-/// behind, are dropped.
-#[derive(Default)]
-struct BankHistory {
-    changes: Vec<BankChange>,
-}
-
-impl BankHistory {
-    fn waiting(&self, generation: u64, tick: u64) -> Option<i32> {
-        self.changes
-            .iter()
-            .find(|change| {
-                change.stamp.generation == generation
-                    && change.stamp.tick <= tick
-                    && change.ready.is_none()
-            })
-            .map(|change| change.stamp.slot)
-    }
-
-    fn apply(
-        &mut self,
-        generation: u64,
-        tick: u64,
-        banks: &mut SeBankSet,
-        mut timeline: Option<&mut AudioTimeline<'_>>,
-    ) -> io::Result<()> {
-        if let Some(slot) = self.waiting(generation, tick) {
-            return Err(io::Error::other(format!(
-                "SE bank {slot} is still pending at tick {tick}"
-            )));
-        }
-        let mut kept = Vec::with_capacity(self.changes.len());
-        for change in std::mem::take(&mut self.changes) {
-            if change.stamp.generation < generation {
-                continue;
-            }
-            if change.stamp.generation != generation || change.stamp.tick > tick {
-                kept.push(change);
-                continue;
-            }
-            let Some(bank) = change.ready else {
-                continue;
-            };
-            let slot = change.stamp.slot;
-            // A restore re-declares the already resident map. Reaffirming that
-            // identity must not stop the map's live sequences.
-            let same = banks.slot(slot).map(SeBank::label) == bank.as_ref().map(SeBank::label);
-            if same {
-                continue;
-            }
-            if slot == 8
-                && let Some(timeline) = timeline.as_mut()
-            {
-                timeline.stop_bank_type_se(slot);
-            }
-            match bank {
-                Some(bank) => banks.insert(bank),
-                None => banks.retire(slot),
-            }
-        }
-        self.changes = kept;
-        Ok(())
-    }
-}
-
-/// Take everything a loader thread has delivered and install it.
-///
-/// Runs between ticks, on the worker, never in a callback and never inside
-/// `render_tick`. A `Pending` arms the hold for one key; a delivery clears it.
-fn drain_assets<'a>(
-    lazy: &mut LazyAssets<'a>,
-    timeline: &mut AudioTimeline<'a>,
-    banks: &mut SeBankSet,
-    shared: &Shared,
-    notes: &mut Vec<Diagnostic>,
-    generation: u64,
-) -> io::Result<()> {
-    let slots = lazy.slots;
-    let pending = &mut lazy.pending;
-    let Some(inbox) = lazy.inbox.as_ref() else {
-        return Ok(());
-    };
-    while let Ok(event) = inbox.receiver.try_recv() {
-        match event {
-            AssetEvent::Pending(key) => {
-                lazy.voices
-                    .record(timeline.clock().tick(), key, VoiceCompletion::Pending);
-                pending.insert(key);
-            }
-            AssetEvent::FileSe {
-                bank,
-                alias,
-                container,
-            } => {
-                let key = AssetKey::FileSe { bank, alias };
-                pending.remove(&key);
-                match SeBank::load(bank, format!("file:{bank}/{alias}"), container) {
-                    Ok(asset) => {
-                        banks.insert_file(bank, alias, asset);
-                        shared
-                            .counters
-                            .assets_loaded
-                            .fetch_add(1, Ordering::Relaxed);
-                    }
-                    Err(error) => {
-                        shared
-                            .counters
-                            .assets_refused
-                            .fetch_add(1, Ordering::Relaxed);
-                        notes.push(Diagnostic {
-                            code: "audio.asset-refused",
-                            detail: format!("{}: {error}", key.label()),
-                        });
-                    }
-                }
-            }
-            AssetEvent::Bank(bank) => {
-                let key = AssetKey::Bank(bank.slot());
-                banks.insert(bank);
-                pending.remove(&key);
-                shared
-                    .counters
-                    .assets_loaded
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-            AssetEvent::BankPending(stamp) => {
-                if stamp.generation < generation {
-                    continue;
-                }
-                lazy.banks.changes.push(BankChange { stamp, ready: None });
-                lazy.banks
-                    .changes
-                    .sort_by_key(|change| (change.stamp.tick, change.stamp.revision));
-            }
-            AssetEvent::BankReady {
-                stamp,
-                bank,
-                reason,
-            } => {
-                if stamp.generation < generation {
-                    continue;
-                }
-                if let Some(change) = lazy
-                    .banks
-                    .changes
-                    .iter_mut()
-                    .find(|change| change.stamp == stamp)
-                {
-                    if bank.is_some() {
-                        shared
-                            .counters
-                            .assets_loaded
-                            .fetch_add(1, Ordering::Relaxed);
-                    }
-                    change.ready = Some(bank);
-                    if let Some(reason) = reason {
-                        shared
-                            .counters
-                            .assets_unavailable
-                            .fetch_add(1, Ordering::Relaxed);
-                        notes.push(Diagnostic {
-                            code: "audio.asset-unavailable",
-                            detail: format!(
-                                "SE bank {} at tick {}: {reason}",
-                                stamp.slot, stamp.tick
-                            ),
-                        });
-                    }
-                }
-            }
-            AssetEvent::Voice { alias, container } => {
-                let prepared = VoiceLibrary::prepare(container);
-                lazy.voices.record(
-                    timeline.clock().tick(),
-                    AssetKey::Voice(alias),
-                    VoiceCompletion::Ready(prepared.clone()),
-                );
-                timeline
-                    .voice_library_mut()
-                    .insert_prepared(alias, prepared);
-                pending.remove(&AssetKey::Voice(alias));
-                shared
-                    .counters
-                    .assets_loaded
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-            AssetEvent::VoiceSecondary { alias, containers } => {
-                let prepared = prepare_lanes(containers);
-                install_lanes(timeline, alias, &prepared);
-                lazy.voices.record(
-                    timeline.clock().tick(),
-                    AssetKey::VoiceSecondary(alias),
-                    VoiceCompletion::ReadyLanes(prepared),
-                );
-                pending.remove(&AssetKey::VoiceSecondary(alias));
-                shared
-                    .counters
-                    .assets_loaded
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-            AssetEvent::Bgm { music, prepared } => {
-                let slot = music
-                    .checked_sub(1)
-                    .and_then(|index| usize::try_from(index).ok())
-                    .and_then(|index| slots.get(index));
-                if let Some(slot) = slot {
-                    // A track may be delivered again after a restore or loader
-                    // retry. Its stable source ID must not consume another
-                    // lifetime slot or invalidate an active decoder's borrow.
-                    let held = slot.get_or_init(|| {
-                        shared
-                            .counters
-                            .assets_loaded
-                            .fetch_add(1, Ordering::Relaxed);
-                        prepared
-                    });
-                    timeline.bgm_library_mut().insert(BgmSource {
-                        music,
-                        input: held.input(),
-                        tables: held.tables(),
-                    });
-                } else {
-                    shared
-                        .counters
-                        .assets_refused
-                        .fetch_add(1, Ordering::Relaxed);
-                    notes.push(Diagnostic {
-                        code: "audio.asset-refused",
-                        detail: format!(
-                            "music {music} is outside the native catalog 1..={}",
-                            crate::bgm_schedule::MUSIC_COUNT
-                        ),
-                    });
-                }
-                pending.remove(&AssetKey::Bgm(music));
-            }
-            AssetEvent::Unavailable { key, reason } => {
-                lazy.voices
-                    .record(timeline.clock().tick(), key, VoiceCompletion::Unavailable);
-                pending.remove(&key);
-                shared
-                    .counters
-                    .assets_unavailable
-                    .fetch_add(1, Ordering::Relaxed);
-                notes.push(Diagnostic {
-                    code: "audio.asset-unavailable",
-                    detail: format!("{}: {reason}", key.label()),
-                });
-            }
-        }
-    }
-    Ok(())
-}
-
 struct WorkerTiming {
     origin: Instant,
     boundary: Instant,
-    maxima: [u64; 8],
+    maxima: [u64; 7],
     slow: Vec<(usize, u64, u64, u64, u64)>,
 }
 
 impl WorkerTiming {
-    const LABELS: [&'static str; 8] = [
+    const CONTROL: usize = 0;
+    const REQUESTS: usize = 1;
+    const DEVICE_START: usize = 2;
+    const RENDER: usize = 3;
+    const SUBMIT: usize = 4;
+    const CHECKPOINT: usize = 5;
+    const IDLE: usize = 6;
+    const LABELS: [&'static str; 7] = [
         "control",
-        "assets",
         "requests",
         "device-start",
         "render",
@@ -4407,7 +2742,7 @@ impl WorkerTiming {
         Self {
             origin,
             boundary: origin,
-            maxima: [0; 8],
+            maxima: [0; 7],
             slow: Vec::with_capacity(64),
         }
     }
@@ -4486,21 +2821,12 @@ struct ProbeRow {
     /// `AudioRequestSource::next_tick` on the pass that produced this block —
     /// the publication mutex the simulation thread writes under.
     source_poll_micros: u64,
-    /// `drain_assets` on the same pass: what the lazy-residency loader thread
-    /// delivered into the timeline, on this thread.
-    assets_micros: u64,
-    /// `BankHistory::apply`: map/keep/event bank activation and the map-change
-    /// SE stops it performs.
-    bank_apply_micros: u64,
     lead_before: u64,
     lead_after: u64,
     missing_frames: u64,
     se_sounding: u32,
     voice_sounding: u32,
     bgm_sounding: u32,
-    bgm_starved: u32,
-    held_requests: u32,
-    pending_assets: u32,
     accepted: bool,
     native_bgm: Option<crate::bgm_output::BgmConsumerProbe>,
 }
@@ -4509,8 +2835,6 @@ struct ProbeRow {
 #[derive(Clone, Copy, Default)]
 struct ProbePass {
     source_poll_micros: u64,
-    assets_micros: u64,
-    bank_apply_micros: u64,
 }
 
 /// `LYCORIS_AUDIO_WORKER_PROBE=<file>`: the service worker's own per-block
@@ -4518,10 +2842,9 @@ struct ProbePass {
 ///
 /// It answers the questions a missing-frame count cannot: how long each block
 /// waited between falling due and being submitted, when the producer's batch
-/// for that tick actually arrived, what the lazy-residency loader was doing on
-/// this thread, what the mixer cost and over how many sounding voices, what
-/// bank activation (and its map-change SE stops) cost, and how long the
-/// publication mutex the simulation thread writes under held this worker up.
+/// for that tick actually arrived, what the mixer cost and over how many
+/// sounding voices, and how long the publication mutex the simulation thread
+/// writes under held this worker up.
 ///
 /// Nothing here changes what is rendered or when. The file is written once,
 /// after the worker's loop has ended.
@@ -4539,11 +2862,10 @@ struct WorkerProbe {
 impl WorkerProbe {
     const HEADER: &'static str = "tick,wanted_micros,batch_micros,due_to_submit_micros,\
 producer_wait_micros,lead_wait_micros,render_start_micros,submitted_micros,render_micros,\
-submit_micros,source_poll_micros,assets_micros,bank_apply_micros,lead_before,lead_after,\
-missing_frames,se_sounding,voice_sounding,bgm_sounding,bgm_starved,held_requests,\
-pending_assets,accepted,native_bgm_present,native_bgm_attachment,native_bgm_service_serial,\
-native_bgm_span_serial,native_bgm_source_frames,native_bgm_queued_frames,\
-native_bgm_staged_batches,native_bgm_overrun";
+submit_micros,source_poll_micros,lead_before,lead_after,missing_frames,se_sounding,\
+voice_sounding,bgm_sounding,accepted,native_bgm_present,native_bgm_attachment,\
+native_bgm_service_serial,native_bgm_span_serial,native_bgm_source_frames,\
+native_bgm_queued_frames,native_bgm_staged_batches,native_bgm_overrun";
 
     fn from_env(origin: Instant) -> Self {
         let path = std::env::var_os("LYCORIS_AUDIO_WORKER_PROBE")
@@ -4607,14 +2929,6 @@ native_bgm_staged_batches,native_bgm_overrun";
         self.pass.source_poll_micros = self.pass.source_poll_micros.saturating_add(micros);
     }
 
-    fn add_assets(&mut self, micros: u64) {
-        self.pass.assets_micros = self.pass.assets_micros.saturating_add(micros);
-    }
-
-    fn add_bank_apply(&mut self, micros: u64) {
-        self.pass.bank_apply_micros = self.pass.bank_apply_micros.saturating_add(micros);
-    }
-
     /// Start of a fresh loop pass: the per-pass costs belong to the blocks that
     /// pass produced, not to the next one.
     fn begin_pass(&mut self) {
@@ -4631,8 +2945,6 @@ native_bgm_staged_batches,native_bgm_overrun";
         lead_before: u64,
         lead_after: u64,
         missing_frames: u64,
-        held_requests: usize,
-        pending_assets: usize,
         accepted: bool,
         native_bgm: impl FnOnce() -> Option<crate::bgm_output::BgmConsumerProbe>,
     ) {
@@ -4668,17 +2980,12 @@ native_bgm_staged_batches,native_bgm_overrun";
             render_micros,
             submit_micros,
             source_poll_micros: self.pass.source_poll_micros,
-            assets_micros: self.pass.assets_micros,
-            bank_apply_micros: self.pass.bank_apply_micros,
             lead_before,
             lead_after,
             missing_frames,
             se_sounding: report.se.sounding as u32,
             voice_sounding: report.voice.sounding as u32,
             bgm_sounding: report.bgm.sounding as u32,
-            bgm_starved: report.bgm_starved_frames as u32,
-            held_requests: held_requests as u32,
-            pending_assets: pending_assets as u32,
             accepted,
             // Avoid even the bounded scalar query when the probe is disabled
             // or its row capacity has already been exhausted.
@@ -4725,7 +3032,7 @@ native_bgm_staged_batches,native_bgm_overrun";
         for row in &self.rows {
             write!(
                 out,
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                 row.tick,
                 row.wanted_micros,
                 row.batch_micros,
@@ -4737,17 +3044,12 @@ native_bgm_staged_batches,native_bgm_overrun";
                 row.render_micros,
                 row.submit_micros,
                 row.source_poll_micros,
-                row.assets_micros,
-                row.bank_apply_micros,
                 row.lead_before,
                 row.lead_after,
                 row.missing_frames,
                 row.se_sounding,
                 row.voice_sounding,
                 row.bgm_sounding,
-                row.bgm_starved,
-                row.held_requests,
-                row.pending_assets,
                 u8::from(row.accepted),
             )?;
             let native = row.native_bgm;
@@ -4866,8 +3168,8 @@ fn probe_summary(rows: &[ProbeRow], dropped: u64, forgotten: u64) -> Vec<Diagnos
             detail: format!(
                 "tick={} due_to_submit_micros={} producer_wait_micros={} lead_wait_micros={} \
                  wanted_micros={} batch_micros={} \
-                 render_micros={} submit_micros={} source_poll_micros={} assets_micros={} \
-                 bank_apply_micros={} lead_before={} missing_frames={}",
+                 render_micros={} submit_micros={} source_poll_micros={} lead_before={} \
+                 missing_frames={}",
                 row.tick,
                 row.due_to_submit_micros,
                 row.producer_wait_micros,
@@ -4877,8 +3179,6 @@ fn probe_summary(rows: &[ProbeRow], dropped: u64, forgotten: u64) -> Vec<Diagnos
                 row.render_micros,
                 row.submit_micros,
                 row.source_poll_micros,
-                row.assets_micros,
-                row.bank_apply_micros,
                 row.lead_before,
                 row.missing_frames,
             ),
@@ -4889,8 +3189,6 @@ fn probe_summary(rows: &[ProbeRow], dropped: u64, forgotten: u64) -> Vec<Diagnos
 
 fn run_worker<S, K>(
     config: ServiceConfig,
-    assets: AudioAssets,
-    inbox: Option<AssetInbox>,
     mut source: S,
     mut sink: K,
     shared: &Shared,
@@ -4900,17 +3198,6 @@ where
     S: AudioRequestSource,
     K: BlockSink,
 {
-    let AudioAssets {
-        bgm,
-        voices,
-        voices_secondary,
-        mut banks,
-    } = assets;
-    // Sized here, before the timeline borrows it, and never grown: a stream
-    // delivered mid-run is written into a slot whose address the library can
-    // already hold. `OnceLock` is what makes that safe rather than clever.
-    let bgm_slots: Vec<OnceLock<PreparedSac>> =
-        (0..BGM_CATALOG_SLOTS).map(|_| OnceLock::new()).collect();
     let block_frames = config.block_frames.max(1);
     let lead_frames = (config.lead_blocks.max(1) * block_frames) as u64;
     let prime_frames = (config.prime_blocks * block_frames) as u64;
@@ -4922,52 +3209,15 @@ where
         block_frames,
     )
     .map_err(clock_error)?;
-    timeline.set_accuracy_strict(config.accuracy_strict);
-    let mut voice_history = VoiceCompletionHistory::default();
-    for (music, prepared) in &bgm {
-        timeline.bgm_library_mut().insert(BgmSource {
-            music: *music,
-            input: prepared.input(),
-            tables: prepared.tables(),
-        });
-    }
-    for (alias, bytes) in voices {
-        timeline.voice_library_mut().insert(alias, bytes);
-        voice_history.record(
-            0,
-            AssetKey::Voice(alias),
-            VoiceCompletion::Ready(
-                timeline
-                    .voice_library_mut()
-                    .prepared(alias)
-                    .expect("initial voice was prepared"),
-            ),
-        );
-    }
-    // A recording lane is armed by prepared containers for it or the explicit
-    // config switch (a lazy loader that has not read one yet). An endpoint
-    // alone does not arm it: without its dialogue the lane would carry the
-    // music alone. No lane armed is the mode off, and then the timeline is
-    // exactly the single-laned one.
-    let dual_lanes: [bool; RECORDING_LANES] = std::array::from_fn(|lane| {
-        config.voice_lanes[lane]
-            || voices_secondary
-                .iter()
-                .any(|(_, containers)| containers[lane].is_some())
-    });
+    // A recording lane is armed by the config switch. An endpoint alone does
+    // not arm it: without its sound bus the lane would carry the music alone.
+    // No lane armed is the mode off, and then the timeline is exactly the
+    // single-laned one.
+    let dual_lanes = config.voice_lanes;
     for (lane, armed) in dual_lanes.into_iter().enumerate() {
         if armed {
             timeline.arm_secondary_voice_lane(lane);
         }
-    }
-    for (alias, containers) in voices_secondary {
-        let prepared = prepare_lanes(containers);
-        install_lanes(&mut timeline, alias, &prepared);
-        voice_history.record(
-            0,
-            AssetKey::VoiceSecondary(alias),
-            VoiceCompletion::ReadyLanes(prepared),
-        );
     }
 
     let mut scratch = vec![0i16; block_frames * 2];
@@ -5018,27 +3268,9 @@ where
     let mut last_stalled_tick: Option<u64> = None;
     let mut source_wait: Option<(u64, Instant, u64)> = None;
     let mut source_wait_notes = 64usize;
-    let mut asset_wait: Option<(u64, Instant)> = None;
-    let mut asset_wait_notes = 64usize;
-    let asset_wait_limit = Duration::from_nanos(
-        u64::try_from(
-            u128::from(config.asset_hold_ticks.max(1))
-                .saturating_mul(u128::from(config.tick_rate_denominator))
-                .saturating_mul(1_000_000_000)
-                / u128::from(config.tick_rate_numerator.max(1)),
-        )
-        .unwrap_or(u64::MAX),
-    );
     let mut source_finished = false;
-    let mut lazy = LazyAssets {
-        inbox,
-        slots: &bgm_slots,
-        pending: HashSet::new(),
-        banks: BankHistory::default(),
-        voices: voice_history,
-    };
-    let mut held: Vec<HeldRequest> = Vec::new();
-    let mut late_notes = 16usize;
+    // Said once when requests arrive on a lane with no sound service.
+    let mut silent_lane_noted = false;
 
     if let Some(limit) = config.faults.clamp_queue_device_frames {
         notes.push(Diagnostic {
@@ -5153,7 +3385,7 @@ where
                     // Everything that can refuse runs before anything changes,
                     // so a refused restore leaves the running service intact.
                     // No tick before `tick` is rendered or replayed: schedules
-                    // and drivers start empty there, under the new generation.
+                    // start empty there, under the new generation.
                     let restarted = tick_to_sample(
                         tick,
                         config.timeline_rate,
@@ -5213,15 +3445,9 @@ where
                     {
                         pending_tick_batch = None;
                     }
-                    // The abandoned timeline's requests and holds describe a
-                    // history this generation never had.
-                    held.clear();
+                    // The abandoned timeline's requests describe a history
+                    // this generation never had.
                     last_tick_state = None;
-                    lazy.banks
-                        .changes
-                        .retain(|change| change.stamp.generation >= to);
-                    lazy.voices
-                        .restore_at(tick, &mut timeline, &mut lazy.pending);
                     generation = to;
                     published_through = None;
                     pending = None;
@@ -5230,7 +3456,6 @@ where
                     end_marked = false;
                     drain_started = None;
                     source_wait = None;
-                    asset_wait = None;
                     last_stalled_tick = None;
                     state = ServiceState::Paused;
                     shared.counters.state.store(state.code(), Ordering::Release);
@@ -5253,7 +3478,7 @@ where
                              gap frames, {micros} us) under generation {to} with no history; \
                              music {}",
                             native_bgm.map_or_else(
-                                || "absent (legacy requests)".to_owned(),
+                                || "absent".to_owned(),
                                 |(attachment, cut)| format!(
                                     "connection {attachment} after service {} span {}",
                                     cut.service_serial, cut.span_serial
@@ -5278,7 +3503,6 @@ where
                         // A user pause is not a stalled endpoint. Resume
                         // starts a fresh bounded wait for the same EOF fence.
                         drain_started = None;
-                        asset_wait = None;
                     }
                 }
                 Ok(ServiceCommand::Resume) => {
@@ -5300,7 +3524,7 @@ where
         shared.counters.state.store(state.code(), Ordering::Release);
 
         // Fixed-EE source batches use an independent bounded lane. Poll it
-        // even while paused or ordinary publications are waiting for assets.
+        // even while paused.
         // One fixed delivery per pass lets its missing ordinary predecessor
         // enter before successors occupy the bounded reorder reservation.
         if let Some(delivery) = pending_bgm_delivery
@@ -5362,10 +3586,6 @@ where
             shared.host.clear_output();
             let skipped = replay_silently(
                 &config,
-                &mut banks,
-                &mut lazy.banks,
-                &mut lazy.voices,
-                &mut lazy.pending,
                 shared,
                 &mut timeline,
                 &mut scratch,
@@ -5389,102 +3609,16 @@ where
             end_marked = false;
             drain_started = None;
             source_wait = None;
-            asset_wait = None;
             state = ServiceState::Priming;
             shared.counters.state.store(state.code(), Ordering::Release);
         }
 
         timing.mark(
-            0,
+            WorkerTiming::CONTROL,
             timeline.clock().tick(),
             sink.cursor()
                 .saturating_sub(sink.consumed_timeline_sample()),
         );
-        // --- assets a loader thread finished -------------------------------
-        let assets_started = probe.on().then(Instant::now);
-        drain_assets(
-            &mut lazy,
-            &mut timeline,
-            &mut banks,
-            shared,
-            &mut notes,
-            generation,
-        )?;
-        if let Some(started) = assets_started {
-            probe.add_assets(started.elapsed().as_micros() as u64);
-        }
-        lazy.voices
-            .apply_at(timeline.clock().tick(), &mut timeline, &mut lazy.pending);
-        refresh_voice_hold_floors(&mut held, &lazy.voices, timeline.clock().tick());
-        timing.mark(
-            1,
-            timeline.clock().tick(),
-            sink.cursor()
-                .saturating_sub(sink.consumed_timeline_sample()),
-        );
-
-        // --- requests held for an asset that has now landed ----------------
-        {
-            let now = timeline.clock().tick();
-            let mut index = 0;
-            while index < held.len() {
-                let domain = held[index].domain;
-                // Nothing in a domain overtakes what is still held in front of
-                // it: the order the interpreter produced is the order the
-                // schedules see.
-                if held[..index]
-                    .iter()
-                    .any(|other| other.domain.overlaps(domain))
-                {
-                    index += 1;
-                    continue;
-                }
-                let waiting = held[index]
-                    .key
-                    .is_some_and(|key| lazy.pending.contains(&key))
-                    || held[index]
-                        .secondary_key
-                        .is_some_and(|key| lazy.pending.contains(&key));
-                if waiting {
-                    index += 1;
-                    continue;
-                }
-                let mut entry = held.remove(index);
-                let admitted_tick = now.max(entry.admission_floor).max(entry.request.tick);
-                if entry.request.tick < admitted_tick {
-                    let displaced = admitted_tick - entry.request.tick;
-                    shared.counters.assets_late.fetch_add(1, Ordering::Relaxed);
-                    shared
-                        .counters
-                        .assets_late_ticks
-                        .fetch_add(displaced, Ordering::Relaxed);
-                    if late_notes > 0 {
-                        late_notes -= 1;
-                        notes.push(Diagnostic {
-                            code: "audio.asset-late",
-                            detail: format!(
-                                "request at tick {} for {} ran at tick {admitted_tick}, {displaced} frame(s) late",
-                                entry.request.tick,
-                                entry
-                                    .key
-                                    .map_or_else(|| "its domain".to_owned(), AssetKey::label),
-                            ),
-                        });
-                    }
-                    // It runs now. Submitting it under its original tick would
-                    // be a late *event* — a request for a tick already rendered
-                    // — which is a different fault and is counted separately.
-                }
-                entry.request.tick = admitted_tick;
-                submit_admitted(
-                    &mut timeline,
-                    shared,
-                    entry.request,
-                    entry.producer,
-                    &mut se_output_probe,
-                );
-            }
-        }
 
         // --- requests ------------------------------------------------------
         if !source_finished {
@@ -5517,12 +3651,7 @@ where
                     continue;
                 }
                 if published_through.is_some_and(|through| through >= ceiling)
-                    && !native_ordinary_admission_fits(
-                        &timeline,
-                        held.len(),
-                        &batch,
-                        ASSET_HOLD_LIMIT,
-                    )
+                    && !native_ordinary_admission_fits(&timeline, &batch, REQUEST_LOOKAHEAD_LIMIT)
                 {
                     // Keep the entire ordinary envelope for its usual EE
                     // ceiling. Detach only physical BGM rather than grow the
@@ -5538,7 +3667,7 @@ where
                         if notes.len() < 4096 {
                             notes.push(Diagnostic {
                                 code: "audio.bgm.delivery_overrun",
-                                detail: format!("music output detached before tick {}: {ASSET_HOLD_LIMIT}-item SE/voice hold queue full", batch.tick),
+                                detail: format!("music output detached before tick {}: {REQUEST_LOOKAHEAD_LIMIT}-item SE/voice hold queue full", batch.tick),
                             });
                         }
                     }
@@ -5571,129 +3700,54 @@ where
             if ran_out && source.finished() {
                 source_finished = true;
             }
-            if !staged.is_empty() {
-                // The producer declares a hold **before** it sends the batch
-                // whose requests need it, so a hold that exists is in this
-                // inbox by the time its batch has been received. Draining once
-                // more here is what makes that ordering hold at the start of a
-                // run, where there is no lead to hide behind.
-                let again = probe.on().then(Instant::now);
-                drain_assets(
-                    &mut lazy,
-                    &mut timeline,
-                    &mut banks,
-                    shared,
-                    &mut notes,
-                    generation,
-                )?;
-                if let Some(started) = again {
-                    probe.add_assets(started.elapsed().as_micros() as u64);
-                }
-                for batch in staged {
-                    match &batch.bgm_dispatch {
-                        BgmDispatch::LegacyRequests if timeline.native_bgm_delivery() => {
-                            return Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                "legacy music requests while music service active",
-                            ));
-                        }
-                        BgmDispatch::LegacyRequests => {}
-                        BgmDispatch::NativeCommitted(committed) => {
-                            apply_committed_bgm(
-                                &mut timeline,
-                                committed,
-                                &mut bgm_attachment,
-                                shared,
-                                &mut notes,
-                            )?;
-                        }
+            for batch in staged {
+                match &batch.bgm_dispatch {
+                    BgmDispatch::LegacyRequests if timeline.native_bgm_delivery() => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "legacy music requests while music service active",
+                        ));
                     }
-                    submit_batch_state(&mut timeline, &mut last_tick_state, &batch);
-                    for request in batch.requests {
-                        let producer = VoiceProducerStamp {
-                            tick: request.tick,
-                            order: request.order,
-                            generation: batch.generation,
-                            serial: next_producer_serial,
-                        };
-                        next_producer_serial = next_producer_serial.saturating_add(1);
-                        se_output_probe.request("received", &request, timeline.clock().tick());
-                        if timeline.native_sound_delivery() {
-                            // The joined source owner admitted its bank bodies,
-                            // voices and wet DSP before producing this PCM.
-                            // Keep raw requests in the provenance schedule/log;
-                            // a second asset hold or decoder would duplicate it.
-                            submit_admitted(
-                                &mut timeline,
-                                shared,
-                                request,
-                                producer,
-                                &mut se_output_probe,
-                            );
-                            continue;
-                        }
-                        let key = request_asset(&request);
-                        let domain = request_domain(&request);
-                        let secondary_key = match &request.kind {
-                            AudioRequestKind::Voice(voice) if timeline.secondary_voice_lane() => {
-                                Some(AssetKey::VoiceSecondary(voice.alias))
-                            }
-                            _ => None,
-                        };
-                        let blocked = key.is_some_and(|key| lazy.pending.contains(&key))
-                            || secondary_key.is_some_and(|key| lazy.pending.contains(&key))
-                            || held.iter().any(|entry| entry.domain.overlaps(domain));
-                        if blocked && held.len() < ASSET_HOLD_LIMIT {
-                            let admission_floor = timeline
-                                .clock()
-                                .tick()
-                                .max(request.tick)
-                                .max(
-                                    held.iter()
-                                        .filter(|entry| entry.domain.overlaps(domain))
-                                        .map(|entry| entry.admission_floor)
-                                        .max()
-                                        .unwrap_or(0),
-                                )
-                                .max(if domain.includes_voice() {
-                                    timeline.voice_admission_floor(producer)
-                                } else {
-                                    0
-                                });
-                            held.push(HeldRequest {
-                                request,
-                                key,
-                                domain,
-                                producer,
-                                secondary_key,
-                                admission_floor,
-                            });
-                            continue;
-                        }
-                        if blocked {
-                            shared
-                                .counters
-                                .assets_refused
-                                .fetch_add(1, Ordering::Relaxed);
-                            if notes.len() < 4096 {
-                                notes.push(Diagnostic {
-                                    code: "audio.asset-hold.capacity",
-                                    detail: format!(
-                                        "request at tick {} order {} refused: hold queue full",
-                                        producer.tick, producer.order
-                                    ),
-                                });
-                            }
-                            continue;
-                        }
-                        submit_admitted(
+                    BgmDispatch::LegacyRequests => {}
+                    BgmDispatch::NativeCommitted(committed) => {
+                        apply_committed_bgm(
                             &mut timeline,
+                            committed,
+                            &mut bgm_attachment,
                             shared,
-                            request,
-                            producer,
-                            &mut se_output_probe,
-                        );
+                            &mut notes,
+                        )?;
                     }
+                }
+                submit_batch_state(&mut timeline, &mut last_tick_state, &batch);
+                if !silent_lane_noted
+                    && !batch.requests.is_empty()
+                    && !timeline.native_bgm_delivery()
+                {
+                    silent_lane_noted = true;
+                    notes.push(Diagnostic {
+                        code: "audio.sound.no_service",
+                        detail: "sound requests dropped: no sound service".to_owned(),
+                    });
+                }
+                // The sound service acts on these itself. The schedules only
+                // record them, and render drops them at their tick.
+                for request in batch.requests {
+                    let producer = VoiceProducerStamp {
+                        tick: request.tick,
+                        order: request.order,
+                        generation: batch.generation,
+                        serial: next_producer_serial,
+                    };
+                    next_producer_serial = next_producer_serial.saturating_add(1);
+                    se_output_probe.request("received", &request, timeline.clock().tick());
+                    submit_admitted(
+                        &mut timeline,
+                        shared,
+                        request,
+                        producer,
+                        &mut se_output_probe,
+                    );
                 }
             }
         }
@@ -5704,13 +3758,8 @@ where
         if source_finished && pending_bgm_delivery.is_none() {
             pending_bgm_delivery = source.next_bgm_service();
         }
-        // Dialogue receipts fold at the current tick instead of growing with
-        // the session. Live residency and schedules are untouched.
-        if lazy.voices.over_budget() {
-            lazy.voices.trim_before(timeline.clock().tick());
-        }
         timing.mark(
-            2,
+            WorkerTiming::REQUESTS,
             timeline.clock().tick(),
             sink.cursor()
                 .saturating_sub(sink.consumed_timeline_sample()),
@@ -5727,7 +3776,7 @@ where
             );
             thread::sleep(config.poll_interval);
             timing.mark(
-                7,
+                WorkerTiming::IDLE,
                 timeline.clock().tick(),
                 sink.cursor()
                     .saturating_sub(sink.consumed_timeline_sample()),
@@ -5765,7 +3814,7 @@ where
                 );
                 thread::sleep(config.poll_interval);
                 timing.mark(
-                    7,
+                    WorkerTiming::IDLE,
                     timeline.clock().tick(),
                     sink.cursor()
                         .saturating_sub(sink.consumed_timeline_sample()),
@@ -5787,20 +3836,6 @@ where
                 stall_spent = true;
             }
             let tick = timeline.clock().tick();
-            lazy.voices.apply_at(tick, &mut timeline, &mut lazy.pending);
-            refresh_voice_hold_floors(&mut held, &lazy.voices, tick);
-            // A replayed completion can land within this render pass. Release
-            // ready held operations on the outer dispatch pass without adding
-            // an IOP hold block after that already observed readiness receipt.
-            if held.iter().any(|entry| {
-                entry.request.tick.max(entry.admission_floor) <= tick
-                    && !entry.key.is_some_and(|key| lazy.pending.contains(&key))
-                    && !entry
-                        .secondary_key
-                        .is_some_and(|key| lazy.pending.contains(&key))
-            }) {
-                break;
-            }
             if let Some(listener) = sink.listener_control() {
                 timeline.set_speaker_mode(listener.settings().speaker_mode);
                 timeline.set_mix_gains(listener.mix());
@@ -5822,7 +3857,7 @@ where
             let source_terminal_hold = source_finished
                 && timeline.native_sound_delivery()
                 && published_through.is_none_or(|through| through < tick);
-            let mut host_hold = source_startup_hold
+            let host_hold = source_startup_hold
                 || source_terminal_hold
                 || ((started_device || timeline.native_sound_delivery())
                     && host_hold_mode != 0
@@ -5870,55 +3905,6 @@ where
                     });
                 }
             }
-            // A publication commits the requests, not the availability of a
-            // loader's result. Keep this tick unrendered until all of its
-            // declared assets arrive or are refused by name. Already queued
-            // PCM buys time; if it runs dry the device counts the real loss.
-            let waiting = lazy
-                .banks
-                .waiting(generation, tick)
-                .map(|slot| format!("SE bank {slot}"))
-                .or_else(|| {
-                    held.iter()
-                        .find(|entry| entry.request.tick.max(entry.admission_floor) <= tick)
-                        .map(|request| {
-                            request
-                                .key
-                                .map_or_else(|| "in its request domain".to_owned(), AssetKey::label)
-                        })
-                });
-            if let Some(waiting) = waiting {
-                let (_, since) = asset_wait.get_or_insert_with(|| (tick, Instant::now()));
-                if since.elapsed() >= asset_wait_limit {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        format!(
-                            "audio asset {} still pending at tick {tick} after {} ms",
-                            waiting,
-                            asset_wait_limit.as_millis(),
-                        ),
-                    ));
-                }
-                if started_device {
-                    host_hold = true;
-                } else {
-                    idle = true;
-                    break;
-                }
-            }
-            if !host_hold
-                && let Some((waited_tick, since)) = asset_wait.take()
-                && asset_wait_notes > 0
-            {
-                asset_wait_notes -= 1;
-                notes.push(Diagnostic {
-                    code: "audio.worker.asset-wait",
-                    detail: format!(
-                        "tick={waited_tick} micros={} original request tick retained",
-                        since.elapsed().as_micros()
-                    ),
-                });
-            }
             let lead = sink
                 .cursor()
                 .saturating_sub(sink.consumed_timeline_sample());
@@ -5927,8 +3913,8 @@ where
                 // Explicit preparation and automatic source startup keep the
                 // prime reserve for bursty delivery. An explicit live
                 // hold still uses the callback reserve, including at startup.
-                // Live work and pending live assets cannot queue a startup-sized
-                // pause after the fence ends.
+                // Live work cannot queue a startup-sized pause after the fence
+                // ends.
                 // Both paths consume only committed PCM within the lead bound.
                 let callback_frames = u64::try_from(
                     (u128::from(sink.frames_per_callback()) * u128::from(config.timeline_rate))
@@ -5996,14 +3982,6 @@ where
                 idle = true;
                 break;
             }
-            let bank_started = probe.on().then(Instant::now);
-            if !host_hold {
-                lazy.banks
-                    .apply(generation, tick, &mut banks, Some(&mut timeline))?;
-            }
-            if let Some(started) = bank_started {
-                probe.add_bank_apply(started.elapsed().as_micros() as u64);
-            }
             let render_start_micros = if probe.on() { probe.micros() } else { 0 };
             let render_started = probe.on().then(Instant::now);
             // Only an armed lane has a scratch block.
@@ -6011,7 +3989,7 @@ where
                 .each_mut()
                 .map(|lane| (!lane.is_empty()).then_some(lane.as_mut_slice()));
             let rendered = if host_hold {
-                let result = timeline.render_host_hold_dual(&banks, &mut scratch, second);
+                let result = timeline.render_host_hold_dual(&mut scratch, second);
                 if let Ok(report) = &result {
                     shared
                         .host
@@ -6019,7 +3997,7 @@ where
                 }
                 result
             } else {
-                timeline.render_tick_dual(&banks, &mut scratch, second)
+                timeline.render_tick_dual(&mut scratch, second)
             };
             let report = match rendered {
                 Ok(report) => report,
@@ -6063,7 +4041,7 @@ where
                 .map(|started| started.elapsed().as_micros() as u64)
                 .unwrap_or(0);
             timing.mark(
-                4,
+                WorkerTiming::RENDER,
                 tick,
                 sink.cursor()
                     .saturating_sub(sink.consumed_timeline_sample()),
@@ -6096,15 +4074,7 @@ where
                 state,
                 &mut monotonic_playback,
             );
-            record_tick(
-                &config,
-                &mut ticks,
-                &report,
-                generation,
-                false,
-                reading,
-                || timeline.voice_future_digest(),
-            );
+            record_tick(&config, &mut ticks, &report, generation, false, reading);
             let lead_before = sink
                 .cursor()
                 .saturating_sub(sink.consumed_timeline_sample());
@@ -6113,7 +4083,6 @@ where
             let submitted = sink.submit(sink.generation(), &block[..report.frames])?;
             se_output_probe.output(
                 &report,
-                timeline.se_events(),
                 submitted.accepted(),
                 sink.consumed_timeline_sample(),
             );
@@ -6121,7 +4090,7 @@ where
                 .map(|started| started.elapsed().as_micros() as u64)
                 .unwrap_or(0);
             timing.mark(
-                5,
+                WorkerTiming::SUBMIT,
                 tick,
                 sink.cursor()
                     .saturating_sub(sink.consumed_timeline_sample()),
@@ -6135,8 +4104,6 @@ where
                 sink.cursor()
                     .saturating_sub(sink.consumed_timeline_sample()),
                 sink.totals().missing_frames,
-                held.len(),
-                lazy.pending.len(),
                 submitted.accepted(),
                 || timeline.bgm_consumer_probe(),
             );
@@ -6162,7 +4129,7 @@ where
                 break;
             }
             timing.mark(
-                6,
+                WorkerTiming::CHECKPOINT,
                 tick,
                 sink.cursor()
                     .saturating_sub(sink.consumed_timeline_sample()),
@@ -6194,7 +4161,7 @@ where
                 "audio queue cannot hold one timeline block",
             ));
         }
-        timing.mark(3, timeline.clock().tick(), lead);
+        timing.mark(WorkerTiming::DEVICE_START, timeline.clock().tick(), lead);
 
         timeline.observe_device_underruns(sink.totals().missing_frames);
         publish_clock(
@@ -6210,15 +4177,8 @@ where
         notes.truncate(4_096);
 
         // This is a render fence, followed by the ordinary endpoint drain
-        // fence when the owner closes its publication stream. A sequence may
-        // finish before its final released SPU voice, so both must be idle.
-        if pending.is_none()
-            && timeline.se_synth().playing() == 0
-            && timeline.se_synth().busy_voices() == 0
-            && !held
-                .iter()
-                .any(|request| request.domain.overlaps(HoldDomain::Se))
-        {
+        // fence when the owner closes its publication stream.
+        if pending.is_none() {
             effects_completions.retain(|(tick, complete)| {
                 if timeline.clock().tick() > *tick {
                     let _ = complete.send(());
@@ -6234,7 +4194,6 @@ where
             && !matches!(state, ServiceState::Paused)
             && source_rendered
             && pending.is_none()
-            && held.is_empty()
         {
             if !started_device {
                 // An empty source never opens a running stream.
@@ -6258,7 +4217,7 @@ where
             thread::sleep(config.poll_interval);
         }
         timing.mark(
-            7,
+            WorkerTiming::IDLE,
             timeline.clock().tick(),
             sink.cursor()
                 .saturating_sub(sink.consumed_timeline_sample()),
@@ -6268,19 +4227,6 @@ where
     timing.finish(&mut notes);
     probe.finish(&mut notes);
 
-    if !held.is_empty() {
-        shared
-            .counters
-            .assets_refused
-            .fetch_add(held.len() as u64, Ordering::Relaxed);
-        notes.push(Diagnostic {
-            code: "audio.asset-late",
-            detail: format!(
-                "{} request(s) still waiting for an asset at worker exit",
-                held.len()
-            ),
-        });
-    }
     let _ = sink.pause();
     let final_clock = publish_clock(
         &config,
@@ -6317,25 +4263,6 @@ where
         final_generation: generation,
         final_positions: timeline.positions(),
         final_bgm_consumer: timeline.bgm_consumer_inspection(),
-        final_voice_future: timeline.voice_future_inspection(),
-        final_voice_service_future: voice_service_future(
-            &timeline,
-            &held,
-            &lazy.voices,
-            &lazy.pending,
-        ),
-        final_voice_holds: held
-            .iter()
-            .filter(|entry| entry.domain.includes_voice())
-            .map(|entry| VoiceHeldInspection {
-                request: entry.request.clone(),
-                producer: entry.producer,
-                primary_key: entry.key,
-                secondary_key: entry.secondary_key,
-                admission_floor: entry.admission_floor,
-            })
-            .collect(),
-        voice_completion_receipts: lazy.voices.inspection(),
         ticks,
         recoveries,
         notes,
@@ -6344,7 +4271,7 @@ where
 }
 
 fn submit_request(
-    timeline: &mut AudioTimeline<'_>,
+    timeline: &mut AudioTimeline,
     shared: &Shared,
     request: &TickAudioRequest,
     producer: VoiceProducerStamp,
@@ -6363,18 +4290,6 @@ fn submit_request(
                 .is_some()
             {
                 shared.counters.late_se.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        AudioRequestKind::Bgm(command) => {
-            if timeline
-                .submit_bgm(ScheduledBgm {
-                    tick: request.tick,
-                    order: request.order,
-                    request: *command,
-                })
-                .is_some()
-            {
-                shared.counters.late_bgm.fetch_add(1, Ordering::Relaxed);
             }
         }
         AudioRequestKind::Voice(command) => {
@@ -6396,10 +4311,6 @@ fn submit_request(
 }
 
 fn account_block(shared: &Shared, report: &BlockReport) {
-    shared
-        .counters
-        .starvation_frames_bgm
-        .fetch_add(report.bgm_starved_frames as u64, Ordering::Relaxed);
     shared
         .counters
         .mix_clipped_samples
@@ -6437,7 +4348,6 @@ fn record_tick(
     generation: u64,
     silent_replay: bool,
     clock: AudioClockReading,
-    voice_future: impl FnOnce() -> [u8; 32],
 ) {
     if ticks.len() >= config.tick_record_limit {
         return;
@@ -6453,10 +4363,8 @@ fn record_tick(
         mix_rms: report.mix.rms(),
         mix_peak: report.mix.peak,
         clipped: report.mix.clipped,
-        bgm_starved_frames: report.bgm_starved_frames,
         silent_replay,
         clock,
-        voice_future: voice_future(),
     });
 }
 
@@ -6470,36 +4378,25 @@ fn sample_to_tick(config: &ServiceConfig, sample: u64) -> u64 {
 
 /// Render ticks up to `destination` without submitting any of them.
 ///
-/// This is how a device-loss recovery reaches the resumed state: the decoder,
-/// the envelopes and the schedules must be where an uninterrupted run would
-/// have left them, and only rendering puts them there. Nothing produced here
-/// reaches a device.
-#[allow(clippy::too_many_arguments)]
+/// This is how a device-loss recovery reaches the resumed state: the delivered
+/// PCM and the schedules must be where an uninterrupted run would have left
+/// them, and only rendering puts them there. Nothing produced here reaches a
+/// device.
 fn replay_silently(
     config: &ServiceConfig,
-    banks: &mut SeBankSet,
-    bank_history: &mut BankHistory,
-    voice_history: &mut VoiceCompletionHistory,
-    voice_pending: &mut HashSet<AssetKey>,
     shared: &Shared,
-    timeline: &mut AudioTimeline<'_>,
+    timeline: &mut AudioTimeline,
     scratch: &mut [i16],
     destination: u64,
     ticks: &mut Vec<TickRecord>,
     generation: u64,
 ) -> io::Result<u64> {
     let mut replayed = 0u64;
-    loop {
-        let tick = timeline.clock().tick();
-        voice_history.apply_at(tick, timeline, voice_pending);
-        if tick >= destination {
-            break;
-        }
+    while timeline.clock().tick() < destination {
         if replayed >= MAX_RECOVERY_TICKS {
             return Err(io::Error::other("device-loss recovery exceeds tick limit"));
         }
-        bank_history.apply(generation, tick, banks, Some(timeline))?;
-        let report = timeline.render_tick(banks, scratch)?;
+        let report = timeline.render_tick(scratch)?;
         account_block(shared, &report);
         shared
             .counters
@@ -6512,7 +4409,6 @@ fn replay_silently(
             generation,
             true,
             AudioClockReading::default(),
-            || timeline.voice_future_digest(),
         );
         replayed += 1;
     }

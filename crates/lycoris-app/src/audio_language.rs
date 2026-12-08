@@ -22,6 +22,10 @@ static VALIDATED: OnceLock<Mutex<HashMap<ValidationKey, ValidatedAudioSource>>> 
 /// Event IDs 37..40 select these crowd-vocal programs.
 pub const EVENT_VOCAL_PROGRAMS: [u16; 4] = [4133, 4134, 4135, 4136];
 pub const EVENT_VOCAL_BANKS: [u32; 5] = [515060, 654040, 658040, 658060, 658070];
+/// Bytes one sound container may reach in validation.
+const BANK_LIMIT: u64 = 64 * 1024 * 1024;
+/// Bytes the sound index may reach.
+const SOUND_INDEX_LIMIT: u64 = 8 * 1024 * 1024;
 
 /// Language identified from the supplied game's own release metadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,7 +155,7 @@ pub fn voice_language(source: &dyn AssetSource, build: GameBuild) -> Option<Audi
         return Some(language);
     }
     let silent = || -> io::Result<usize> {
-        let index = SoundIndex::load(source, crate::audio_assets::SOUND_INDEX_LIMIT)?;
+        let index = SoundIndex::load(source, SOUND_INDEX_LIMIT)?;
         let Some(kind) = SOUND_KINDS.iter().find(|kind| kind.kind == 3) else {
             return Ok(UNVOICED_IN_ENGLISH.len());
         };
@@ -517,14 +521,8 @@ pub fn validate_alternate_source(
             ),
         ));
     }
-    let active_index = SoundIndex::load(
-        active_source.as_ref(),
-        crate::audio_assets::SOUND_INDEX_LIMIT,
-    )?;
-    let alternate_index = SoundIndex::load(
-        alternate_source.as_ref(),
-        crate::audio_assets::SOUND_INDEX_LIMIT,
-    )?;
+    let active_index = SoundIndex::load(active_source.as_ref(), SOUND_INDEX_LIMIT)?;
+    let alternate_index = SoundIndex::load(alternate_source.as_ref(), SOUND_INDEX_LIMIT)?;
     let mut coverage = AudioLanguageCoverage::default();
     for kind in SOUND_KINDS.iter().filter(|kind| kind.kind <= 4) {
         let expected = live_aliases(active_source.as_ref(), &active_index, kind)?;
@@ -716,7 +714,7 @@ fn live_aliases(
         if range.is_empty() {
             continue;
         }
-        if range.end - range.start > crate::audio_assets::BANK_LIMIT {
+        if range.end - range.start > BANK_LIMIT {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "A required sound container exceeds the validation limit",

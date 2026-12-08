@@ -584,8 +584,6 @@ impl Game {
                 }
             }
         }
-        audio_options.primary_voice_source = request.primary_voice_source.clone();
-        audio_options.primary_voice_plan = request.primary_voice_plan.clone();
         audio_options.recording.clone_from(&request.recording);
         // Validate the media leaves before retiring the current session.
         let mut presenter = game_presenter(self.settings.aspect_ratio);

@@ -849,7 +849,6 @@ impl RetainedTitleSound {
     pub(crate) fn publish(
         &self,
         publication: &lycoris_engine::world::audio::AudioPublication,
-        map: Option<u32>,
         prepared: Vec<lycoris_engine::bgm_source::BgmPreparedAdmission>,
         sound_banks: Vec<lycoris_engine::native_sound::NativeSoundBankAdmission>,
         selected_clock_word: Option<u32>,
@@ -897,7 +896,7 @@ impl RetainedTitleSound {
                     // its receipt while this bounded normal batch is queued.
                     eprintln!("title sound: {error}");
                 }
-                sender.publish_with_map(&audio, map)?;
+                sender.publish(&audio)?;
             }
             native.bridge.port.resume(committed.frozen.cut)?;
             native.finish_publication();

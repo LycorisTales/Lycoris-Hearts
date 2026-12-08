@@ -111,8 +111,7 @@ impl TitleLoadMenu {
         options: &crate::audio_lane::AudioOptions,
         output: crate::media_output::MediaOutputClient,
     ) {
-        let mut lane =
-            crate::audio_lane::AudioLane::attach_source_to_output(path, options, 0, output);
+        let mut lane = crate::audio_lane::AudioLane::attach_to_output(options, 0, output);
         let started = lycoris_session_assets::SourceAssets::open(path)
             .and_then(|(mut assets, _, _)| lane.start_menu_sound(&mut assets));
         if let Err(error) = started {
@@ -188,7 +187,6 @@ impl TitleLoadMenu {
             );
         }
         if let Some(audio) = self.audio.as_ref() {
-            // A retained owner already owns KEEP0; legacy lanes declare it.
             audio.publish_title_sound(&publication)?;
             for request in &publication.requests {
                 if let lycoris_engine::world::audio::AudioRequestKind::SePlay { id, .. } =

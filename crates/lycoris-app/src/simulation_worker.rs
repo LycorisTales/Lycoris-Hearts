@@ -2887,7 +2887,6 @@ impl Worker {
                 let prepared = session.prepare_retained_title_music(port.as_ref())?;
                 owner.publish(
                     &outcome.audio,
-                    session.world().map.displayed,
                     prepared,
                     Vec::new(),
                     Some(session.world().map.world_clock.current() as u32),
@@ -2897,8 +2896,7 @@ impl Worker {
                 audio_refused = Some(error.to_string());
             }
         } else if let Some(sender) = self.audio.sender.as_ref()
-            && let Err(error) =
-                sender.publish_with_map(&outcome.audio, session.world().map.displayed)
+            && let Err(error) = sender.publish(&outcome.audio)
         {
             audio_refused = Some(error.to_string());
         }

@@ -67,60 +67,49 @@ fn native_camp_confirm(tick: u64) -> io::Result<AudioPublication> {
         .map_err(|_| io::Error::other("native Camp cue fixture panicked"))?
 }
 
-fn assert_camp_handoff_preserves_pcm(
-    bank: SeBank,
-    music: Vec<(u32, lycoris_audio::sac_playback::PreparedSac)>,
-    dwell: u64,
-    identical_script_confirm: bool,
-) -> io::Result<()> {
+/// Wait until the caller's audio worker has acknowledged a pause: no held
+/// block renders after that.
+fn await_paused(control: &crate::audio_lane::AudioControl) -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !control.bgm_delivery_paused() {
+        if Instant::now() >= deadline {
+            return Err(io::Error::other("the caller audio worker did not pause"));
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Ok(())
+}
+
+/// Camp publishes its Confirm on the caller's lane, fades out, and holds that
+/// lane while Settings runs on its own. The hold publishes nothing on the
+/// caller, the menu lane carries no request, and the caller's clock resumes at
+/// the held tick with no lost frame.
+#[test]
+fn camp_entry_keeps_the_callers_lane_through_fades_and_settings_hold() -> io::Result<()> {
     const CUE_TICK: u64 = 8;
     const CAMP_FADE_OUT_TICKS: u64 = 20;
     const SETTINGS_FADE_IN_TICKS: u64 = 15;
     const CAMP_FADE_IN_TICKS: u64 = 15;
     const HOLD_TICK: u64 = CUE_TICK + 1 + CAMP_FADE_OUT_TICKS;
     let cadence = Duration::from_nanos(16_666_667);
-    let mut cue = native_camp_confirm(CUE_TICK)?;
-    if identical_script_confirm {
-        let record = cue.requests[0];
-        cue.requests.push(AudioRequestRecord {
-            order: cue.requests.len(),
-            ..record
-        });
-    }
-    let native_journal = cue.clone();
-    let history = (0..HOLD_TICK)
-        .map(|tick| {
-            if tick == 0 && !music.is_empty() {
-                music_publication(tick, 25)
-            } else if tick == CUE_TICK {
-                cue.clone()
-            } else {
-                menu_audio_publication(tick, false, false, Vec::new())
-            }
-        })
-        .collect::<Vec<_>>();
-    let make_assets = || {
-        let mut assets = AudioAssets {
-            bgm: music.clone(),
-            ..Default::default()
-        };
-        assets.banks.insert(bank.clone());
-        assets
-    };
-    let (mut caller, pcm) = captured_lane(make_assets())?;
+    let cue = native_camp_confirm(CUE_TICK)?;
+    let (mut caller, pcm) = captured_lane()?;
     let control = caller.control_handle().unwrap();
     let sender = caller.sender().unwrap();
-    // The original TopConfirm is published on the original caller before the
-    // authored twenty-tick outgoing Camp fade. Nothing is removed or replayed.
     let mut pacer = TickPacer::new(cadence);
-    for publication in &history {
-        sender.publish_with_map(publication, None)?;
+    for tick in 0..HOLD_TICK {
+        let publication = if tick == CUE_TICK {
+            cue.clone()
+        } else {
+            menu_audio_publication(tick, false, false, Vec::new())
+        };
+        sender.publish(&publication)?;
         pacer.wait();
     }
     control.pause();
     await_paused(&control)?;
     let before_publication = caller.status().publication;
-    let (menu_lane, menu_pcm) = captured_lane(make_assets())?;
+    let (menu_lane, menu_pcm) = captured_lane()?;
     let mut settings = audio_for_lane(menu_lane);
     settings.retain_caller_music(Some(control.settings_music_hold()?));
     assert!(
@@ -128,7 +117,7 @@ fn assert_camp_handoff_preserves_pcm(
         "Camp entry queued another Confirm"
     );
     let mut pacer = TickPacer::new(cadence);
-    for _ in 0..SETTINGS_FADE_IN_TICKS + dwell {
+    for _ in 0..SETTINGS_FADE_IN_TICKS {
         settings.tick()?;
         pacer.wait();
     }
@@ -142,20 +131,17 @@ fn assert_camp_handoff_preserves_pcm(
         settings.tick()?;
         pacer.wait();
     }
-    // The pause acknowledgment fixes the held sample boundary for exact
-    // comparison. The caller still has no new EE Run.
+    // The caller still has no new EE Run.
     settings.set_paused(true)?;
     await_paused(&control)?;
-    let held_frames = control.host_audio_progress().frames;
-    assert!(held_frames > 0);
+    assert!(control.host_audio_progress().frames > 0);
     let after_publication = caller.status().publication;
     assert_eq!(after_publication.published, before_publication.published);
     assert_eq!(
-        after_publication.requests_published, before_publication.requests_published,
+        after_publication.requests_published,
+        cue.requests.len() as u64,
         "the Settings hold published another caller cue"
     );
-    let expected_requests = cue.requests.len() as u64 + if music.is_empty() { 0 } else { 2 };
-    assert_eq!(after_publication.requests_published, expected_requests);
     assert_eq!(settings.lane.status().publication.requests_published, 0);
     settings.finish();
     assert_eq!(caller.counters().state, "paused");
@@ -171,11 +157,9 @@ fn assert_camp_handoff_preserves_pcm(
     let mut pacer = TickPacer::new(cadence);
     for tick in HOLD_TICK..HOLD_TICK + CAMP_FADE_IN_TICKS {
         // Ordinary caller Runs release their host-work scope before audio
-        // publication. Settings intentionally retains the hold until then so
-        // the native sound producer keeps draining across the return gap.
+        // publication.
         drop(control.host_work());
-        let publication = menu_audio_publication(tick, false, false, Vec::new());
-        sender.publish_with_map(&publication, None)?;
+        sender.publish(&menu_audio_publication(tick, false, false, Vec::new()))?;
         if tick == HOLD_TICK {
             control.resume();
         }
@@ -187,13 +171,10 @@ fn assert_camp_handoff_preserves_pcm(
         assert!(Instant::now() < deadline, "Camp return PCM did not drain");
         std::thread::sleep(Duration::from_millis(1));
     }
-    // The caller keeps its retained host work across the return, so whether
-    // it renders a held tick after the last publication depends on thread
-    // timing. Count those ticks here and check their content against the
-    // reference's held render below.
-    let tail_held = pcm.lock().unwrap().len() as u64
-        - return_start as u64
-        - CAMP_FADE_IN_TICKS * 800;
+    // Whether a held tick renders after the last publication depends on
+    // thread timing.
+    let tail_held =
+        pcm.lock().unwrap().len() as u64 - return_start as u64 - CAMP_FADE_IN_TICKS * 800;
     assert!(tail_held % 800 == 0 && tail_held <= 2 * 800, "{tail_held}");
     caller.finish();
     let report = caller.test_service_report().unwrap();
@@ -203,90 +184,5 @@ fn assert_camp_handoff_preserves_pcm(
     assert_eq!(report.final_generation, 1);
     assert_eq!(report.final_positions.tick, HOLD_TICK + CAMP_FADE_IN_TICKS);
     assert_eq!(caller.status().publication.out_of_order, 0);
-    let actual = pcm.lock().unwrap();
-
-    let mut reference = timeline();
-    for (id, prepared) in &music {
-        reference
-            .bgm_library_mut()
-            .insert(lycoris_audio::bgm_schedule::BgmSource {
-                music: *id,
-                input: prepared.input(),
-                tables: prepared.tables(),
-            });
-    }
-    let mut banks = SeBankSet::new();
-    banks.insert(bank);
-    let mut expected = Vec::new();
-    let mut fade_cue_blocks = 0;
-    let mut held_cue_blocks = 0;
-    for publication in &history {
-        submit_publication(&mut reference, publication);
-        let mut block = [0i16; 1600];
-        let rendered = reference.render_tick(&banks, &mut block)?;
-        fade_cue_blocks += usize::from(rendered.se.peak > 0);
-        expected.extend(block.as_chunks::<2>().0.iter().copied());
-    }
-    for _ in 0..held_frames / 800 {
-        let mut block = [0i16; 1600];
-        let rendered = reference.render_host_hold_dual(&banks, &mut block, [None, None, None])?;
-        assert_eq!(reference.clock().tick(), HOLD_TICK);
-        held_cue_blocks += usize::from(rendered.se.peak > 0);
-        expected.extend(block.as_chunks::<2>().0.iter().copied());
-    }
-    assert!(
-        fade_cue_blocks > 0,
-        "TopConfirm did not sound during the Camp fade"
-    );
-    assert!(
-        held_cue_blocks > 0,
-        "the fixture must expose TopConfirm's tail after entry"
-    );
-    assert_eq!(reference.se_synth().playing(), 0);
-    assert_eq!(reference.se_synth().busy_voices(), 0);
-    for _ in 0..CAMP_FADE_IN_TICKS {
-        let mut block = [0i16; 1600];
-        let rendered = reference.render_tick(&banks, &mut block)?;
-        assert_eq!(
-            rendered.se.peak, 0,
-            "return replayed the completed TopConfirm tail"
-        );
-        expected.extend(block.as_chunks::<2>().0.iter().copied());
-    }
-    for _ in 0..tail_held / 800 {
-        let mut block = [0i16; 1600];
-        reference.render_host_hold_dual(&banks, &mut block, [None, None, None])?;
-        expected.extend(block.as_chunks::<2>().0.iter().copied());
-    }
-    assert_eq!(
-        *actual, expected,
-        "Camp entry lost or duplicated caller SE/BGM PCM"
-    );
-    assert_eq!(
-        cue, native_journal,
-        "audio routing changed the native Camp journal"
-    );
-    eprintln!(
-        "Camp retained caller PCM: dwell={dwell} identical_script_confirm={identical_script_confirm} fade_ticks={CAMP_FADE_OUT_TICKS} fade_cue_blocks={fade_cue_blocks} held_cue_blocks={held_cue_blocks} held_frames={held_frames} return_ticks={CAMP_FADE_IN_TICKS} caller_confirm_requests={} replayed_confirm=0 exact_pcm=true restored_tail_equal=true",
-        cue.requests.len()
-    );
     Ok(())
-}
-
-/// Wait until the caller's audio worker has acknowledged a pause: no held
-/// block renders after that.
-fn await_paused(control: &crate::audio_lane::AudioControl) -> io::Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !control.bgm_delivery_paused() {
-        if Instant::now() >= deadline {
-            return Err(io::Error::other("the caller audio worker did not pause"));
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    Ok(())
-}
-
-#[test]
-fn camp_entry_cue_continues_on_caller_through_fades_and_settings_hold() -> io::Result<()> {
-    assert_camp_handoff_preserves_pcm(confirm_bank()?, Vec::new(), 0, false)
 }

@@ -1,66 +1,34 @@
 use super::*;
 #[test]
-fn published_manager_retains_bank_during_twenty_of_fortyfive_fade_ticks() {
-    use lycoris_engine::world::audio::{AudioPublication, AudioRequestKind, AudioRequestRecord};
+fn repeated_and_stale_publications_do_not_move_the_submitted_watermark() {
     let (sender, _source, link) = session_publication_channel(1);
-    let publish = |tick, requests: Vec<AudioRequestKind>| {
+    let publish = |tick| {
         sender
-            .publish(&AudioPublication {
+            .publish(&EngineAudioPublication {
                 tick,
                 generation: 1,
                 sync: 1.0,
-                requests: requests
-                    .into_iter()
-                    .enumerate()
-                    .map(|(order, kind)| AudioRequestRecord {
-                        tick,
-                        generation: 1,
-                        order,
-                        kind,
-                    })
-                    .collect(),
                 ..Default::default()
             })
             .unwrap()
     };
-    publish(
-        1,
-        vec![
-            AudioRequestKind::BgmSet {
-                bank: 0,
-                music: 23,
-                volume: 100,
-                field_08: 0,
-                field_0c: 0,
-                flags: 0,
-            },
-            AudioRequestKind::BgmPlay { bank: 0 },
-        ],
-    );
-    publish(2, vec![AudioRequestKind::BgmStop { bank: 0, fade: 45 }]);
-    for tick in 3..=22 {
-        publish(tick, vec![]);
+    for tick in 1..=22 {
+        publish(tick);
     }
-    let held = link.published_bgm_state().unwrap().unwrap();
-    assert_eq!((held.tick, held.bank, held.music), (22, 0, Some(23)));
+    assert_eq!(link.last_submitted_tick(), Some(22));
     for _ in 0..60 {
-        publish(22, vec![AudioRequestKind::BgmStop { bank: 0, fade: 0 }]);
+        publish(22);
     }
-    assert_eq!(
-        link.published_bgm_state().unwrap(),
-        Some(held),
-        "duplicates must not mutate or advance the manager"
-    );
-    publish(7, vec![]);
+    publish(7);
     assert_eq!(
         link.last_submitted_tick(),
         Some(22),
         "stale publication must not regress transition origin"
     );
-    for tick in 23..=80 {
-        publish(tick, vec![]);
-    }
-    assert_eq!(link.published_bgm_state().unwrap().unwrap().bank, -1);
+    publish(23);
+    assert_eq!(link.last_submitted_tick(), Some(23));
+    // No sound service has committed a music state on this lane.
+    assert_eq!(link.published_bgm_state().unwrap(), None);
 }
 #[test]
 fn transition_uses_submitted_watermark_before_consumer_catches_up() {

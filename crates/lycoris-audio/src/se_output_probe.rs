@@ -1,7 +1,7 @@
 //! Opt-in, bounded receipts for keep-SE requests and actual output blocks.
 //! This observes the service; it does not inject, suppress or reschedule audio.
 use super::{AudioRequestKind, TickAudioRequest};
-use crate::{se_schedule::AudioRequest, sequencer::VoiceEvent, timeline::BlockReport};
+use crate::{se_schedule::AudioRequest, timeline::BlockReport};
 use std::{
     fs::File,
     io::Write,
@@ -99,26 +99,12 @@ impl SeOutputProbe {
         }
     }
 
-    pub(super) fn output(
-        &mut self,
-        report: &BlockReport,
-        events: &[VoiceEvent],
-        accepted: bool,
-        consumed: u64,
-    ) {
+    pub(super) fn output(&mut self, report: &BlockReport, accepted: bool, consumed: u64) {
         if self.file.is_none() || self.rows >= 4096 || self.remaining == 0 {
             return;
         }
         self.remaining -= 1;
-        let key_on = events
-            .iter()
-            .filter(|e| matches!(e, VoiceEvent::KeyOn { .. }))
-            .count();
-        let dropped = events
-            .iter()
-            .filter(|e| matches!(e, VoiceEvent::Dropped { .. }))
-            .count();
-        self.write(format!("output tick={} sample={} frames={} accepted={accepted} consumed={consumed} se_sounding={} se_peak={} se_energy={} mix_peak={} key_on={key_on} dropped={dropped}",
+        self.write(format!("output tick={} sample={} frames={} accepted={accepted} consumed={consumed} se_sounding={} se_peak={} se_energy={} mix_peak={}",
             report.tick, report.start_sample, report.frames, report.se.sounding, report.se.peak, report.se.energy, report.mix.peak));
     }
 }

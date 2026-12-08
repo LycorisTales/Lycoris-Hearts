@@ -170,17 +170,15 @@ fn partial_span_checkpoint_shares_body_and_restores_exact_future() -> io::Result
 }
 
 #[test]
-fn timeline_uses_committed_pcm_once_without_legacy_gain_admission_or_hold_ramp() -> io::Result<()> {
+fn timeline_uses_committed_pcm_once_without_gain_admission_or_hold_ramp() -> io::Result<()> {
     let mut timeline = crate::timeline::AudioTimeline::try_new(48000, 60, 1, 800)
         .map_err(|error| io::Error::other(error.to_string()))?;
     timeline.arm_secondary_voice_lane(0);
-    let banks = crate::bank::SeBankSet::new();
     let first = batch(1, 1, 1, vec![span(1, 1, 1, 1, 800)]);
     timeline.commit_bgm(&first, 1)?;
     let mut primary = [0i16; 1600];
     let mut secondary = primary;
-    let report =
-        timeline.render_tick_dual(&banks, &mut primary, [Some(&mut secondary), None, None])?;
+    timeline.render_tick_dual(&mut primary, [Some(&mut secondary), None, None])?;
     let expected: Vec<i16> = first.output[0]
         .pcm
         .iter()
@@ -188,17 +186,12 @@ fn timeline_uses_committed_pcm_once_without_legacy_gain_admission_or_hold_ramp()
         .collect();
     assert_eq!(primary.as_slice(), expected);
     assert_eq!(primary, secondary);
-    assert_eq!(report.bgm_starved_frames, 0);
-    assert!(
-        timeline.bgm().is_none(),
-        "native mode has no second legacy decoder"
-    );
-    // The real source has accepted this EE boundary even though an unrelated
-    // SE/dialogue hold can leave the physical timeline at its prior EE tick.
+    // The real source has accepted this EE boundary even though the physical
+    // timeline can still stand at its prior EE tick.
     let held = batch(1, 2, 20, vec![span(1, 2, 20, 2, 800)]);
     timeline.commit_bgm(&held, 1)?;
     let before = timeline.clock();
-    timeline.render_host_hold_dual(&banks, &mut primary, [Some(&mut secondary), None, None])?;
+    timeline.render_host_hold_dual(&mut primary, [Some(&mut secondary), None, None])?;
     assert_eq!(timeline.clock(), before);
     let expected: Vec<i16> = held.output[0]
         .pcm
@@ -212,6 +205,34 @@ fn timeline_uses_committed_pcm_once_without_legacy_gain_admission_or_hold_ramp()
     assert_eq!(future.consumed_source_frames, 1600);
     assert!(!timeline.native_bgm_ready_for_render());
     assert!(future.pending.is_empty());
+    Ok(())
+}
+
+#[test]
+fn mono_speaker_mode_folds_the_music_block_to_its_mean() -> io::Result<()> {
+    let first = batch(1, 1, 1, vec![span(1, 1, 1, 1, 800)]);
+    let mut blocks = Vec::new();
+    for mode in [0, 1] {
+        let mut timeline = crate::timeline::AudioTimeline::try_new(48000, 60, 1, 800)
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        timeline.set_speaker_mode(mode);
+        timeline.commit_bgm(&first, 1)?;
+        let mut block = [0i16; 1600];
+        timeline.render_tick(&mut block)?;
+        blocks.push(block);
+    }
+    let master = |sample: i32| ((sample * 0x7ffe) >> 15) as i16;
+    for (frame, (stereo, mono)) in first.output[0].pcm.iter().zip(
+        blocks[0]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(blocks[1].as_chunks::<2>().0),
+    ) {
+        let [left, right] = frame.map(i32::from);
+        assert_eq!(*stereo, [master(left), master(right)]);
+        assert_eq!(*mono, [master((left + right) / 2); 2]);
+    }
     Ok(())
 }
 
@@ -395,9 +416,8 @@ fn credits_staged_before_a_restore_continue_the_restored_cut() -> io::Result<()>
     let future = timeline.bgm_consumer_inspection().unwrap();
     assert!(future.staged.is_empty());
     assert_eq!(future.cut.service_serial, 41);
-    let banks = crate::bank::SeBankSet::new();
     let mut output = [0i16; 1600];
-    let report = timeline.render_tick(&banks, &mut output)?;
+    let report = timeline.render_tick(&mut output)?;
     assert_eq!((report.tick, report.start_sample), (300, 240_000));
     let expected: Vec<i16> = early.output[0]
         .pcm
@@ -410,7 +430,6 @@ fn credits_staged_before_a_restore_continue_the_restored_cut() -> io::Result<()>
 
 #[test]
 fn the_second_lane_is_silent_when_source_sound_has_no_second_language_bus() -> io::Result<()> {
-    let banks = crate::bank::SeBankSet::new();
     for (alternate, silent) in [(None, true), (Some([300, -200]), false)] {
         let mut timeline = crate::timeline::AudioTimeline::try_new(48000, 60, 1, 800)
             .map_err(|error| io::Error::other(error.to_string()))?;
@@ -420,7 +439,7 @@ fn the_second_lane_is_silent_when_source_sound_has_no_second_language_bus() -> i
         timeline.commit_bgm(&value, 1)?;
         let mut primary = [0i16; 1600];
         let mut secondary = [0i16; 1600];
-        timeline.render_tick_dual(&banks, &mut primary, [Some(&mut secondary), None, None])?;
+        timeline.render_tick_dual(&mut primary, [Some(&mut secondary), None, None])?;
         assert!(primary.iter().any(|sample| *sample != 0));
         assert_eq!(
             secondary.iter().all(|sample| *sample == 0),

@@ -1,16 +1,13 @@
-use crate::audio_assets::AssetLoader;
-pub use crate::audio_assets::{AssetFacts, ProbeOutcome};
 use crate::media_output::{MediaOutput, MediaOutputClient, MediaOutputConfig, MediaOutputCounters};
-use crate::playback::{AudioTimeline, PlayRequest};
+use crate::playback::AudioTimeline;
 use lycoris_audio::playback_service::{
-    AssetDemandSender, AudioAssets, AudioClockHandle, AudioPlaybackService, BlockSink,
-    PublicationLink, PublicationStats, ServiceConfig, ServiceDiagnostics, ServiceReport,
-    ServiceState, SessionPublicationSender, SinkGap, SinkSubmit, SinkTotals, asset_channel,
-    session_publication_channel,
+    AudioClockHandle, AudioPlaybackService, BlockSink, PublicationLink, PublicationStats,
+    ServiceConfig, ServiceDiagnostics, ServiceReport, ServiceState, SessionPublicationSender,
+    SinkGap, SinkSubmit, SinkTotals, session_publication_channel,
 };
 use lycoris_audio::timeline::RECORDING_LANES;
 use lycoris_audio::transport::StereoFrame;
-use std::{io, path::PathBuf};
+use std::io;
 
 /// Timeline frames one submitted block holds: exactly one 60 Hz tick at 48 kHz.
 pub const BLOCK_FRAMES: usize = 800;
@@ -82,10 +79,6 @@ pub struct AudioOptions {
     /// when disabled so Enable can preview without replaying a session.
     pub live_controls: bool,
     pub output_mode: AudioOutputMode,
-    /// Validated primary spoken source. Music/effects remain on game_path.
-    pub primary_voice_source: Option<PathBuf>,
-    /// Which speakers take `primary_voice_source`.
-    pub primary_voice_plan: lycoris_formats::voice_cast::VoicePlan,
     pub primary_movie_policy: crate::audio_language::PrimaryMoviePolicy,
     /// Zero every converted block between the converter and the queue. The
     /// timeline, the converter and the device path still do their real work at
@@ -114,8 +107,6 @@ impl Default for AudioOptions {
             enabled: false,
             live_controls: false,
             output_mode: AudioOutputMode::Stereo,
-            primary_voice_source: None,
-            primary_voice_plan: Default::default(),
             primary_movie_policy: crate::audio_language::PrimaryMoviePolicy::ActiveSource,
             mute: false,
             rate: None,
@@ -144,8 +135,6 @@ impl AudioOptions {
             enabled: settings.enabled,
             live_controls: true,
             output_mode: settings.output_mode,
-            primary_voice_source: None,
-            primary_voice_plan: Default::default(),
             primary_movie_policy: crate::audio_language::PrimaryMoviePolicy::ActiveSource,
             mute: settings.mute,
             rate: None,
@@ -642,9 +631,6 @@ pub struct AudioLaneStatus {
     pub publication: PublicationStats,
     pub samples: Vec<AudioSample>,
     pub picture_samples: Vec<PictureAudioSample>,
-    pub probe: ProbeOutcome,
-    pub assets: AssetFacts,
-    pub voices: Vec<VoiceComparison>,
     pub notes: Vec<String>,
 }
 
@@ -666,7 +652,7 @@ pub struct AudioCounters {
 }
 
 impl AudioCounters {
-    /// The one line the Cutscenes/Audio inspector shows for the four separate
+    /// The one line the Cutscenes/Audio inspector shows for the separate
     /// counters.
     #[must_use]
     pub fn summary(&self) -> String {
@@ -674,63 +660,18 @@ impl AudioCounters {
             return "audio: not attached to this run".to_owned();
         }
         format!(
-            "late se/bgm/voice {}/{}/{} · starvation {} BGM frame(s) and {} producer stall(s) ·              device underruns {} frame(s) in {} chunk(s) · gaps {} ({} frames) · assets {} loaded,              {} late, {} unavailable, {} refused · shared {:?}, event output/mixed under movie {}/{} frames",
+            "late se/voice {}/{} · {} producer stall(s) · device underruns {} frame(s) in {} chunk(s) · gaps {} ({} frames) · shared {:?}, event output/mixed under movie {}/{} frames",
             self.diagnostics.late_se,
-            self.diagnostics.late_bgm,
             self.diagnostics.late_voice,
-            self.diagnostics.starvation_frames_bgm,
             self.diagnostics.producer_stalls,
             self.diagnostics.device_underrun_frames,
             self.diagnostics.device_underrun_chunks,
             self.diagnostics.device_gaps,
             self.diagnostics.device_gap_frames,
-            self.diagnostics.assets_loaded,
-            self.diagnostics.assets_late,
-            self.diagnostics.assets_unavailable,
-            self.diagnostics.assets_refused,
             self.media.selector,
             self.media.event_frames_submitted,
             self.media.event_frames_mixed,
         )
-    }
-}
-
-/// The session's hold against the service's played span, for one voiced page.
-///
-/// The session holds the page for the body's own length in Runs; the service
-/// plays that same body on its own voice channel. The two are
-/// measured independently — one from `EventAssets::voice_length`, the other
-/// from the ticks whose rendered block carried voice energy — so agreement is a
-/// result and disagreement is a reportable defect, never a rounding note.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct VoiceComparison {
-    pub tick: u64,
-    pub alias: u32,
-    /// `VoiceLength::ticks()`: the body's length in Runs, rounded **up**,
-    /// which is what the session holds the page for.
-    pub session_hold_ticks: u64,
-    /// First and last tick whose submitted block carried voice energy.
-    pub service_first_tick: u64,
-    pub service_last_tick: u64,
-    /// `last - first + 1`: the span the voice occupied, gaps included.
-    pub service_span_ticks: u64,
-    /// Ticks inside that span that actually carried energy. A span longer than
-    /// this is a **gap**, which is a different fault from a short tail, so the
-    /// two are counted separately rather than merged into one number.
-    pub service_voiced_ticks: u64,
-    /// True when the service rendered no voice at all for this request.
-    pub silent: bool,
-}
-
-impl VoiceComparison {
-    /// The two agree when the played span is the held span with no gap in it.
-    /// A body one Run longer or shorter is still a disagreement and is
-    /// reported as one.
-    #[must_use]
-    pub fn agrees(&self) -> bool {
-        !self.silent
-            && self.session_hold_ticks == self.service_span_ticks
-            && self.service_voiced_ticks == self.service_span_ticks
     }
 }
 
@@ -758,14 +699,6 @@ pub struct AudioLane {
     muted: bool,
     media_output: MediaOutputClient,
     media_baseline: MediaOutputCounters,
-    probe: ProbeOutcome,
-    assets: AssetFacts,
-    /// The thread that reads an asset when the script asks for it.
-    loader: Option<AssetLoader>,
-    /// The primary speech source the loader reads: the one captured at
-    /// attach, then each live [`Self::switch_primary_voice_source`].
-    primary_voice_source: Option<PathBuf>,
-    primary_voice_plan: lycoris_formats::voice_cast::VoicePlan,
     notes: Vec<String>,
     samples: Vec<AudioSample>,
     picture_samples: Vec<PictureAudioSample>,
@@ -792,11 +725,6 @@ impl AudioLane {
             muted: false,
             media_output: MediaOutputClient::detached(),
             media_baseline: MediaOutputCounters::default(),
-            probe: ProbeOutcome::default(),
-            assets: AssetFacts::default(),
-            loader: None,
-            primary_voice_source: None,
-            primary_voice_plan: Default::default(),
             notes: vec![reason],
             samples: Vec::new(),
             picture_samples: Vec::new(),
@@ -805,53 +733,33 @@ impl AudioLane {
         }
     }
 
-    /// Start the loader, attach to the application-owned endpoint shared with
-    /// movie playback, and start the service. Nothing is read here: no session
-    /// is replayed and no stream is decoded, so the cost does not scale with
-    /// the event's length; the loader answers each residency while the run runs.
+    /// Attach to the application-owned endpoint shared with movie playback
+    /// and start the service. Nothing is read here: the sound service supplies
+    /// the PCM while the run runs.
     ///
     /// `generation` is the session generation the run starts under, which must
     /// be the token the first publications carry. A detached client creates a
     /// private lifetime anchor for headless tests and command-line runs.
     #[must_use]
     pub fn attach_to_output(
-        request: &PlayRequest,
         options: &AudioOptions,
         generation: u64,
         output: MediaOutputClient,
     ) -> Self {
-        // This captured source also supplies the game's page waits. A later host
-        // preference must not make the listening lane use a different clip;
-        // a live change reaches both through `switch_primary_voice_source`.
-        let mut options = options.clone();
-        options.primary_voice_source = request.primary_voice_source.clone();
-        options.primary_voice_plan = request.primary_voice_plan.clone();
-        Self::attach_source_to_output(&request.game_path, &options, generation, output)
+        Self::attach(options, generation, output, false)
     }
 
-    /// Attach an application-owned audio producer without creating an engine session.
-    pub fn attach_source_to_output(
-        game_path: &std::path::Path,
+    /// A menu's own lane, preserving a paused caller's complete event/movie
+    /// output queue and route identity.
+    pub fn attach_menu_to_output(
         options: &AudioOptions,
         generation: u64,
         output: MediaOutputClient,
     ) -> Self {
-        Self::attach_source_to_output_inner(game_path, options, generation, output, false)
+        Self::attach(options, generation, output, true)
     }
 
-    /// Source-backed menu sounds while preserving a paused caller's complete
-    /// event/movie output queue and route identity.
-    pub fn attach_menu_source_to_output(
-        game_path: &std::path::Path,
-        options: &AudioOptions,
-        generation: u64,
-        output: MediaOutputClient,
-    ) -> Self {
-        Self::attach_source_to_output_inner(game_path, options, generation, output, true)
-    }
-
-    fn attach_source_to_output_inner(
-        game_path: &std::path::Path,
+    fn attach(
         options: &AudioOptions,
         generation: u64,
         output: MediaOutputClient,
@@ -865,38 +773,16 @@ impl AudioLane {
             );
         }
         let mut notes = Vec::new();
-        let (delivery, inbox) = asset_channel();
-        let loader = match AssetLoader::spawn_with_voice_sources(
-            game_path.to_path_buf(),
-            options.primary_voice_source.clone(),
-            options.primary_voice_plan.clone(),
-            options.recording.clone(),
-            delivery.clone(),
-        ) {
-            Ok(loader) => Some(loader),
-            Err(error) => {
-                notes.push(format!(
-                    "audio asset loader thread could not start: {error}"
-                ));
-                None
-            }
-        };
-        let assets = AudioAssets::default();
-        let mut inbox = Some(inbox);
         let config = ServiceConfig {
             block_frames: BLOCK_FRAMES,
             generation,
             // Natural completion closes the source and drains the final PCM;
             // explicit Stop still interrupts immediately through `finish`.
             stop_when_source_finishes: true,
-            // Arm the track lanes before any container has arrived, so the
-            // first voiced page is not missed while the loader reads.
             voice_lanes: options
                 .recording
                 .as_ref()
                 .map_or([false; RECORDING_LANES], |recording| recording.lanes()),
-            // The default keeps playing past a sound this port cannot
-            // produce, like the rest of the game.
             ..ServiceConfig::default()
         };
         let output_config = MediaOutputConfig {
@@ -923,14 +809,6 @@ impl AudioLane {
             ));
         }
         let (sender, source, link) = session_publication_channel(generation);
-        // The demand is declared on the producer's thread, before the batch
-        // whose requests need it is sent, so the hold is in force first.
-        let sender = match loader.as_ref() {
-            Some(loader) => {
-                sender.with_demand(AssetDemandSender::new(loader.demand_sender(), delivery))
-            }
-            None => sender,
-        };
         let output = if output.attached() {
             output
         } else {
@@ -979,13 +857,7 @@ impl AudioLane {
                     ));
                 }
                 let sink = TrackSink::new(sink, track_devices);
-                match AudioPlaybackService::start_with_inbox(
-                    config,
-                    assets,
-                    inbox.take(),
-                    source,
-                    sink,
-                ) {
+                match AudioPlaybackService::start(config, source, sink) {
                     Ok(service) => (Some(service), describe, rate, master),
                     Err(error) => {
                         notes.push(format!(
@@ -1016,11 +888,6 @@ impl AudioLane {
             muted: options.mute,
             media_output: output,
             media_baseline,
-            probe: ProbeOutcome::default(),
-            assets: AssetFacts::default(),
-            loader,
-            primary_voice_source: options.primary_voice_source.clone(),
-            primary_voice_plan: options.primary_voice_plan.clone(),
             notes,
             samples: Vec::new(),
             picture_samples: Vec::new(),
@@ -1144,9 +1011,9 @@ impl AudioLane {
         publication: &lycoris_engine::world::audio::AudioPublication,
     ) -> io::Result<()> {
         if let Some(owner) = &self.retained_title_sound {
-            owner.publish(publication, None, Vec::new(), Vec::new(), None)
+            owner.publish(publication, Vec::new(), Vec::new(), None)
         } else if let Some(sender) = self.sender() {
-            sender.publish_with_map(publication, None)
+            sender.publish(publication)
         } else {
             Ok(())
         }
@@ -1182,7 +1049,6 @@ impl AudioLane {
                     sync: 1.0,
                     ..Default::default()
                 },
-                None,
                 Vec::new(),
                 Vec::new(),
                 None,
@@ -1197,15 +1063,12 @@ impl AudioLane {
                 .ok_or_else(|| io::Error::other("host sound tick overflow"))?,
             None => 0,
         };
-        sender.publish_with_map(
-            &lycoris_engine::world::audio::AudioPublication {
-                tick,
-                generation: link.generation(),
-                sync: 1.0,
-                ..Default::default()
-            },
-            None,
-        )
+        sender.publish(&lycoris_engine::world::audio::AudioPublication {
+            tick,
+            generation: link.generation(),
+            sync: 1.0,
+            ..Default::default()
+        })
     }
     pub fn has_foreign_history(&self) -> bool {
         self.tick_origin != 0
@@ -1227,33 +1090,6 @@ impl AudioLane {
             control: self.service.as_ref().map(AudioPlaybackService::control)?,
             tick_origin: self.tick_origin,
         })
-    }
-
-    /// Speak every page declared from now on from `path` — `None` is the
-    /// game's own source — without restarting the session.
-    ///
-    /// The loader is switched before the declarations are forgotten, so a page
-    /// made fresh again can only reach a loader that has the new source, and
-    /// the loader holds back a spoken body it read from the old one. The fresh
-    /// declaration's `Pending` retires the old body at the service; a voice
-    /// already started plays out. Music, effects and the second voice lane are
-    /// untouched. A lane without a loader or sender only records the choice.
-    pub fn switch_primary_voice_source(
-        &mut self,
-        path: Option<PathBuf>,
-        plan: lycoris_formats::voice_cast::VoicePlan,
-    ) {
-        if self.primary_voice_source == path && self.primary_voice_plan == plan {
-            return;
-        }
-        if let Some(loader) = self.loader.as_ref() {
-            loader.switch_primary_voice_source(path.clone(), plan.clone());
-        }
-        if let Some(sender) = self.sender.as_ref() {
-            sender.forget_voice_declarations();
-        }
-        self.primary_voice_source = path;
-        self.primary_voice_plan = plan;
     }
 
     /// Sample the audio clock against the simulation's executed tick.
@@ -1372,8 +1208,8 @@ impl AudioLane {
         })
     }
 
-    /// Stop immediately, stop the loader, and collect both reports. Natural
-    /// completion calls this only after `is_drained` became true.
+    /// Stop immediately and collect the report. Natural completion calls
+    /// this only after `is_drained` became true.
     pub fn finish(&mut self) {
         self.stop_retained_title_sound();
         if let Some(sender) = self.sender.take() {
@@ -1408,45 +1244,6 @@ impl AudioLane {
                     .push(format!("the audio service worker failed: {error}")),
             }
         }
-        if let Some(mut loader) = self.loader.take() {
-            let report = loader.finish();
-            self.probe = report.outcome;
-            self.assets = report.facts;
-        }
-        self.note_residency();
-    }
-
-    /// State what lazy residency cost, in one sentence a report carries.
-    ///
-    /// It is stated whatever the counters read: a zero here is a measurement,
-    /// and the absence of the line would not be.
-    fn note_residency(&mut self) {
-        if !self.attached()
-            || self
-                .probe
-                .notes
-                .iter()
-                .any(|note| note.starts_with("audio.asset"))
-        {
-            return;
-        }
-        let diagnostics = self.report.as_ref().map(|report| report.diagnostics);
-        let (late, late_ticks, loaded, unavailable, refused) =
-            diagnostics.map_or((0, 0, 0, 0, 0), |value| {
-                (
-                    value.assets_late,
-                    value.assets_late_ticks,
-                    value.assets_loaded,
-                    value.assets_unavailable,
-                    value.assets_refused,
-                )
-            });
-        self.probe.notes.push(format!(
-            "audio.asset-late {late} request(s) ran after the tick that asked for them ({late_ticks} \
-             Run(s) of displacement in total); the loader delivered {loaded} asset(s), refused \
-             {unavailable} by name and {refused} for want of a slot. There is no asset probe: \
-             residency is read while the run runs, so startup does not scale with --ticks."
-        ));
     }
 
     /// The counters an inspector shows every painted frame.
@@ -1478,15 +1275,6 @@ impl AudioLane {
     }
 
     pub fn status(&self) -> AudioLaneStatus {
-        // While the loader is still running its own report is the live one;
-        // once it has been joined, `finish` has already stored the final one.
-        let (probe, assets) = match self.loader.as_ref() {
-            Some(loader) => {
-                let report = loader.report();
-                (report.outcome, report.facts)
-            }
-            None => (self.probe.clone(), self.assets.clone()),
-        };
         let (state, diagnostics, totals) = match (self.report.as_ref(), self.service.as_ref()) {
             (Some(report), _) => (
                 report.state.label().to_owned(),
@@ -1543,60 +1331,8 @@ impl AudioLane {
                 .unwrap_or_default(),
             samples: self.samples.clone(),
             picture_samples: self.picture_samples.clone(),
-            probe,
-            assets,
-            voices: self.voice_comparisons(),
             notes,
         }
-    }
-
-    /// Pair each probed voice request with the span the service rendered.
-    ///
-    /// The span is measured from the service's own per-tick records: the run of
-    /// ticks carrying voice energy that begins at or after the request. Nothing
-    /// is inferred from the body length on this side, which is the whole point
-    /// — the two figures have to be able to disagree.
-    fn voice_comparisons(&self) -> Vec<VoiceComparison> {
-        let Some(report) = self.report.as_ref() else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        for (index, fact) in self.probe.voices.iter().enumerate() {
-            let until = self
-                .probe
-                .voices
-                .get(index + 1)
-                .map_or(u64::MAX, |next| next.tick);
-            let mut first = None;
-            let mut last = 0u64;
-            let mut voiced = 0u64;
-            for record in &report.ticks {
-                if record.silent_replay || record.tick < fact.tick || record.tick >= until {
-                    continue;
-                }
-                if record.voice_rms != 0 {
-                    first.get_or_insert(record.tick);
-                    last = record.tick;
-                    voiced = voiced.saturating_add(1);
-                }
-            }
-            let first = first.unwrap_or(0);
-            out.push(VoiceComparison {
-                tick: fact.tick,
-                alias: fact.alias,
-                session_hold_ticks: fact.hold_ticks,
-                service_first_tick: first,
-                service_last_tick: last,
-                service_span_ticks: if voiced == 0 {
-                    0
-                } else {
-                    last.saturating_sub(first).saturating_add(1)
-                },
-                service_voiced_ticks: voiced,
-                silent: voiced == 0,
-            });
-        }
-        out
     }
 }
 
@@ -1687,9 +1423,8 @@ impl AudioControl {
     /// `native_bgm` is the sound driver's music attachment and consumer cut, if
     /// any; its next batch continues the music from the restored position. The
     /// service is left paused until `resume`. Call this before the restored
-    /// session publishes or the music owner delivers a batch. Other sound
-    /// playing at the save point is dropped; a legacy BGM restarts from its
-    /// beginning (see `PublicationLink::begin_snapshot_generation`).
+    /// session publishes or the music owner delivers a batch. Queued PCM of
+    /// the abandoned timeline is dropped.
     pub(crate) fn restore_snapshot(
         &self,
         tick: u64,

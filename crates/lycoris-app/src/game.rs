@@ -2075,8 +2075,6 @@ impl Game {
             &self.playback_settings.audio,
         ) {
             Ok(language) => {
-                audio_options.primary_voice_source = language.primary_voice_source.clone();
-                audio_options.primary_voice_plan = language.plan.clone();
                 audio_options.primary_movie_policy = language.movie_policy;
                 request.primary_voice_source = language.primary_voice_source.clone();
                 request.primary_voice_plan = language.plan.clone();
@@ -2100,7 +2098,7 @@ impl Game {
                     language.active.label(),
                     language.configured.label(),
                     language.effective.label(),
-                    audio_options
+                    request
                         .primary_voice_source
                         .as_deref()
                         .map_or_else(|| "active game".into(), |path| path.display().to_string())

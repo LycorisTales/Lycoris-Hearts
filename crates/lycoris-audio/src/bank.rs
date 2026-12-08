@@ -424,10 +424,6 @@ impl SeBankSet {
         self.file_banks.retain(|_, held| *held != index);
         self.resident_selection.retain(|_, held| *held != index);
     }
-    pub(crate) fn select_file_index(&mut self, bank: i32, alias: u32, index: usize) {
-        debug_assert!(self.bank(index).is_some());
-        self.file_banks.insert((bank, alias), index);
-    }
     pub(crate) fn index_capacity(&self) -> usize {
         self.banks.len()
     }

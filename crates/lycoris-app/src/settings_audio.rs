@@ -159,18 +159,16 @@ impl SettingsAudio {
         new_game: bool,
     ) -> Self {
         // Settings has one music/effects source and never needs the
-        // recording tracks or a spoken asset override.
+        // recording tracks.
         let mut menu_options = options.clone();
         menu_options.recording = None;
         menu_options.track_devices = Default::default();
-        menu_options.primary_voice_source = None;
-        menu_options.primary_voice_plan = Default::default();
         let lane = if new_game {
-            AudioLane::attach_source_to_output(source, &menu_options, 0, media)
+            AudioLane::attach_to_output(&menu_options, 0, media)
         } else {
             // This leaves the caller's event/movie token and buffered media
             // intact. Attaching another ordinary event lane would replace it.
-            AudioLane::attach_menu_source_to_output(source, &menu_options, 0, media)
+            AudioLane::attach_menu_to_output(&menu_options, 0, media)
         };
         let mut audio = Self::with_lane(lane, new_game, source);
         if let Err(error) = audio.start_menu_sound() {
@@ -307,7 +305,7 @@ impl SettingsAudio {
                 .collect();
             // Bind the new immutable SAC and any file vocals at the existing
             // owner's joined Run boundary; requests are committed only once.
-            owner.publish(&publication, None, prepared, sound_banks, None)?;
+            owner.publish(&publication, prepared, sound_banks, None)?;
         } else if start_bgm && self.prepared_title_music.is_some() {
             return Err(io::Error::other("Settings music has no sound service"));
         } else {
@@ -327,9 +325,8 @@ impl SettingsAudio {
     }
 
     /// The file vocals a retained game sound owner is waiting for, to bind
-    /// with its next Run (the session does the same before each Run); the
-    /// ordinary menu lane loads them on demand by itself. A vocal the source
-    /// lacks is answered as absent, so its Play retires silently.
+    /// with its next Run (the session does the same before each Run). A vocal
+    /// the source lacks is answered as absent, so its Play retires silently.
     fn voice_bank_admissions(
         &mut self,
         owner: &crate::bgm_bridge::RetainedTitleSound,
@@ -507,15 +504,11 @@ fn menu_audio_publication(
 mod tests {
     use super::*;
     use lycoris_audio::{
-        bank::{SeBank, SeBankSet},
         playback_service::{
-            AudioAssets, AudioPlaybackService, AudioRequestKind as ServiceRequest, BlockSink,
-            ServiceConfig, SimulatedSink, SinkGap, SinkSubmit, SinkTotals, session_batch,
-            session_publication_channel,
+            AudioPlaybackService, BlockSink, ServiceConfig, SimulatedSink, SinkGap, SinkSubmit,
+            SinkTotals, session_publication_channel,
         },
         recovery::LossCause,
-        se_schedule::ScheduledRequest,
-        timeline::AudioTimeline,
         transport::StereoFrame,
     };
     use std::{
@@ -548,71 +541,9 @@ mod tests {
         }
     }
 
-    fn submit_to_timeline(timeline: &mut AudioTimeline<'_>, audio: &AudioPublication) {
-        for request in session_batch(audio).requests {
-            let ServiceRequest::Se(kind) = request.kind else {
-                panic!("this cue fixture contains only SE requests");
-            };
-            assert!(
-                timeline
-                    .submit_se(ScheduledRequest {
-                        tick: request.tick,
-                        order: request.order,
-                        request: kind,
-                    })
-                    .is_none()
-            );
-        }
-    }
-
-    fn timeline() -> AudioTimeline<'static> {
-        AudioTimeline::try_new(48_000, 60, 1, 800).unwrap()
-    }
-
-    /// Two ids share a finite thirty-six-frame note. Its looping ADPCM body
-    /// sounds across several PCM blocks, so pausing its producer at entry
-    /// would leave an audible continuation rather than a one-block impulse.
-    fn confirm_bank() -> io::Result<SeBank> {
-        let mut bytes = vec![0u8; 0xc0];
-        bytes[..4].copy_from_slice(b"SEQW");
-        for (at, value) in [
-            (0x04, 0x50u32),
-            (0x14, 0x30),
-            (0x20, u32::MAX),
-            (0x24, 12),
-            (0x28, 12),
-            (0x2c, 0x18),
-            (0x38, 4),
-            (0x54, 0x70),
-            (0x58, 0x40),
-            (0x5c, 0x20),
-            (0x64, 0x30),
-            (0x68, 0x0001_0001),
-        ] {
-            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
-        }
-        bytes[0x34..0x38].copy_from_slice(&[64, 1, 75, 1]);
-        bytes[0x3c..0x43].copy_from_slice(&[60, 36, 127, 0xb0, 0, 0x7f, 0]);
-        bytes[0x50..0x54].copy_from_slice(b"WAV ");
-        bytes[0x70..0x72].copy_from_slice(&0x20u16.to_le_bytes());
-        bytes[0x74..0x76].copy_from_slice(&(-1i16).to_le_bytes());
-        bytes[0x7c..0x82].copy_from_slice(&[0, 127, 0, 127, 64, 64]);
-        for (index, block) in bytes[0x90..].as_chunks_mut::<16>().0.iter_mut().enumerate() {
-            block.fill(0x77);
-            block[0] = 0;
-            block[1] = match index {
-                0 => 4,
-                2 => 3,
-                _ => 0,
-            };
-        }
-        SeBank::load(0, "Camp confirm regression", bytes)
-    }
-
     struct CaptureSink {
         sink: SimulatedSink,
         pcm: Arc<Mutex<Vec<StereoFrame>>>,
-        muted: bool,
     }
     impl BlockSink for CaptureSink {
         fn advance(&mut self) {
@@ -630,12 +561,7 @@ mod tests {
         fn submit(&mut self, generation: u64, block: &[StereoFrame]) -> io::Result<SinkSubmit> {
             let report = self.sink.submit(generation, block)?;
             if report.accepted() {
-                let mut pcm = self.pcm.lock().unwrap();
-                if self.muted {
-                    pcm.extend(std::iter::repeat_n([0, 0], block.len()));
-                } else {
-                    pcm.extend_from_slice(block);
-                }
+                self.pcm.lock().unwrap().extend_from_slice(block);
             }
             Ok(report)
         }
@@ -678,41 +604,41 @@ mod tests {
         SettingsAudio::with_lane(lane, false, Path::new(""))
     }
 
-    fn assert_immediate_close_preserves_full_menu_cue(bank: SeBank, muted: bool) -> io::Result<()> {
+    /// A lane on a captured sink. It has no sound service, so it is silent.
+    fn captured_lane() -> io::Result<(AudioLane, Arc<Mutex<Vec<StereoFrame>>>)> {
         let (sender, source, link) = session_publication_channel(1);
         let pcm = Arc::new(Mutex::new(Vec::new()));
         let sink = CaptureSink {
             sink: SimulatedSink::try_new(48_000, 48_000, 8192)?,
             pcm: Arc::clone(&pcm),
-            muted,
         };
-        let mut assets = AudioAssets::default();
-        assets.banks.insert(bank.clone());
         let service = AudioPlaybackService::start(
             ServiceConfig {
                 block_frames: 800,
                 poll_interval: Duration::from_micros(200),
                 ..Default::default()
             },
-            assets,
             source,
             sink,
         )?;
-        let mut audio = audio_for_lane(AudioLane::from_test_service(service, sender, link));
+        Ok((AudioLane::from_test_service(service, sender, link), pcm))
+    }
+
+    /// A menu Confirm followed by Back before the first host audio tick: the
+    /// fifteen-tick close ends the lane, which then drains with no lost frame.
+    #[test]
+    fn immediate_back_closes_the_menu_lane_and_drains_it() -> io::Result<()> {
+        let (lane, pcm) = captured_lane()?;
+        let mut audio = audio_for_lane(lane);
         audio.queue(MenuSound::Confirm);
-        // A later menu Confirm is followed by Back before the first host audio
-        // tick. Its independent fifteen-tick close must still drain the cue.
         audio.close();
         let mut pacer = TickPacer::new(Duration::from_nanos(16_666_667));
         for _ in 0..CAMP_CLOSE_TICKS {
+            assert!(!audio.closing_complete());
             audio.tick()?;
             pacer.wait();
         }
         assert_eq!(audio.close_ticks, Some(0));
-        assert!(
-            !audio.closing_complete(),
-            "the visual close clipped the last menu cue"
-        );
         let deadline = Instant::now() + Duration::from_secs(3);
         while !audio.is_drained() {
             assert!(Instant::now() < deadline, "immediate Back did not drain");
@@ -722,46 +648,11 @@ mod tests {
         audio.finish();
         let report = audio.lane.test_service_report().unwrap();
         assert_eq!(report.totals.missing_frames, 0);
+        assert_eq!(report.diagnostics.late_se, 0);
+        assert_eq!(audio.lane.status().publication.requests_published, 1);
         let actual = pcm.lock().unwrap();
         assert_eq!(actual.len() as u64, report.totals.rendered_frames);
-        let mut reference = timeline();
-        let mut banks = SeBankSet::new();
-        banks.insert(bank);
-        submit_to_timeline(
-            &mut reference,
-            &menu_audio_publication(0, false, false, vec![MenuSound::Confirm]),
-        );
-        let mut expected = Vec::new();
-        let mut sounding_blocks = 0;
-        for _ in 0..(actual.len() / 800) {
-            let mut block = [0i16; 1600];
-            let rendered = reference.render_tick(&banks, &mut block)?;
-            sounding_blocks += usize::from(rendered.se.peak > 0);
-            expected.extend(block.as_chunks::<2>().0.iter().copied());
-        }
-        assert!(sounding_blocks > usize::from(CAMP_CLOSE_TICKS));
-        assert_eq!(reference.se_synth().playing(), 0);
-        assert_eq!(reference.se_synth().busy_voices(), 0);
-        if muted {
-            assert!(actual.iter().all(|frame| *frame == [0, 0]));
-        } else {
-            assert_eq!(
-                *actual, expected,
-                "immediate Back lost or repeated cue samples"
-            );
-        }
-        eprintln!(
-            "immediate Camp Back: muted={muted} sounding_blocks={sounding_blocks} rendered_frames={}",
-            actual.len()
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn immediate_back_drains_the_last_menu_cue_including_muted_output() -> io::Result<()> {
-        for muted in [false, true] {
-            assert_immediate_close_preserves_full_menu_cue(confirm_bank()?, muted)?;
-        }
+        assert!(actual.iter().all(|frame| *frame == [0, 0]));
         Ok(())
     }
 

@@ -1989,9 +1989,9 @@ fn div_ceil_u128(numerator: u128, denominator: u128) -> u128 {
 /// (`register * ramp / 128`, truncated); `PLAYBACK_RAMP_TARGET` is the `0x4ae8`
 /// target 127. See [`MOVIE_SAC_STREAM_CONTROL`].
 fn movie_sac_gain() -> i16 {
-    lycoris_audio::bgm_schedule::stream_header_gain(
+    lycoris_engine::bgm_control::stream_header_gain(
         MOVIE_SAC_STREAM_CONTROL,
-        lycoris_audio::bgm_schedule::PLAYBACK_RAMP_TARGET,
+        lycoris_engine::bgm_control::PLAYBACK_RAMP_TARGET,
     )
 }
 

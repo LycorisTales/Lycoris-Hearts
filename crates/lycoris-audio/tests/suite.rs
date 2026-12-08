@@ -5,7 +5,6 @@
 mod test_support;
 
 mod adpcm;
-mod bgm_field_lifecycle;
 mod clock;
 mod movie_pcm;
 mod recovery;

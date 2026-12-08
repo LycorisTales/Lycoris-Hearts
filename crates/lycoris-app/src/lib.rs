@@ -11,7 +11,6 @@
 // The picture thread's Send check walks wgpu's deeply nested resource types.
 #![recursion_limit = "256"]
 pub mod accuracy_log;
-pub mod audio_assets;
 pub mod audio_lane;
 pub mod audio_language;
 pub mod backend_selection;
