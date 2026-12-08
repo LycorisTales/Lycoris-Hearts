@@ -13413,6 +13413,17 @@ impl World {
             .set_friend_dictionary_rows(&dictionary_rows);
         let personal_names = self.live_personal_names();
         self.messages.windows.set_personal_names(personal_names);
+        let face_selectors: Vec<u8> = self.session_seed.as_ref().map_or_else(Vec::new, |seed| {
+            let people = &seed.state.people;
+            (0..people.len() as u32)
+                .map(|character| {
+                    people
+                        .get(character)
+                        .map_or(0, |person| person.armor_model())
+                })
+                .collect()
+        });
+        self.messages.windows.set_face_selectors(&face_selectors);
         self.messages
             .windows
             .set_session(&party, money, displayed_map);

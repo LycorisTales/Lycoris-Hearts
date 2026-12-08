@@ -523,6 +523,11 @@ pub struct CampStyleWindow {
     /// Live drawn values and the game's non-drawn sort keys, indexed by character.
     #[serde_as(as = "[_; 305]")]
     pub party_roster: [super::camp_windows::PartyRosterEntry; 305],
+    /// Each character's live face selector, indexed by character. The face
+    /// sheet reads it, so the frame-in draws the faces the cards look up.
+    #[serde_as(as = "[_; 305]")]
+    #[serde(default = "no_face_selectors")]
+    pub face_selectors: [u8; 305],
     /// Absolute cursor index in the candidate list, including Remove at zero.
     pub selector_index: u16,
     /// Absolute index of the first visible friends-list row. The
@@ -892,6 +897,7 @@ impl CampStyleWindow {
                 race_sort: 0,
                 name_sort: 0,
             }; 305],
+            face_selectors: no_face_selectors(),
             selector_index: 0,
             selector_first: 0,
             party_focus: super::camp_windows::PartyFocus::CurrentParty,
@@ -935,10 +941,16 @@ impl CampStyleWindow {
     /// The face selector of `character`'s personal record, when it has one
     /// (character number below 0x131).
     fn face_record(&self, character: u16) -> Option<u8> {
-        (1..0x131).contains(&character).then(|| {
-            self.party_character_info(character)
-                .map_or(0, |info| info.face_variant)
-        })
+        (1..0x131)
+            .contains(&character)
+            .then(|| self.face_selectors[usize::from(character)])
+    }
+
+    /// The person manager's live face selectors, indexed by character.
+    pub fn set_face_selectors(&mut self, selectors: &[u8]) {
+        self.face_selectors = [0; 305];
+        let count = selectors.len().min(self.face_selectors.len());
+        self.face_selectors[..count].copy_from_slice(&selectors[..count]);
     }
 
     /// The face part of a parameter card's update on `character`: a member
@@ -1845,13 +1857,12 @@ impl CampStyleWindow {
             self.party_handoff = None;
             self.party_lists_exit = None;
             self.party_prompt_exits = [None; PROMPT_EXITS];
-            // The info card is added before the lists. It sets up the face
-            // sheet (0x80, 0x40, 0x10; four entries), whose first draw only
-            // starts the face file's load, and attaches it. The character
-            // that first draw names only matters for the request. The card's
-            // own first update is not modelled: it draws a face the next
-            // update replaces before any attach. Selecting the list then
-            // updates the card for the slot's member.
+            // The info card is added before the lists, with no character, so
+            // it sets up the face sheet (0x80, 0x40, 0x10; four entries),
+            // draws character 1's face and attaches it. The card's own first
+            // update is not modelled: it draws a face the next update
+            // replaces before any attach. Selecting the list then updates the
+            // card for the slot's member.
             self.face_sheet.init(0x80, 0x40);
             self.face_sheet.draw(1, self.face_record(1).unwrap_or(0));
             self.face_sheet.update_icon();
@@ -1915,9 +1926,8 @@ impl CampStyleWindow {
                 self.party_cursor = 1;
                 let member = self.selected_party[usize::from(self.party_cursor)];
                 // Before the children: the face sheet (0xC0, 0x40, 0x10; six
-                // entries), the joiner's face (the sheet's first draw, so it
-                // only starts the face file's load), each party member's face,
-                // and the attach that copies their colours.
+                // entries), the joiner's face, each party member's face, and
+                // the attach that copies their colours.
                 let joiner_variant = self.face_record(self.character).unwrap_or(0);
                 let members: Vec<(u16, u8)> = self
                     .party()
@@ -2639,6 +2649,14 @@ impl CampStyleWindow {
 
                 if let Some(value) = self.program.and_then(|row| row.init_result) {
                     self.result = value;
+                }
+                // The party-select managers ask for the face file here and
+                // wait for it before they can frame in.
+                if self
+                    .program
+                    .is_some_and(|row| matches!(row.window, 13 | 20))
+                {
+                    self.face_sheet.request_load();
                 }
                 self.state = BaseState::Loading;
             }
@@ -4706,6 +4724,10 @@ mod tests;
 #[cfg(test)]
 #[path = "../../tests/unit/message/window_camp/pad_word_tests.rs"]
 mod pad_word_tests;
+
+const fn no_face_selectors() -> [u8; 305] {
+    [0; 305]
+}
 
 const fn friends_hand() -> crate::world::camp_equipment::EquipmentScrollHand {
     crate::world::camp_equipment::EquipmentScrollHand::with_span(288)

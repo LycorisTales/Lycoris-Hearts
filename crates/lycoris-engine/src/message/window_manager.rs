@@ -152,6 +152,8 @@ pub struct WindowRuntime {
 
     pub session_dictionary_rows: Vec<friend_dictionary_window::DictionaryRow>,
     session_personal_names: super::camp_windows::PersonalNames,
+    /// The person manager's live face selectors, indexed by character.
+    session_face_selectors: Vec<u8>,
     /// The displayed map.
     pub session_map: u32,
 
@@ -712,6 +714,20 @@ impl WindowRuntime {
     pub fn set_personal_names(&mut self, names: super::camp_windows::PersonalNames) {
         if self.session_personal_names != names {
             self.session_personal_names = names;
+        }
+    }
+
+    /// The person manager's live face selectors, refreshed before every
+    /// window Run.
+    pub fn set_face_selectors(&mut self, selectors: &[u8]) {
+        if self.session_face_selectors != selectors {
+            self.session_face_selectors.clear();
+            self.session_face_selectors.extend_from_slice(selectors);
+            for process in &mut self.processes {
+                if let WindowProcessState::CampStyle(window) = &mut process.state {
+                    window.set_face_selectors(selectors);
+                }
+            }
         }
     }
 
@@ -1710,6 +1726,7 @@ impl WindowRuntime {
             })
             + (self.session_party_roster.capacity() + self.session_party_members.capacity())
                 * std::mem::size_of::<super::camp_windows::PartyRosterEntry>()
+            + self.session_face_selectors.capacity()
     }
 
     /// Queue one session input. The game reads the pad once a field, so the
@@ -2036,6 +2053,7 @@ impl WindowRuntime {
                 // created, not from the parameter.
                 window.set_party_protection(self.session_party_protected);
                 window.set_session(&self.session_party, self.session_money);
+                window.set_face_selectors(&self.session_face_selectors);
                 if self.session_party_roster.is_empty() && self.session_party_members.is_empty() {
                     window
                         .set_party_roster(&self.session_recruited, self.session_current_character);

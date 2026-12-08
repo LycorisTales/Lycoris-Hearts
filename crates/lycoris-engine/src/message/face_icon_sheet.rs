@@ -5,8 +5,8 @@
 //! names, its occupied and not-used-since-the-last-reset flags, and which
 //! face's texels and palette the texture holds. Disc time is not modelled
 //! (loads are instant here): the face file counts as loaded at the first call
-//! that reads its load status after the request, i.e. the second draw on a
-//! sheet.
+//! that reads its load status after the request. A party-select manager asks
+//! for it when it initialises; on any other sheet the first draw asks.
 
 /// The most slots a sheet of this engine's users holds: a 0xC0 x 0x40 sheet
 /// (window 20) has `(0xC0 >> 6) * (0x40 >> 6) * 2` = 6.
@@ -75,6 +75,12 @@ impl FaceIconSheet {
         format_known: false,
     };
 
+    /// Asks for the face file's load, as a party-select manager does when
+    /// it initialises, so the sheet's first draw is a real one.
+    pub fn request_load(&mut self) {
+        self.load_requested = true;
+    }
+
     /// Deletes the sheet, then makes `(width >> 6) * (height >> 6) * 2`
     /// entries, all unused and unoccupied, over a zeroed texture and CLUT.
     pub fn init(&mut self, width: u32, height: u32) {
@@ -114,7 +120,7 @@ impl FaceIconSheet {
     /// Draws a face onto the sheet. Answers 0 drawn, found or not yet
     /// loaded, 1 sheet full.
     ///
-    /// The first call on a sheet only starts the face file's load. A face
+    /// Before the load is asked for, the call only asks for it. A face
     /// already named on the sheet is only marked used; otherwise it goes to
     /// the first empty entry. With every entry occupied, or before the first
     /// face set the format with the entry in the second half, nothing is drawn

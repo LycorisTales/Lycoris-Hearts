@@ -1061,13 +1061,11 @@ fn event_party_select_up_at_the_top_does_not_move() {
     assert!(se.is_empty());
 }
 
-/// The join/leave window's frame-in initialises the face icons (0xC0, 0x40),
-/// draws the joiner's (the sheet's first: it only starts the face file's
-/// load), each member's, then updates the icons. The member card finds its
-/// member's entry, already coloured, so the face shows from the frame-in Run;
-/// the joiner card finds none and shows no face for the window's life (the
-/// icons update only here). A member on the sheet shows at once when the
-/// cursor reaches it.
+/// The join/leave window's initialisation asks for the face file, so its
+/// frame-in (0xC0, 0x40) draws the joiner's face first, then each member's,
+/// then updates the icons. Both cards find their entries already coloured, so
+/// the faces show from the frame-in Run, and a member on the sheet shows at
+/// once when the cursor reaches it.
 #[test]
 fn the_event_party_cards_show_what_the_face_sheet_holds() {
     use super::super::camp_windows::{
@@ -1099,14 +1097,54 @@ fn the_event_party_cards_show_what_the_face_sheet_holds() {
         .iter()
         .map(|slot| slot.occupied.then_some(slot.character))
         .collect();
-    assert_eq!(occupied, [Some(1), Some(2), Some(3), Some(4), None, None]);
+    assert_eq!(
+        occupied,
+        [Some(9), Some(1), Some(2), Some(3), Some(4), None]
+    );
     let cards = window.camp_cards();
     let (member, joiner) = (cards[3].unwrap(), cards[4].unwrap());
     assert!(member.face_from_sheet && joiner.face_from_sheet);
     assert_eq!(member.face, Some((2, 0)));
-    assert_eq!(joiner.face, None);
+    assert_eq!(joiner.face, Some((9, 0)));
     window.run_input(1.0, Some(WindowInput::Down), &mut se);
     assert_eq!(window.camp_cards()[3].unwrap().face, Some((3, 0)));
+}
+
+/// The frame-in draws each member under its live face selector, so the card
+/// finds that coloured entry when the cursor reaches the member.
+#[test]
+fn the_event_party_frame_in_draws_members_under_their_face_selectors() {
+    use super::super::camp_windows::{
+        CHR_SELECT_JOINER_INFO_VARIANT, CHR_SELECT_MEMBER_INFO_VARIANT, CHR_SELECT_PROMPT_VARIANT,
+        PARTY_SELECT_CONFIRM_VARIANT,
+    };
+    let mut selectors = [0u8; 305];
+    selectors[1] = 5;
+    selectors[2] = 1;
+    selectors[3] = 1;
+    let mut window = CampStyleWindow::for_window(20);
+    window.set_face_selectors(&selectors);
+    window.set_session(&[1, 2, 3, 4, 0], 0);
+    window.set_parameter(Some(&super::super::window::WindowParam::EventChrInOut {
+        character: 9,
+        flags: [false; 3],
+    }));
+    for variant in [
+        CHR_SELECT_PROMPT_VARIANT,
+        CHR_SELECT_MEMBER_INFO_VARIANT,
+        CHR_SELECT_JOINER_INFO_VARIANT,
+        PARTY_SELECT_CONFIRM_VARIANT,
+    ] {
+        window.paf_durations[usize::from(variant)] = Some(CampPafDuration { entry: 9, exit: 9 });
+    }
+    window.send(11);
+    let mut se = Vec::new();
+    for _ in 0..3 {
+        window.run(1.0, false, &mut se);
+    }
+    assert_eq!(window.camp_cards()[3].unwrap().face, Some((2, 1)));
+    window.run_input(1.0, Some(WindowInput::Down), &mut se);
+    assert_eq!(window.camp_cards()[3].unwrap().face, Some((3, 1)));
 }
 
 /// Window 13's info card: its init starts the face file's load, the update a
