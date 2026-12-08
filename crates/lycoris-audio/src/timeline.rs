@@ -161,26 +161,6 @@ pub struct AudioPositions {
     pub bgm_register: i32,
 }
 
-/// A reached sound-driver operation whose consumer is absent in this service.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnsupportedAudioEffect {
-    pub finding: &'static str,
-    pub tick: u64,
-    pub detail: String,
-}
-
-impl std::fmt::Display for UnsupportedAudioEffect {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "audio stop [{}] tick {}: {}",
-            self.finding, self.tick, self.detail
-        )
-    }
-}
-
-impl std::error::Error for UnsupportedAudioEffect {}
-
 /// The sound service's music and sound on one clock.
 pub struct AudioTimeline {
     clock: AudioClock,

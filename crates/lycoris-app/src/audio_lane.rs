@@ -1514,10 +1514,6 @@ impl AudioControl {
             baseline,
         })
     }
-    /// A reached audio consumer gap reported before its PCM block was submitted.
-    pub fn unsupported(&self) -> Option<lycoris_audio::timeline::UnsupportedAudioEffect> {
-        self.control.unsupported()
-    }
     pub(crate) fn retain_host_work(
         &self,
     ) -> io::Result<lycoris_audio::playback_service::RetainedHostWork> {

@@ -6,7 +6,6 @@ fn voice_test_shared() -> Shared {
         haptic_owner: 0,
         cell: Arc::new(ClockCell::default()),
         counters: Arc::new(Counters::default()),
-        unsupported: Arc::new(Mutex::new(None)),
         bgm_overrun: Arc::new(Mutex::new(None)),
         failure: Arc::new(Mutex::new(None)),
     }

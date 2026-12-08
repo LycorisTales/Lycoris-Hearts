@@ -1073,7 +1073,6 @@ impl SimulationWorker {
                         settings_music_retained: false,
                         committed_motor: None,
                         committed_motor_unpaced: false,
-                        audio_lifecycle_fault: None,
                         finish_audio_on_completion: false,
                         preparing_native_title: false,
                         native_title_admission_pending: false,
@@ -1501,9 +1500,6 @@ struct Worker {
     settings_music_retained: bool,
     committed_motor: Option<MotorPublication>,
     committed_motor_unpaced: bool,
-    /// A reached audio gap terminates this runtime's service. Only a fresh
-    /// PlaybackRuntime owns enough state to construct another one.
-    audio_lifecycle_fault: Option<lycoris_audio::timeline::UnsupportedAudioEffect>,
     finish_audio_on_completion: bool,
     preparing_native_title: bool,
     native_title_admission_pending: bool,
@@ -1659,10 +1655,9 @@ impl Worker {
             .ok_or_else(|| io::Error::other("menu sound: no title session"))?;
         if session.world().map.displayed != Some(u32::from(lycoris_engine::boot::TITLE_MAP))
             || self.halted
-            || self.audio_lifecycle_fault.is_some()
         {
             return Err(io::Error::other(
-                "menu sound: session not on title, halted or faulted",
+                "menu sound: session not on title or halted",
             ));
         }
         let clock = session.world().map.world_clock.current() as u32;
@@ -1801,8 +1796,8 @@ impl Worker {
         if self.playing || self.step_budget > 0 {
             return Err("Camp music: game not paused".into());
         }
-        if self.halted || self.audio_lifecycle_fault.is_some() {
-            return Err("Camp music: session halted or audio faulted".into());
+        if self.halted {
+            return Err("Camp music: session halted".into());
         }
         if self
             .bgm
@@ -2245,15 +2240,6 @@ impl Worker {
                 self.apply_bgm_source_fault(error);
             }
             self.rebind_bgm_delivery();
-            if !self.halted
-                && let Some(fault) = self
-                    .audio
-                    .control
-                    .as_ref()
-                    .and_then(|audio| audio.unsupported())
-            {
-                self.apply_audio_accuracy_fault(fault);
-            }
             self.poll_native_title_preparation();
             let now = Instant::now();
             if self.resync {
@@ -3429,11 +3415,6 @@ impl Worker {
                 self.set_phase(PlaybackPhase::Stopped);
             }
             TransportCommand::Restart => {
-                // This worker only has a control handle. The owning runtime
-                // must be replaced to create a service after an audio gap.
-                if self.refuse_dead_audio_restart() {
-                    return true;
-                }
                 self.playing = false;
                 if let Some(control) = self.audio.control.as_ref() {
                     control.pause();
@@ -3495,47 +3476,9 @@ impl Worker {
         true
     }
 
-    fn audio_restart_fault(&self) -> Option<lycoris_audio::timeline::UnsupportedAudioEffect> {
-        self.audio_lifecycle_fault.clone().or_else(|| {
-            self.audio
-                .control
-                .as_ref()
-                .and_then(|audio| audio.unsupported())
-        })
-    }
-
-    fn refuse_dead_audio_restart(&mut self) -> bool {
-        let Some(fault) = self.audio_restart_fault() else {
-            return false;
-        };
-        let message = format!(
-            "audio service stopped at block {} on {}; restart needs new session",
-            fault.tick, fault.finding
-        );
-        self.playing = false;
-        self.step_budget = 0;
-        self.note(message.clone());
-        if self.session.is_some() {
-            // Keep the stopped World and transcript inspectable. In
-            // particular, do not construct a new engine session which would
-            // immediately encounter the old service's sticky fault.
-            self.halted = true;
-            self.update(|status| {
-                status.unsupported_pause.get_or_insert(message);
-            });
-            self.set_phase(PlaybackPhase::Paused);
-        } else {
-            self.set_phase(PlaybackPhase::Failed { message });
-        }
-        true
-    }
-
     fn start(&mut self) {
         self.retire_motor_commit();
         self.first_picture_timeout = FIRST_PICTURE_TIMEOUT;
-        if self.refuse_dead_audio_restart() {
-            return;
-        }
         self.movie.reset_accuracy_stop();
         self.halted = false;
         self.live_state_tick = 0;
@@ -4247,31 +4190,6 @@ impl Worker {
         {
             crate::accuracy_log::record(&message);
         }
-    }
-
-    fn apply_audio_accuracy_fault(
-        &mut self,
-        fault: lycoris_audio::timeline::UnsupportedAudioEffect,
-    ) {
-        let Some(session) = self.session.as_mut() else {
-            return;
-        };
-        let stop = lycoris_engine::accuracy::UnsupportedBehavior::new(
-            fault.finding,
-            format!("audio block tick {}: {}", fault.tick, fault.detail),
-            session.tick().0,
-        );
-        if let Ok(Some(message)) = session.record_preview_limitation(
-            stop,
-            "failed audio service detached; play continues without it",
-        ) {
-            crate::accuracy_log::record(&message);
-        }
-        // UnsupportedAudioEffect is sticky only after the service has
-        // stopped. Do not publish into its dead queue or leave simulation
-        // waiting for its clock; play continues without that audio.
-        self.audio = AudioAttachment::default();
-        self.resync = true;
     }
 
     fn finish_first_picture(&mut self, epoch: u64, tick: Tick, result: Result<(), String>) {

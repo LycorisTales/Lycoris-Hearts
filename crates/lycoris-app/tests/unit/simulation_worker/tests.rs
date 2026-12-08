@@ -321,7 +321,6 @@ fn preparing_worker_with_payload(
         request: play_request(),
         mailbox: Arc::new(SnapshotMailbox::new(3)),
         audio: AudioAttachment::default(),
-        audio_lifecycle_fault: None,
         bgm: None,
         title_bgm: None,
         bgm_frozen_for_host: false,
@@ -520,55 +519,6 @@ fn render_faults_never_pause_playback() -> std::io::Result<()> {
         assert!(status.unsupported_pause.is_none());
         assert!(matches!(status.phase, PlaybackPhase::Preparing));
     }
-    Ok(())
-}
-
-#[test]
-fn dead_audio_service_cannot_be_reused_by_direct_restart_or_stop_then_play() -> std::io::Result<()>
-{
-    let mut worker = preparing_worker(1)?;
-    worker.awaiting_preparation = None;
-    worker.playing = false;
-    worker.halted = true;
-    worker.audio_lifecycle_fault = Some(lycoris_audio::timeline::UnsupportedAudioEffect {
-        finding: "MA06",
-        tick: 3,
-        detail: "active sequence modulation".to_owned(),
-    });
-    let original_epoch = worker.epoch.load(Ordering::Acquire);
-    let original_tick = worker.session.as_ref().expect("inspectable World").tick();
-    assert!(worker.apply(TransportCommand::Restart));
-    assert!(
-        worker.session.is_some(),
-        "direct restart must preserve the stopped World"
-    );
-    assert_eq!(worker.epoch.load(Ordering::Acquire), original_epoch);
-    assert_eq!(
-        worker.session.as_ref().expect("World").tick(),
-        original_tick
-    );
-    assert!(worker.halted);
-    assert!(matches!(
-        worker.status.lock().expect("status").phase,
-        PlaybackPhase::Paused
-    ));
-
-    assert!(worker.apply(TransportCommand::Stop));
-    assert!(worker.session.is_none());
-    assert!(worker.apply(TransportCommand::Play));
-    assert!(
-        worker.session.is_none(),
-        "Stop then Play must not build a World against a dead audio service"
-    );
-    assert!(!worker.playing);
-    let status = worker.status.lock().expect("status");
-    assert!(matches!(status.phase, PlaybackPhase::Failed { .. }));
-    assert!(
-        status
-            .diagnostics
-            .iter()
-            .any(|note| note.contains("restart needs new session"))
-    );
     Ok(())
 }
 

@@ -2257,7 +2257,6 @@ pub struct ServiceControl {
     control: Sender<ServiceCommand>,
     counters: Arc<Counters>,
     host: Arc<HostAudioState>,
-    unsupported: Arc<Mutex<Option<crate::timeline::UnsupportedAudioEffect>>>,
     bgm_budget: Arc<Mutex<BgmDeliveryBudget>>,
     bgm_overrun: Arc<Mutex<Option<BgmDeliveryOverrun>>>,
 }
@@ -2320,10 +2319,6 @@ impl ServiceControl {
             complete,
         })?;
         Ok(receiver)
-    }
-    /// Sticky reached sound gap, published only after output has paused.
-    pub fn unsupported(&self) -> Option<crate::timeline::UnsupportedAudioEffect> {
-        self.unsupported.lock().ok()?.clone()
     }
     pub fn set_host_hold(&self, active: bool) {
         self.host.mode.store(u8::from(active), Ordering::Release);
@@ -2417,7 +2412,6 @@ pub struct AudioPlaybackService {
     host: Arc<HostAudioState>,
     clock: AudioClockHandle,
     counters: Arc<Counters>,
-    unsupported: Arc<Mutex<Option<crate::timeline::UnsupportedAudioEffect>>>,
     bgm_budget: Arc<Mutex<BgmDeliveryBudget>>,
     bgm_overrun: Arc<Mutex<Option<BgmDeliveryOverrun>>>,
     failure: Arc<Mutex<Option<ServiceFailure>>>,
@@ -2435,7 +2429,6 @@ impl AudioPlaybackService {
         let sample_rate = config.timeline_rate.max(1);
         let cell = Arc::new(ClockCell::default());
         let counters = Arc::new(Counters::default());
-        let unsupported = Arc::new(Mutex::new(None));
         let bgm_overrun = Arc::new(Mutex::new(None));
         let failure = Arc::new(Mutex::new(None));
         let (control, commands) = mpsc::channel();
@@ -2445,7 +2438,6 @@ impl AudioPlaybackService {
             haptic_owner: crate::haptic_tap::HapticTap::shared().owner(),
             cell: Arc::clone(&cell),
             counters: Arc::clone(&counters),
-            unsupported: Arc::clone(&unsupported),
             bgm_overrun: Arc::clone(&bgm_overrun),
             failure: Arc::clone(&failure),
         };
@@ -2453,15 +2445,6 @@ impl AudioPlaybackService {
             .name("lycoris-audio-playback".to_owned())
             .spawn(move || {
                 let result = run_worker(config, source, sink, &shared, &commands);
-                if let Err(error) = &result
-                    && error.kind() == io::ErrorKind::Unsupported
-                    && let Some(fault) = error.get_ref().and_then(|cause| {
-                        cause.downcast_ref::<crate::timeline::UnsupportedAudioEffect>()
-                    })
-                    && let Ok(mut status) = shared.unsupported.lock()
-                {
-                    *status = Some(fault.clone());
-                }
                 if let Err(error) = &result {
                     let failure = ServiceFailure {
                         kind: error.kind(),
@@ -2487,7 +2470,6 @@ impl AudioPlaybackService {
             host,
             clock: AudioClockHandle { cell, sample_rate },
             counters,
-            unsupported,
             bgm_budget: Arc::new(Mutex::new(BgmDeliveryBudget::default())),
             bgm_overrun,
             failure,
@@ -2505,7 +2487,6 @@ impl AudioPlaybackService {
             control: self.control.clone(),
             counters: Arc::clone(&self.counters),
             host: Arc::clone(&self.host),
-            unsupported: Arc::clone(&self.unsupported),
             bgm_budget: Arc::clone(&self.bgm_budget),
             bgm_overrun: Arc::clone(&self.bgm_overrun),
         }
@@ -2574,7 +2555,6 @@ struct Shared {
     haptic_owner: u64,
     cell: Arc<ClockCell>,
     counters: Arc<Counters>,
-    unsupported: Arc<Mutex<Option<crate::timeline::UnsupportedAudioEffect>>>,
     bgm_overrun: Arc<Mutex<Option<BgmDeliveryOverrun>>>,
     failure: Arc<Mutex<Option<ServiceFailure>>>,
 }
@@ -4001,20 +3981,6 @@ where
             };
             let report = match rendered {
                 Ok(report) => report,
-                Err(error) if error.kind() == io::ErrorKind::Unsupported => {
-                    // No block for this tick reaches the endpoint. Stop its
-                    // existing queue before the simulation transport observes
-                    // the typed failure on its next boundary.
-                    let pause_result = sink.pause();
-                    if let Some(fault) = error.get_ref().and_then(|cause| {
-                        cause.downcast_ref::<crate::timeline::UnsupportedAudioEffect>()
-                    }) && let Ok(mut status) = shared.unsupported.lock()
-                    {
-                        *status = Some(fault.clone());
-                    }
-                    pause_result?;
-                    return Err(error);
-                }
                 Err(error) => {
                     // Preserve the bounded trace even when this render fails.
                     // This does not retry, pad, skip or weaken the source guard.
