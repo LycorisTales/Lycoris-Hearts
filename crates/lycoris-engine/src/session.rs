@@ -3791,6 +3791,13 @@ impl PlaybackSession {
         }
         if title_map.is_none() && !field_active {
             session.enter_trigger_map()?;
+            // An event script runs inside the field task, whose windows are
+            // loaded with it.
+            session
+                .world
+                .messages
+                .windows
+                .set_overlay_running(crate::message::window::Overlay::Field, true);
         }
 
         // Setting the map clears skipped initializer guards before the
