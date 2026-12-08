@@ -502,6 +502,31 @@ const PARTY_LIST_OBJECTS: &[CampObject] = &[
         kind: 4,
         content: CampContent::Hidden,
     },
+    CampObject {
+        object: 3,
+        kind: 1,
+        content: CampContent::Plate,
+    },
+    CampObject {
+        object: 9,
+        kind: 1,
+        content: CampContent::Plate,
+    },
+    CampObject {
+        object: 10,
+        kind: 1,
+        content: CampContent::Plate,
+    },
+    CampObject {
+        object: 11,
+        kind: 1,
+        content: CampContent::Plate,
+    },
+    CampObject {
+        object: 12,
+        kind: 1,
+        content: CampContent::Plate,
+    },
 ];
 
 const PARTY_EDITOR_NOW_OBJECTS: &[CampObject] = &[

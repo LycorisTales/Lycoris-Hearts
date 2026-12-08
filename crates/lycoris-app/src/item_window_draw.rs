@@ -1019,6 +1019,24 @@ pub fn draw_camp_card(
                     Some([if rank == 5 { 0x8005_3264 } else { 0x8000_6480 }; 4]);
             }
         }
+        // Each current-party row's line takes object 9's colours for a member
+        // who cannot be removed and object 10's otherwise.
+        if card.party_panel == Some(law::PartyPanel::CurrentParty)
+            && (9..=12).contains(&object.object)
+        {
+            let row = usize::from(object.object - 9);
+            let member = card.party().get(row).copied().unwrap_or(0);
+            let locked = member != 0 && !card.party_removable.get(row).copied().unwrap_or(false);
+            let source = if locked { 8 } else { 9 };
+            if let Some(colours) = setup
+                .evaluate(0.0, [0, 0])
+                .primitives
+                .get(source)
+                .and_then(|primitive| primitive.colours)
+            {
+                table[index].corner_colours = Some(colours);
+            }
+        }
         let composed = paf_draw::sequence_items_with(&draw, Some(reference), sequence, &table)?;
         quads.plate += composed.items.len();
         sequence = sequence.saturating_add(8);
