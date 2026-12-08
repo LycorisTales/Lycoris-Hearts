@@ -742,17 +742,30 @@ impl<'a> BattleAiHost<'a> {
             .character(id)
             .ok_or_else(|| invalid("AI battle shell was deleted"))
     }
-    fn ad(&self, info: Option<LastHit>) -> Option<AiLastAdInfo> {
-        info.map(|info| AiLastAdInfo {
-            other: self.world.battle.character(info.other).map(handle),
-            owner: info
-                .owner
-                .and_then(|owner| self.world.battle.character(owner).map(handle)),
-            value: info.damage as i32,
-            kind: info.kind,
-            time: info.time,
-            extra: info.extra,
-        })
+    /// A standard parameter always holds both records; one no hit has
+    /// filled yet reads as constructed. Other parameter sets have none.
+    fn ad(&self, info: Option<LastHit>, standard: bool) -> Option<AiLastAdInfo> {
+        match info {
+            Some(info) => Some(AiLastAdInfo {
+                other: self.world.battle.character(info.other).map(handle),
+                owner: info
+                    .owner
+                    .and_then(|owner| self.world.battle.character(owner).map(handle)),
+                value: info.damage as i32,
+                kind: info.kind,
+                time: info.time,
+                extra: info.extra,
+            }),
+            None if standard => Some(AiLastAdInfo {
+                other: None,
+                owner: None,
+                value: -1,
+                kind: 0,
+                time: -1.0,
+                extra: 0,
+            }),
+            None => None,
+        }
     }
     fn snapshot(&self, character: &BattleCharacter) -> AiCharacter {
         let plugin = &self.world.battle.plugins[&character.actor];
@@ -842,8 +855,8 @@ impl<'a> BattleAiHost<'a> {
             } else {
                 None
             },
-            last_attack: self.ad(character.last_attack),
-            last_damage: self.ad(character.last_damage),
+            last_attack: self.ad(character.last_attack, plugin.ids[3] == 0x401),
+            last_damage: self.ad(character.last_damage, plugin.ids[3] == 0x401),
             down_count: character.action.down_time,
             damage_chain: character.action.damage_chain,
             guard_chain: character.action.guard_chain,

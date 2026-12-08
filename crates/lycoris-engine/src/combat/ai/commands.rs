@@ -649,6 +649,8 @@ impl ComThinkEngine {
                             shared,
                             false,
                         )?;
+                    } else {
+                        execution.diagnostic(0, shared, opcode);
                     }
                 } else {
                     Self::missing(execution, shared, opcode);
