@@ -272,8 +272,11 @@ and iOS share one) and leaves its download on the run's page for 7 days:
   usual.
 
 The jobs run the same commands as the Mac scripts here (`bundle-macos.sh`,
-`build-ipa.sh`), `platform/linux/build-tarball.sh` on Linux and a plain
-`cargo build --release` on Windows.
+`build-ipa.sh`), `platform/linux/build-tarball.sh` on Linux and
+`cargo build --profile dist` on Windows. Windows and Linux build with the
+`dist` profile (`Cargo.toml`), which makes a smaller program. The macOS and
+iOS jobs stay on `--release`: the `dist` profile's last step is never cached,
+and a macOS minute is the expensive one.
 
 **Cost.** The repository is private, so Actions time comes out of the
 account's monthly included usage: $12 of runner time on GitHub Free, $18 on
@@ -288,6 +291,10 @@ dependencies), scaled to the runners:
 |---|---|---|---|
 | First (nothing cached) | ~25–35 min | ~13–18 min | ~$1.05–1.45 |
 | Later (dependencies cached) | ~10–14 min | ~8–11 min | ~$0.60–0.80 |
+
+The Windows times are for `--release`. The `dist` profile's last step took
+9.5 min on the PC, runs mostly on one core and is never cached, so the Windows
+job takes at least that much longer on every run (about $0.10–0.15).
 
 So about 8–11 first-time runs or 15–20 cached runs a month on Free. The
 cache (up to 10 GB a repository) doesn't count toward that, but GitHub drops
