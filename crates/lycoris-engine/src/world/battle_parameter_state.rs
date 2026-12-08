@@ -236,7 +236,7 @@ impl World {
         let character = self
             .battle
             .character(id)
-            .ok_or_else(|| absent("retained parameter actor absent"))?;
+            .ok_or_else(|| absent("kept parameter actor absent"))?;
         let plugin = &self.battle.plugins[&id];
         let mut parameters = self.battle.parameters.get(&id).cloned();
         if selected == 0x401
@@ -292,7 +292,7 @@ impl World {
         self.battle
             .plugins
             .get_mut(&id)
-            .ok_or_else(|| absent("retained parameter plugin absent"))?
+            .ok_or_else(|| absent("kept parameter plugin absent"))?
             .retained_parameters
             .insert(selected, state);
         Ok(())
@@ -306,10 +306,10 @@ impl World {
             .battle
             .plugins
             .get_mut(&id)
-            .ok_or_else(|| absent("retained parameter plugin absent"))?
+            .ok_or_else(|| absent("kept parameter plugin absent"))?
             .retained_parameters
             .remove(&selected)
-            .ok_or_else(|| absent("cached native parameter object was not retained"))?;
+            .ok_or_else(|| absent("cached parameter object was not kept"))?;
         if let Some(owner) = state.parameter_alias {
             if let Some(mut parameters) = self.battle_status_parameters(owner).cloned() {
                 parameters.persistent_person = None;

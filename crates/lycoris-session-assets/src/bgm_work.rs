@@ -42,7 +42,7 @@ impl BgmSourceFactory {
             for row in CATALOG.as_chunks::<4>().0 {
                 if row[0] != 0 || row[1] != 0 || u16::from_le_bytes([row[2], row[3]]) == 0 {
                     return Err(invalid(
-                        "BGM catalog contains an unqualified kind/reserved/disk row",
+                        "music catalog row invalid: kind, reserved byte or disk",
                     ));
                 }
             }
@@ -76,7 +76,7 @@ impl BgmSourceFactory {
         let revision = source.revision()?;
         if expected_revision.is_some_and(|expected| expected != format!("{revision:?}")) {
             return Err(invalid(
-                "BGM source changed before preparation; reopen the session",
+                "music source changed before preparation; reopen the session",
             ));
         }
         if let Some(admission) = self.cache.get(&music).cloned() {
@@ -89,13 +89,13 @@ impl BgmSourceFactory {
         let disk = u32::from(u16::from_le_bytes([row[2], row[3]]));
         let bytes = source.size(DiskIndex(disk))?;
         if bytes == 0 || bytes as usize > work::SOURCE_LIMIT {
-            return Err(invalid("BGM SAC body is empty or exceeds 128 MiB"));
+            return Err(invalid("music SAC body is empty or exceeds 128 MiB"));
         }
         let input: Arc<[u8]> = source.read_range(DiskIndex(disk), 0, bytes)?.into();
         if input.len() as u64 != bytes {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
-                "BGM source read was short",
+                "music source read was short",
             ));
         }
         lycoris_core::snapshot::disc::note(
@@ -132,9 +132,7 @@ impl BgmSourceFactory {
         admission.validate()?;
         source.validate_revision(&revision)?;
         if admission.work.retained_bytes() > work::SOURCE_LIMIT {
-            return Err(invalid(
-                "BGM immutable source/index retention exceeds 128 MiB",
-            ));
+            return Err(invalid("music source and index exceed 128 MiB"));
         }
         while self.cache.len() >= 3
             || self

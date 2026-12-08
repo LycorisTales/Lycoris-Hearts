@@ -231,7 +231,7 @@ impl Mixer {
         if frames > self.block_frames || self.voices.len() > 48 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "native mixer bus extent exceeds its block or48 physical voices",
+                "mixer render exceeds block size or 48 voices",
             ));
         }
         let sounding = self.accumulate(banks, synth, frames, true);
@@ -359,9 +359,7 @@ impl<'de> serde::Deserialize<'de> for Mixer {
         // The game's mixer holds 48 voices and 800-frame blocks; refuse an
         // extent that would allocate past any mixer this crate builds.
         if saved.block_frames == 0 || saved.block_frames > 1 << 16 || saved.voices.len() > 1024 {
-            return Err(serde::de::Error::custom(
-                "saved mixer extent is outside its bound",
-            ));
+            return Err(serde::de::Error::custom("saved mixer size out of range"));
         }
         let mut mixer = Self::new(saved.voices.len(), saved.block_frames);
         mixer.voices = saved.voices;

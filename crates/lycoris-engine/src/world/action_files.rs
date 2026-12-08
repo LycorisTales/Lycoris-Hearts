@@ -133,7 +133,7 @@ impl World {
             if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
                 return Err(crate::accuracy::UnsupportedBehavior::new(
                     "WG13",
-                    "character action-file source admission has no owner",
+                    "character action-file source unavailable",
                     self.tick,
                 )
                 .into_error());

@@ -420,9 +420,7 @@ impl SoundLane {
             return Ok(());
         }
         if self.absent_files.len() >= SE_ADMIN_ROWS {
-            return Err(invalid(
-                "absent native file sources exceed their administration domain",
-            ));
+            return Err(invalid("absent file sound list full"));
         }
         self.absent_files.push((bank, alias));
         Ok(())
@@ -723,9 +721,7 @@ impl SoundLane {
                     !matches!(entry.0, -3..=-1) || self.absent_files[..ordinal].contains(entry)
                 })
         {
-            return Err(invalid(
-                "native sound bank reservations exceed their retained domain",
-            ));
+            return Err(invalid("sound bank binding table invalid"));
         }
         Ok(())
     }
@@ -960,7 +956,7 @@ impl NativeSoundDriver {
                 let room = self
                     .requested_room
                     .take()
-                    .ok_or_else(|| invalid("room RPC state has no retained attributes"))?;
+                    .ok_or_else(|| invalid("room RPC: requested room missing"))?;
                 self.room_begin(credit, offset, room, writes)?;
             } else if self.room_state == 2 && self.dma.is_none() {
                 self.room_flag = false;
@@ -1116,7 +1112,7 @@ impl NativeSoundDriver {
                     admission.content_sha256,
                 ) != (load.slot, load.kind, load.alias, load.content_sha256)
                 {
-                    return Err(invalid("credited map bank load source identity differs"));
+                    return Err(invalid("map bank load differs from pending map bank"));
                 }
                 self.primary.bind(admission, None, &self.deferred_plays)?;
                 for (index, lane) in self.secondary.iter_mut().enumerate() {
@@ -1182,9 +1178,7 @@ impl NativeSoundDriver {
                 };
                 load.validate()?;
                 if self.deferred_bank_load.is_some() {
-                    return Err(invalid(
-                        "native ReadyData task4 already owns a pending source",
-                    ));
+                    return Err(invalid("ReadyData load already pending"));
                 }
                 if self.complete_bank_load(load)? {
                     Some(Self::bank_load_receipt(load))
@@ -1203,7 +1197,7 @@ impl NativeSoundDriver {
                         || self.deferred_plays.iter().any(|old| old.admin == *admin)
                     {
                         return Err(invalid(
-                            "native bank-wait Play exceeds its retained administration domain",
+                            "deferred Play rejected: bad bank, full queue or duplicate",
                         ));
                     }
                     self.deferred_plays.push(DeferredPlay {
@@ -1243,7 +1237,7 @@ impl NativeSoundDriver {
             }
             NativeSoundCommand::Query { request, rows } => {
                 if rows.len() > 15 {
-                    return Err(invalid("native SE RPC query exceeds fifteen rows"));
+                    return Err(invalid("SE RPC query exceeds 15 rows"));
                 }
                 Some(NativeSoundReceipt::Query {
                     request: *request,
@@ -1311,9 +1305,7 @@ impl NativeSoundDriver {
             || credit.dma_frames != 800
             || commands.len() > 128
         {
-            return Err(invalid(
-                "native sound credit skipped its exact IOP predecessor",
-            ));
+            return Err(invalid("sound clock step invalid or out of order"));
         }
         let mut next = self.clone();
         let mut receipts = Vec::new();
@@ -1328,9 +1320,7 @@ impl NativeSoundDriver {
         }
         for (serial, command) in commands {
             if *serial <= next.last_command_serial {
-                return Err(invalid(
-                    "native sound command incarnation was replayed twice",
-                ));
+                return Err(invalid("sound command serial replayed"));
             }
             if let Some(receipt) = next.command(*serial, command)? {
                 receipts.push((*serial, receipt));
@@ -1341,7 +1331,7 @@ impl NativeSoundDriver {
         next.wake_credits = next
             .wake_credits
             .checked_add(1)
-            .ok_or_else(|| invalid("native frame wake debt overflow"))?;
+            .ok_or_else(|| invalid("frame wake counter overflow"))?;
         let mut writes = Vec::new();
         next.run_wakes(credit, 0, &mut writes, &mut receipts)?;
         // Every Play a mark answered has retired at this credit's wakes. A
@@ -1396,9 +1386,7 @@ impl NativeSoundDriver {
             );
             if next.reported_gap.as_ref() != Some(&gap) {
                 if next.last_command_serial == 0 {
-                    return Err(invalid(
-                        "native sound gap has no originating source command",
-                    ));
+                    return Err(invalid("sound accuracy gap before any command"));
                 }
                 receipts.push((
                     next.last_command_serial,
@@ -1464,9 +1452,7 @@ impl NativeSoundWork for NativeSoundDriver {
         let mut next = self.clone();
         if admission.slot == 8 {
             if next.map_load_conflicts(admission) {
-                return Err(invalid(
-                    "map ReadyData admission differs from its pending request",
-                ));
+                return Err(invalid("map ReadyData bank differs from pending request"));
             }
             // A held credit can complete the ready-data load after the host snapshots
             // its preparation demands. Re-admitting that completed selection
@@ -1482,9 +1468,7 @@ impl NativeSoundWork for NativeSoundDriver {
                 (pending.kind, pending.alias, pending.content_sha256)
                     != (admission.kind, admission.alias, admission.content_sha256)
             }) {
-                return Err(invalid(
-                    "map bank preparation replaced an unfinished ReadyData source",
-                ));
+                return Err(invalid("another map bank still pending"));
             }
             next.pending_map_bank = Some(admission.clone());
         } else if admission.is_absent() {
@@ -1537,7 +1521,7 @@ impl NativeSoundWork for NativeSoundDriver {
             next.validate()?;
             return Ok(Some(NativeSoundBankRecovery {
                 next: Arc::new(next),
-                action: "drop the unbindable file source; its queued Play retires silently",
+                action: "file source dropped, queued Play retired",
             }));
         }
         if admission.slot != 8 {
@@ -1554,7 +1538,7 @@ impl NativeSoundWork for NativeSoundDriver {
         }) {
             return Ok(Some(NativeSoundBankRecovery {
                 next: Arc::new(self.clone()),
-                action: "discard stale map bank preparation; preserve the in-flight ReadyData source for the next joined preparation",
+                action: "stale map bank discarded; pending ReadyData kept",
             }));
         }
         if self.pending_map_bank.as_ref().is_some_and(|pending| {
@@ -1564,7 +1548,7 @@ impl NativeSoundWork for NativeSoundDriver {
             next.pending_map_bank = None;
             return Ok(Some(NativeSoundBankRecovery {
                 next: next.bind_bank(admission)?,
-                action: "replace stale unselected map preparation; preserve live voices and complete the requested ReadyData on its source credit",
+                action: "stale pending map bank replaced; live voices kept",
             }));
         }
         Ok(None)
@@ -1731,7 +1715,7 @@ impl NativeSoundWork for NativeSoundDriver {
         if let Some(load) = self.deferred_bank_load {
             load.request.validate()?;
             if load.serial == 0 || load.serial > self.last_command_serial {
-                return Err(invalid("pending ReadyData command identity is invalid"));
+                return Err(invalid("pending ReadyData command serial invalid"));
             }
         }
         self.primary.validate_bindings()?;
@@ -1744,9 +1728,7 @@ impl NativeSoundWork for NativeSoundDriver {
                 || bank.bytes.is_empty()
                 || bank.bytes.len() > lycoris_engine::native_sound::SOUND_BANK_LIMIT
             {
-                return Err(invalid(
-                    "pending map ReadyData body exceeds its source domain",
-                ));
+                return Err(invalid("pending map ReadyData bank out of range"));
             }
         }
         if !(15..=0x00ff_ffff).contains(&self.handle_counter)
@@ -1772,9 +1754,7 @@ impl NativeSoundWork for NativeSoundDriver {
                     || dma.remaining_cycles > 277 * DMA_CYCLES_PER_HALFWORD
             })
         {
-            return Err(invalid(
-                "native sound driver exceeds its retained source domain",
-            ));
+            return Err(invalid("sound driver state out of range"));
         }
         Ok(())
     }
@@ -1787,9 +1767,7 @@ impl NativeSoundWork for NativeSoundDriver {
     fn restore_snapshot(&self, bytes: &[u8]) -> io::Result<Arc<dyn NativeSoundWork>> {
         let saved: Self = lycoris_core::snapshot::decode(bytes, None)?;
         if saved.profile != self.profile {
-            return Err(invalid(
-                "saved native sound driver belongs to another qualified sound profile",
-            ));
+            return Err(invalid("saved sound driver has another sound profile"));
         }
         saved.primary.validate_restored()?;
         for lane in saved.secondary.iter().flatten() {

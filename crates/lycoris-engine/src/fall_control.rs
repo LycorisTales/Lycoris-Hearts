@@ -490,7 +490,7 @@ impl FallController {
             let current = state(position, velocity, target, selector);
             if current == saved {
                 return Err(unsupported(
-                    "fall prediction repeats its state before reaching the target: the game's prediction loop never ends",
+                    "fall prediction repeats its state: loop never ends",
                 ));
             }
             length += 1;
@@ -650,7 +650,7 @@ impl FallController {
             }
         }
         // Collision is reloaded after the landing/section reset above.
-        let collision = context.collision.expect("admitted collision retained");
+        let collision = context.collision.expect("collision checked above");
         if !ee::lt(collision.climb_limit, height)
             || self.section != 0
             || collision.attribute & 2 == 0
@@ -717,7 +717,7 @@ fn unsupported(reason: &str) -> io::Error {
 /// has no defined result, so it is an error.
 fn unattached_motion_attribute(kind: u8) -> io::Error {
     unsupported(&format!(
-        "automatic kind{kind} fall reads address 8: its active set slot never attached a motion attribute"
+        "automatic kind{kind} fall reads address 8: no motion attribute attached"
     ))
 }
 

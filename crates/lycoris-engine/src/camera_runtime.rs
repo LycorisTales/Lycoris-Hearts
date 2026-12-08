@@ -1141,9 +1141,9 @@ impl SceneObject {
     /// A child goes through the parent's basis and position, never its
     /// pivoted world: the parent's pivot does not move a child's origin.
     pub fn transform_child(&self, position: [f32; 3]) -> io::Result<[f32; 3]> {
-        let basis = self.basis.ok_or_else(|| {
-            unsupported("camera hierarchy parent has no qualified rotation/scale basis")
-        })?;
+        let basis = self
+            .basis
+            .ok_or_else(|| unsupported("camera hierarchy parent has no rotation/scale basis"))?;
         let world = std::array::from_fn(|row| {
             ((position[0] * basis[row][0] + position[1] * basis[row][1])
                 + position[2] * basis[row][2])
@@ -2292,9 +2292,7 @@ impl SafControllerFields {
     pub fn euler_input(&self) -> Result<[f32; 3], &'static str> {
         match self.euler_20 {
             [Some(x), Some(y), Some(z)] => Ok([x, y, z]),
-            _ => Err(
-                "converts the controller's Euler lanes while one of them is still uninitialised memory that no type 12/13 store has written",
-            ),
+            _ => Err("converts the controller's Euler lanes: one lane is uninitialised memory"),
         }
     }
 
@@ -2769,7 +2767,7 @@ pub fn set_value_store(
         // reads through it.
         62..=64 => {
             return Err(
-                "runs the morph store, which loads the object's posture x as a pointer and reads through it: memory outside any object",
+                "runs the morph store: reads through posture x as a pointer, outside any object",
             );
         }
         // A nonzero name-controller object becomes the parent, the camera's
@@ -2780,17 +2778,15 @@ pub fn set_value_store(
         26 => S::Parent208Marked,
         27 => {
             return Err(
-                "poses the object through the look-at controller against its parent's look-at point, a rotation chain over that node's world that nothing here evaluates",
+                "poses the object through the look-at controller: parent's rotation chain is not ported",
             );
         }
         30..=36 | 65..=78 => {
-            return Err(
-                "binds the entry's object through the material search, a virtual call past the end of the camera's vtable: a jump to address 0",
-            );
+            return Err("binds the entry's object through the material search: jump to address 0");
         }
         279 | 280 | 307 | 308 => {
             return Err(
-                "stores the target's position or scale without the matrix rebuild flag the target's matrix update needs",
+                "stores the target's position or scale without rebuild flag: matrix stays stale",
             );
         }
         324..=331 => {
@@ -2800,7 +2796,7 @@ pub fn set_value_store(
         334 | 335 => S::Hemisphere380,
         _ if target => {
             return Err(
-                "stores a target field past the transform: outside a null node's object, else a field of the node's own class that the camera never reads and the background renderer owns",
+                "stores a target field past the transform: writes outside the object or into renderer fields",
             );
         }
         16..=18 | 193 | 194 | 285 | 286 | 289 | 290 | 314..=317 | 322 | 323 => S::Roll214,
@@ -2864,28 +2860,24 @@ pub fn set_value_store(
         277 | 278 => S::Bytes3dc,
         113 | 114 => {
             return Err(
-                "branches on a camera flag byte that no camera code writes, which the camera's allocation leaves as uninitialised memory",
+                "branches on a camera flag byte: no code writes it, memory is uninitialised",
             );
         }
         161 | 162 => {
             return Err(
-                "stores a float over the camera's GS TEST word template, which polygon objects and particle engines copy into their GS packets",
+                "stores a float over the camera's GS TEST word template: polygon and particle packets copy it",
             );
         }
         217 | 218 => {
             return Err(
-                "calls the camera's clone with a stack vector as the source camera: the copy reads stack memory this call never wrote",
+                "calls the camera's clone with a stack vector: copy reads unwritten stack memory",
             );
         }
         219 | 220 => {
-            return Err(
-                "calls a virtual slot past the end of the camera's vtable, the zero word that follows it: a jump to address 0",
-            );
+            return Err("calls a virtual slot past the camera's vtable: jump to address 0");
         }
         37..=44 => {
-            return Err(
-                "is a model-renderer case: a camera's object type is 4, not 0x500, so it stores a field and calls the zero word heading the camera's DMA callback vtable: a jump to address 0",
-            );
+            return Err("is a model-renderer case on a camera: jump to address 0");
         }
         48..=55
         | 95
@@ -2900,23 +2892,23 @@ pub fn set_value_store(
         | 288
         | 297..=306 => {
             return Err(
-                "stores into the camera's DMA callback subobject (its vtable pointer and fields), which the camera matrix upload hands to the DMA manager: the DMA manager calls and links through float bits",
+                "stores into the camera's DMA callback subobject: DMA manager calls and links through float bits",
             );
         }
         111 | 112 | 115..=120 | 189..=192 | 199..=204 | 211 | 212 => {
             return Err(
-                "stores into the camera's DMA tag: the DMA controller then reads its count and address from float bits",
+                "stores into the camera's DMA tag: DMA controller reads count and address from float bits",
             );
         }
         249..=260 => return Err("stores into the camera's GS packet"),
         195 | 196 => {
             return Err(
-                "stores a float into the target object's target pointer, which the matrix update then dereferences",
+                "stores a float into the target object's target pointer: matrix update dereferences it",
             );
         }
         310..=313 => {
             return Err(
-                "runs the occluder's plane calculation, which writes floats over the camera's DMA callback vtable pointer and DMA tag",
+                "runs the occluder's plane calculation: floats overwrite the camera's DMA callback and tag",
             );
         }
     };
@@ -2937,10 +2929,10 @@ pub fn set_value_lane(type_id: i16, lane: u8) -> Result<(), &'static str> {
     let lane = lane & 0xf;
     match type_id {
         12 | 13 if !matches!(lane, 0..=3 | 11) => Err(
-            "stores an Euler lane over the background SAF controller's own bookkeeping (its data block, entry count and list, frame pointer, and controller and pool pointers): the next pass reads entries or frees memory at a float's address",
+            "stores an Euler lane over background SAF bookkeeping: next pass uses a float as address",
         ),
         80 | 81 if lane > 3 => Err(
-            "stores past the light manager's ambient quad, over fields its constructor clears that nothing here keeps",
+            "stores past the light manager's ambient quad: overwrites fields this port does not keep",
         ),
         _ => Ok(()),
     }
@@ -2952,14 +2944,14 @@ pub fn set_value_lane(type_id: i16, lane: u8) -> Result<(), &'static str> {
 /// null on a camera.
 pub fn set_value_sample_refusal(type_id: i16, sample: SetValueSample) -> Result<(), &'static str> {
     match (type_id, sample) {
-        (275 | 276, SetValueSample::Scalar(value)) if value.to_le_bytes()[2] == 1 => Err(
-            "lays a flag byte 2 of 1, so every camera matrix update reads a position at address 0x20 through the camera's null link",
-        ),
+        (275 | 276, SetValueSample::Scalar(value)) if value.to_le_bytes()[2] == 1 => {
+            Err("lays a flag byte 2 of 1: camera matrix update reads address 0x20")
+        }
         // 277/278 lay the float's low byte over flag byte 4. Nonzero skips
         // the camera's rendering context (its FOGCOL and context-register
         // packet), so the scene draws with whatever context last went out.
         (277 | 278, SetValueSample::Scalar(value)) if value.to_le_bytes()[0] != 0 => Err(
-            "lays a nonzero flag byte 4, so the camera skips its rendering context and the scene draws with the FOGCOL of whichever camera last uploaded its context; the port keeps no GS register file or cross-camera paint order",
+            "lays a nonzero flag byte 4: camera skips its context, draws with another camera's FOGCOL",
         ),
         _ => Ok(()),
     }
@@ -3587,7 +3579,7 @@ impl CameraSystem {
             return Ok(self.target);
         };
         let rows = parent.basis.ok_or_else(|| {
-            unsupported("camera target hierarchy parent has no qualified rotation/scale basis")
+            unsupported("camera target hierarchy parent has no rotation/scale basis")
         })?;
         let basis = match self.target.basis {
             Some(own) => Some(std::array::from_fn(|row| {
@@ -3598,9 +3590,7 @@ impl CameraSystem {
             })),
             None if self.target.pivot[..3] == [0.0; 3] => None,
             None => {
-                return Err(unsupported(
-                    "a camera target with a hierarchy parent has no qualified basis for its pivot",
-                ));
+                return Err(unsupported("parented camera target has pivot but no basis"));
             }
         };
         Ok(SceneObject {
@@ -4517,9 +4507,7 @@ impl CameraSystem {
                     None => own,
                     Some(parent) => {
                         let rows = parent.basis.ok_or_else(|| {
-                            unsupported(
-                                "camera hierarchy parent has no qualified rotation/scale basis",
-                            )
+                            unsupported("camera hierarchy parent has no rotation/scale basis")
                         })?;
                         std::array::from_fn(|row| {
                             std::array::from_fn(|column| {

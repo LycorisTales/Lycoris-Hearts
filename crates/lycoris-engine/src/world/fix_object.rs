@@ -430,7 +430,7 @@ impl World {
             .animation
             .applied
             .point(index)
-            .ok_or_else(|| unsupported("Command3A object has no retained local"))?;
+            .ok_or_else(|| unsupported("Command3A object has no local point"))?;
         Ok(Some((
             FixNode::Node {
                 index: u32::try_from(index).map_err(io::Error::other)?,

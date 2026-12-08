@@ -78,7 +78,7 @@ impl Cache {
         }
         let revision = source.revision()?;
         if self.revision.as_ref().is_some_and(|old| old != &revision) {
-            return Err(invalid("native sound source changed after preparation"));
+            return Err(invalid("sound source changed after preparation"));
         }
         self.revision = Some(revision.clone());
         let original = match slot {
@@ -184,9 +184,7 @@ impl Cache {
         }
         let size = retained(&admission);
         if size > SOUND_WORK_LIMIT {
-            return Err(invalid(
-                "native sound preparation exceeds retained byte budget",
-            ));
+            return Err(invalid("sound bank exceeds byte budget"));
         }
         while self.banks.len() >= 64
             || self
@@ -255,13 +253,13 @@ fn retained(bank: &NativeSoundBankAdmission) -> usize {
 fn read_disk(source: &dyn AssetSource, disk: DiskIndex) -> io::Result<Arc<Vec<u8>>> {
     let size = source.size(disk)?;
     if size == 0 || size > SOUND_BANK_LIMIT as u64 {
-        return Err(invalid("native sound disk extent exceeds source bounds"));
+        return Err(invalid("sound bank file empty or too large"));
     }
     let bytes = source.read_range(disk, 0, size)?;
     if bytes.len() as u64 != size {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
-            "short native sound bank",
+            "sound bank short read",
         ));
     }
     Ok(bytes.into())
@@ -275,7 +273,7 @@ fn read_indexed(
     let descriptor = SOUND_KINDS
         .iter()
         .find(|entry| entry.kind == u32::from(kind))
-        .ok_or_else(|| invalid("native sound source kind is outside its table"))?;
+        .ok_or_else(|| invalid("sound kind unknown"))?;
     if index.is_none() {
         *index = Some(SoundIndex::load(source, INDEX_LIMIT)?);
     }
@@ -295,13 +293,13 @@ fn read_indexed(
         return Ok(None);
     }
     if size > SOUND_BANK_LIMIT as u64 {
-        return Err(invalid("native indexed sound extent exceeds source bounds"));
+        return Err(invalid("indexed sound bank too large"));
     }
     let bytes = source.read_range(table.disk(), span.start, size)?;
     if bytes.len() as u64 != size {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
-            "short indexed native sound bank",
+            "indexed sound bank short read",
         ));
     }
     Ok(Some(bytes.into()))

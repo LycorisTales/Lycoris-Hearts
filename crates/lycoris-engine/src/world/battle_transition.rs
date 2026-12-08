@@ -320,7 +320,7 @@ impl World {
             let Some(seed) = self.session_seed.as_mut() else {
                 self.refuse_accuracy(
                     "FL02",
-                    "battle field return lost its persistent scene before admission".to_owned(),
+                    "battle field return has no persistent state".to_owned(),
                 );
                 return true;
             };
@@ -393,7 +393,7 @@ impl World {
         self.note(
             lycoris_core::Severity::Info,
             "session.battle.started",
-            format!("Battle requested by character {}/{} (script mode {} number {}); native combat transition admitted.",
+            format!("Battle requested by character {}/{} (script mode {} number {}); battle transition started.",
                 self.slot_defaults.0, self.slot_defaults.1, origin.mode, origin.script),
             Some(command.opcode),
         );

@@ -134,7 +134,7 @@ impl PreparedMapArchive {
         };
         let decoded = match self.bytes.get(offset..) {
             Some(tail) => decode_block(tail, output_limit),
-            None => Err(io::Error::other("map attachment outside owner")),
+            None => Err(io::Error::other("map attachment outside archive")),
         };
         decoded
             .map(Some)

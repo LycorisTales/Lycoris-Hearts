@@ -408,7 +408,9 @@ impl PreparedMapBundle {
                                     .sum::<usize>()
                                     + pack.as_ref().map_or(0, |pack| pack.retained_bytes());
                                 if bytes > 64 * 1024 * 1024 || self.map_winds.len() >= 1000 {
-                                    report.notes.push(format!("map {map} world wind cache exceeds64MiB/1000maps; no guessed absent answer installed"));
+                                    report.notes.push(format!(
+                                        "map {map} world wind cache full (64 MiB or 1000 maps)"
+                                    ));
                                 } else {
                                     self.map_winds.insert(map, pack);
                                 }
@@ -445,7 +447,7 @@ impl PreparedMapBundle {
                                         .map_or(0, fog::PreparedFogColour::retained_bytes);
                                 if bytes > 64 * 1024 * 1024 || self.map_fog_colours.len() >= 1000 {
                                     report.notes.push(format!(
-                                        "map {map} FogColor cache exceeds 64MiB/1000maps; no guessed absent answer installed"
+                                        "map {map} FogColor cache full (64 MiB or 1000 maps)"
                                     ));
                                 } else {
                                     self.map_fog_colours.insert(map, prepared);

@@ -2408,7 +2408,7 @@ impl World {
                         if !assets.character_file_source_owned() {
                             return Err(crate::accuracy::UnsupportedBehavior::new(
                                 "SC20",
-                                "character-file data-centre source admission has no owner",
+                                "character-file data-centre source unavailable",
                                 self.tick,
                             )
                             .into_error());
@@ -2461,7 +2461,7 @@ impl World {
                         if !assets.character_file_source_owned() {
                             return Err(crate::accuracy::UnsupportedBehavior::new(
                                 "SC20",
-                                "model/animation data-centre source admission has no owner",
+                                "model/animation data-centre source unavailable",
                                 self.tick,
                             )
                             .into_error());
@@ -4109,7 +4109,7 @@ impl World {
             crate::accuracy::UnsupportedBehavior::new(
                 finding,
                 format!(
-                    "visibility node {} class {}/{} has unqualified object lifetime",
+                    "visibility node {} class {}/{} unsupported",
                     gap.ordinal, gap.category, gap.node_type
                 ),
                 self.tick,
@@ -4181,10 +4181,19 @@ impl World {
                 None
             };
             if let Some(layout) = layout {
-                let nodes = layout.select_for(node_bytes(name), flags, channel).map_err(|gap|
-                    crate::accuracy::UnsupportedBehavior::new("AM04",
-                        format!("character AutoRate node {} class {}/{} lacks a qualified destination",
-                            gap.ordinal, gap.category, gap.node_type), self.tick).into_error())?;
+                let nodes = layout
+                    .select_for(node_bytes(name), flags, channel)
+                    .map_err(|gap| {
+                        crate::accuracy::UnsupportedBehavior::new(
+                            "AM04",
+                            format!(
+                                "character AutoRate node {} class {}/{} unsupported",
+                                gap.ordinal, gap.category, gap.node_type
+                            ),
+                            self.tick,
+                        )
+                        .into_error()
+                    })?;
                 if nodes.is_empty() {
                     selected.push((id, Some(nodes)));
                     continue;

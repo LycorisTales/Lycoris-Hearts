@@ -72,9 +72,7 @@ impl<'de> DeserializeAs<'de, Arc<dyn NativeSoundWork>> for SharedSound {
         match value {
             Some(ByteBuf(bytes)) => {
                 let cold = read_sound().ok_or_else(|| {
-                    serde::de::Error::custom(
-                        "a saved native sound driver needs the loading session's driver",
-                    )
+                    serde::de::Error::custom("saved sound driver: loading session has none")
                 })?;
                 let value = cold
                     .restore_snapshot(&bytes)

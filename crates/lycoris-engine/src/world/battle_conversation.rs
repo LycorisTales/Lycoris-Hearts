@@ -113,11 +113,7 @@ impl ConversationHost for ConversationBridge<'_> {
             .world
             .global_visual
             .native_dimensions()
-            .ok_or_else(|| {
-                absent(
-                    "battle conversation projection has no source-qualified native draw dimensions",
-                )
-            })?
+            .ok_or_else(|| absent("battle conversation projection has no draw dimensions"))?
             .draw
             .map(f32::from);
         for id in [Some(hero.actor), hero.target].into_iter().flatten() {
@@ -288,9 +284,7 @@ pub(super) fn project_native_point_with_scale(
         || !horizontal_scale.is_finite()
         || horizontal_scale <= 0.0
     {
-        return Err(absent(
-            "battle conversation draw buffer dimensions are unqualified",
-        ));
+        return Err(absent("battle conversation draw dimensions invalid"));
     }
     let view: [f32; 3] = std::array::from_fn(|row| {
         let translation = -((camera.world[0][row] * camera.world[0][3]

@@ -852,7 +852,7 @@ fn validate_config(
     }
     if prepared_rate == 0 || device_rate != prepared_rate {
         return Err(io::Error::other(format!(
-            "prepared rate {prepared_rate} does not match device rate {device_rate}; convert outside callback"
+            "prepared rate {prepared_rate} differs from device rate {device_rate}"
         )));
     }
     if !matches!(

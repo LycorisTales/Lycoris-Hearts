@@ -38,9 +38,7 @@ impl NativeSoundProfile {
     /// the same room table). Only the built-in room table is checked.
     pub fn retail(room_table: &[u8]) -> io::Result<Self> {
         if room_table.len() != 128 {
-            return Err(invalid(
-                "native sound requires the qualified 128-byte room table",
-            ));
+            return Err(invalid("sound room table is not 128 bytes"));
         }
         let expected = [
             [5, 0x1fff, 0, 0, 1, 126, 5000, -31072],
@@ -256,12 +254,10 @@ impl NativeSoundBankAdmission {
             || self.bytes.len() > SOUND_BANK_LIMIT
             || !matches!(self.slot, -3..=9)
         {
-            return Err(invalid(
-                "native sound-bank admission exceeds its source domain",
-            ));
+            return Err(invalid("sound bank empty, oversized or bad slot"));
         }
         if hashes.hash(&self.bytes) != self.content_sha256 {
-            return Err(invalid("native sound-bank content identity mismatch"));
+            return Err(invalid("sound bank content hash mismatch"));
         }
         for vocal in self.vocal.iter().chain(self.alternates.iter().flatten()) {
             if vocal.bytes.is_empty()
@@ -269,9 +265,7 @@ impl NativeSoundBankAdmission {
                 || vocal.programs.len() > 4
                 || hashes.hash(&vocal.bytes) != vocal.content_sha256
             {
-                return Err(invalid(
-                    "native vocal substitution exceeds its source identity or bound",
-                ));
+                return Err(invalid("vocal bank empty, oversized or hash mismatch"));
             }
         }
         // Each recording lane replaces whole spoken containers (battle voice
@@ -488,9 +482,7 @@ impl NativeSoundPcm {
             || self.speech_pcm.as_ref().is_some_and(|pcm| pcm.len() != 800)
             || self.felt_pcm.as_ref().is_some_and(|pcm| pcm.len() != 800)
         {
-            return Err(invalid(
-                "native sound output exceeds its exact source credit",
-            ));
+            return Err(invalid("sound output block invalid"));
         }
         if self
             .alternate_pcm
@@ -498,9 +490,7 @@ impl NativeSoundPcm {
             .flatten()
             .any(|pcm| pcm.len() != 800)
         {
-            return Err(invalid(
-                "native alternate sound output lost its credited PCM identity",
-            ));
+            return Err(invalid("alternate sound output is not 800 samples"));
         }
         let mut cut = 0;
         for write in self.writes.iter() {
@@ -510,9 +500,7 @@ impl NativeSoundPcm {
                 || write.sample_offset > 800
                 || write.sample_offset < cut
             {
-                return Err(invalid(
-                    "native reverb write is outside its ordered source credit",
-                ));
+                return Err(invalid("reverb write out of order or range"));
             }
             cut = write.sample_offset;
         }
@@ -615,7 +603,7 @@ pub trait NativeSoundWork: fmt::Debug + Send + Sync {
     fn snapshot(&self) -> io::Result<Vec<u8>> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "this native sound driver cannot be saved in a snapshot",
+            "sound driver cannot save a snapshot",
         ))
     }
     /// Rebuild a driver saved by [`Self::snapshot`]. Called on the loading
@@ -623,7 +611,7 @@ pub trait NativeSoundWork: fmt::Debug + Send + Sync {
     fn restore_snapshot(&self, _bytes: &[u8]) -> io::Result<Arc<dyn NativeSoundWork>> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "this native sound driver cannot load a snapshot",
+            "sound driver cannot load a snapshot",
         ))
     }
 }
@@ -790,7 +778,7 @@ impl NativeSoundControl {
         let value = self.next_identity;
         self.next_identity = value
             .checked_add(1)
-            .ok_or_else(|| invalid("native sound identity overflow"))?;
+            .ok_or_else(|| invalid("sound id counter overflow"))?;
         Ok(value)
     }
     /// `tick` is the request's Run; a file sound (bank below 0) with
@@ -938,16 +926,12 @@ impl NativeSoundControl {
                     .rows
                     .iter()
                     .position(|row| row.is_some_and(|row| row.admin == *admin))
-                    .ok_or_else(|| {
-                        invalid("SE Play callback has no retained administration row")
-                    })?;
+                    .ok_or_else(|| invalid("SE Play callback matches no row"))?;
                 let row = self
                     .rows
                     .get_mut(index)
                     .and_then(Option::as_mut)
-                    .ok_or_else(|| {
-                        invalid("SE Play callback has no retained administration row")
-                    })?;
+                    .ok_or_else(|| invalid("SE Play callback matches no row"))?;
                 if row.handle.is_some() {
                     return Err(invalid("duplicate SE Play callback"));
                 }
@@ -977,7 +961,7 @@ impl NativeSoundControl {
                             .any(|(expected, actual)| expected.0 != actual.0)
                 }) || rows.len() > SE_QUERY_ROWS
                 {
-                    return Err(invalid("SE completion query has no matching bounded owner"));
+                    return Err(invalid("SE query reply matches no pending query"));
                 }
                 for (admin, playing) in rows {
                     if !playing
@@ -993,7 +977,7 @@ impl NativeSoundControl {
             }
             NativeSoundReceipt::SetReverb { request, accepted } => {
                 if self.reverb_request != Some(*request) {
-                    return Err(invalid("room admission receipt has no owner"));
+                    return Err(invalid("room reverb reply matches no request"));
                 }
                 self.reverb_admitted = *accepted;
                 if !accepted {
@@ -1003,7 +987,7 @@ impl NativeSoundControl {
             }
             NativeSoundReceipt::QueryReverb { request, ready } => {
                 if self.reverb_request != Some(*request) {
-                    return Err(invalid("room completion receipt has no owner"));
+                    return Err(invalid("room reverb query reply matches no request"));
                 }
                 self.reverb_reply = Some(*ready);
             }
@@ -1024,11 +1008,9 @@ impl NativeSoundControl {
                 let transfer = self
                     .bank_transfer
                     .as_mut()
-                    .ok_or_else(|| invalid("bank completion has no retained ReadyData owner"))?;
+                    .ok_or_else(|| invalid("bank load reply without a bank transfer"))?;
                 if transfer.stage != 2 || transfer.source != source {
-                    return Err(invalid(
-                        "bank completion does not match its ReadyData source",
-                    ));
+                    return Err(invalid("bank load reply differs from its transfer"));
                 }
                 transfer.stage = 3;
             }
@@ -1072,7 +1054,7 @@ impl NativeSoundControl {
                 1 if self.reverb_admitted => {
                     let request = self
                         .reverb_request
-                        .ok_or_else(|| invalid("native room query has no admitted request"))?;
+                        .ok_or_else(|| invalid("room reverb query without request"))?;
                     self.room_stage = 2;
                     commands.push(NativeSoundCommand::QueryReverb { request });
                 }
@@ -1088,9 +1070,7 @@ impl NativeSoundControl {
                 }
                 0 | 1 => {}
                 _ => {
-                    return Err(invalid(
-                        "native room substate exceeds the qualified task9 domain",
-                    ));
+                    return Err(invalid("room stage out of range"));
                 }
             }
         }
@@ -1189,7 +1169,7 @@ impl NativeSoundControl {
             || !matches!(self.pending_room, -1 | 0..=15 | 0x100)
             || (self.room != 0xff && self.room > 15)
         {
-            return Err(invalid("native sound administration cursors are invalid"));
+            return Err(invalid("sound administration cursors invalid"));
         }
         for (index, row) in self
             .rows
@@ -1211,9 +1191,7 @@ impl NativeSoundControl {
                     .flatten()
                     .any(|prior| prior.admin == row.admin || prior.native_index == row.native_index)
             {
-                return Err(invalid(
-                    "native sound administration row identities are invalid",
-                ));
+                return Err(invalid("sound administration row invalid"));
             }
         }
         Ok(())

@@ -27,7 +27,7 @@ fn host_aa_plan(
 ) -> Result<lycoris_engine::world::global_visual::CopyPlan, String> {
     let owner = &packet.global_visual;
     if !owner.source_qualified_host_aa() {
-        return Err("host AA picture has no source-qualified compiler".into());
+        return Err("host AA picture: provider or config invalid".into());
     }
     let plan = match owner.main_loop {
         Some(phase) if phase.serial == owner.main_loop_serial => phase.swap_plan,
@@ -53,7 +53,7 @@ fn host_aa_advance(
     if let Some(previous) = previous
         && (previous.tick > picture.tick || (previous.tick == picture.tick && previous != picture))
     {
-        return Err("host AA picture regressed or changed a duplicate prepared identity".into());
+        return Err("host AA picture tick regressed or duplicate changed".into());
     }
     Ok(previous != Some(picture))
 }
@@ -1019,7 +1019,7 @@ impl Presenter {
         } else {
             self.view
                 .as_ref()
-                .ok_or("persistence export has no retained scene owner")?
+                .ok_or("persistence export has no scene view")?
                 .export_persistence_media(&render.device, &render.queue)?
         };
         let media = crate::picture_media::PersistenceDrawMediaState {
@@ -1043,7 +1043,7 @@ impl Presenter {
     ) -> Result<(), String> {
         if !packet.global_visual.source_qualified_host_aa() {
             if self.host_aa.is_some() {
-                return Err("host AA history cannot attach to an unqualified picture".into());
+                return Err("host AA history: picture provider or config invalid".into());
             }
             return Ok(());
         }
@@ -1085,7 +1085,7 @@ impl Presenter {
             .ok_or("host AA executor is unavailable")?;
         if !advance {
             if !pass.initialized() {
-                return Err("duplicate host AA picture lost its retained output".into());
+                return Err("duplicate host AA picture has no output".into());
             }
             return Ok(());
         }
@@ -1882,9 +1882,7 @@ impl Presenter {
         let canvas = packet_canvas(packet, [view.target.width, view.target.height]);
         if pass.frozen != Some(frame.id) {
             if !frame.capture_pending {
-                return Err(
-                    "battle-entry frame was released without its retained outgoing capture".into(),
-                );
+                return Err("battle-entry frame released without outgoing capture".into());
             }
             pass.capture(&render.device, &render.queue, target, frame.id, canvas);
             self.staged_battle_in_media = None;
@@ -2714,7 +2712,9 @@ impl Presenter {
             return Ok(Submission::Buffering);
         }
         if resolved.is_empty() && packet.map.is_none() {
-            self.note("playback.clear-only: selected picture has no visible geometry; using the existing no-map opaque-black renderer clear".to_owned());
+            self.note(
+                "playback.clear-only: picture has no visible geometry; cleared to black".to_owned(),
+            );
         }
         if self.refused_layout == Some(packet.layout) {
             return Ok(Submission::Refused);
@@ -3101,9 +3101,7 @@ impl Presenter {
                 // reached a different picture, is not this picture's history.
                 // Like host AA, the trail starts fresh instead of refusing
                 // the restore.
-                eprintln!(
-                    "load state: restored persistence history does not match this picture; starting the persistence trail fresh"
-                );
+                eprintln!("load state: restored persistence history mismatch; trail restarted");
                 self.staged_persistence_pass = None;
             } else {
                 // A movie may have held an older scene Draw at this CPU cut. The
@@ -3428,7 +3426,7 @@ impl Presenter {
                 self.leave_overlay_out(
                     "overlay.battle-assets-unavailable",
                     packet.tick.0,
-                    "battle overlay compositor has no admitted base assets",
+                    "battle overlay has no base assets",
                 );
             }
             if packet
@@ -3474,7 +3472,7 @@ impl Presenter {
             self.require_camp_asset(
                 packet,
                 "overlay.camp-dictionary-unreadable",
-                "source Friends dictionary page or its Camp cursor texture page is unavailable",
+                "Friends dictionary page or Camp cursor texture unavailable",
             )?;
         }
         let mut composed = match crate::live_message::compose_presented_with_name_asset(
@@ -3552,8 +3550,7 @@ impl Presenter {
                     None => self.leave_overlay_out(
                         "overlay.battle-menu-assets-unavailable",
                         packet.tick.0,
-                        "active battle menus require their prepared names, descriptions and \
-                         face icons",
+                        "battle menu names, descriptions or face icons unavailable",
                     ),
                 }
             }
@@ -3584,8 +3581,7 @@ impl Presenter {
                     None => self.leave_overlay_out(
                         "overlay.battle-results-assets-unavailable",
                         packet.tick.0,
-                        "active battle results require their prepared item, weapon and face \
-                         icons",
+                        "battle results item, weapon or face icons unavailable",
                     ),
                 }
             }
@@ -3704,10 +3700,7 @@ impl Presenter {
                         let code = "overlay.camp-required-source-unreadable";
                         self.fault_once(
                             code,
-                            format!(
-                                "{code}: omitted at tick {}: {error}; the unavailable Camp producer contributes no quad",
-                                packet.tick.0
-                            ),
+                            format!("{code}: omitted at tick {}: {error}", packet.tick.0),
                         );
                     }
                     let mark = overlay_mark(&composed);
@@ -4303,13 +4296,7 @@ impl Presenter {
     /// which froze the screen for as long as the fault lasted. The log counts
     /// every occurrence; the notes keep the first.
     fn leave_overlay_out(&mut self, code: &str, tick: u64, error: impl std::fmt::Display) {
-        self.fault_once(
-            code,
-            format!(
-                "{code}: left out at tick {tick}: {error}; the rest of the picture is drawn \
-                 without it"
-            ),
-        );
+        self.fault_once(code, format!("{code}: left out at tick {tick}: {error}"));
     }
 
     /// [`Self::leave_overlay_out`] for a step that failed part-way: the quads
@@ -4338,11 +4325,7 @@ impl Presenter {
     ) -> Result<(), String> {
         self.fault_once(
             code,
-            format!(
-                "{code}: omitted at tick {}: {detail}; the unavailable Camp producer contributes \
-                 no quad",
-                packet.tick.0
-            ),
+            format!("{code}: omitted at tick {}: {detail}", packet.tick.0),
         );
         Ok(())
     }

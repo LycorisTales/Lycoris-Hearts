@@ -330,7 +330,7 @@ impl BackgroundEnvironment {
             }
             None => {
                 return Err(unsupported(
-                    "animated SAF ambient's current raw quad is not qualified",
+                    "SAF ambient animation: current ambient unknown",
                 ));
             }
         };

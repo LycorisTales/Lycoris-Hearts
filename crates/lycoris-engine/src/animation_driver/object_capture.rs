@@ -298,12 +298,12 @@ impl PoseSnapshot {
                 .find(|entry| (entry.track, entry.channel) == key)
                 .ok_or_else(|| io::Error::other("object-field write has no controller entry"))?;
             if !matches!(write.type_id, 16..=24 | 45..=47) {
-                return Err(io::Error::other("object-field write type unqualified"));
+                return Err(io::Error::other("unsupported object-field write type"));
             }
             let node = match (entry.interface, entry.target) {
                 (ControllerInterface::Absent, _) | (_, ControllerTarget::Absent) => None,
                 (ControllerInterface::Present, ControllerTarget::Node(node)) => Some(node),
-                _ => return Err(io::Error::other("object-field destination unqualified")),
+                _ => return Err(io::Error::other("unsupported object-field destination")),
             };
             if let Some(node) = node {
                 if node >= self.object_fields.len() {

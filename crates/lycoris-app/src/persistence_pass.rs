@@ -322,9 +322,7 @@ impl PersistencePass {
             return Err("the persistence viewport lies outside its presentation target".into());
         }
         if (self.samples > 1) != resolve_view.is_some() {
-            return Err(
-                "the persistence resolve attachment disagrees with the target sample count".into(),
-            );
+            return Err("persistence resolve attachment disagrees with target sample count".into());
         }
         // A restart clears the initialization bit, so the first painted
         // frame after it initialises the history.
@@ -500,7 +498,7 @@ impl PersistencePass {
                     break;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    return Err("the persistence readback receipt disconnected".into());
+                    return Err("persistence readback channel disconnected".into());
                 }
                 Err(mpsc::TryRecvError::Empty) if std::time::Instant::now() < deadline => {
                     std::thread::yield_now();

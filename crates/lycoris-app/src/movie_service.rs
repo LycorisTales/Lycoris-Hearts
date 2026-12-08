@@ -2080,7 +2080,7 @@ impl StreamingMovieSac {
             if length > chunk_end - self.absolute {
                 return Err(MovieFailure {
                     stage: MovieFailureStage::Audio,
-                    message: "movie SAC frame crosses its physical input chunk".to_owned(),
+                    message: "movie SAC frame crosses its input chunk".to_owned(),
                 });
             }
             if available.len() < length {

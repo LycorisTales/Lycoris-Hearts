@@ -48,7 +48,7 @@ impl fmt::Display for PcmError {
         match self {
             Self::PartialLayoutBlock { bytes } => write!(
                 formatter,
-                "movie PCM ends with {bytes} bytes outside a complete 0x1000-byte layout block"
+                "movie PCM has {bytes} bytes past last 0x1000-byte block"
             ),
         }
     }

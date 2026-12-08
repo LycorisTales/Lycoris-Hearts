@@ -113,7 +113,7 @@ impl World {
                 Ok(nodes) => nodes,
                 Err(gap) => {
                     return Ok(Destinations::Unqualified(format!(
-                        "AutoRate ordinal{} class{}/{} unqualified",
+                        "AutoRate ordinal{} class{}/{} unsupported",
                         gap.ordinal, gap.category, gap.node_type
                     )));
                 }

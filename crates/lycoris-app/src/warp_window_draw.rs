@@ -373,7 +373,7 @@ pub fn draw(
             )?;
         }
     } else if !warp.points.is_empty() {
-        diagnostics.push(format!("[overlay.warp-region-icon-pending] region {region} has {} admitted points, but its map-display icon owner is not qualified", warp.points.len()));
+        diagnostics.push(format!("[overlay.warp-region-icon-pending] region {region} has {} points; map-display icons not drawn", warp.points.len()));
     }
     if let Some(base) = &warp.base {
         draw_map_camp_marks(items, images, source, warp.region, base, diagnostics)?;
@@ -420,7 +420,7 @@ pub fn draw(
         )?;
     }
     diagnostics.push(format!(
-        "[overlay.warp-source] region {region}, PAF5 map {}, {} admitted points, {} quads",
+        "[overlay.warp-source] region {region}, PAF5 map {}, {} points, {} quads",
         MAP_MEMBERS[region],
         warp.points.len(),
         items.len() - before

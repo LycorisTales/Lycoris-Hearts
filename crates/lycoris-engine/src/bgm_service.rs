@@ -219,24 +219,24 @@ pub struct BgmCreditSpan {
 impl BgmCreditSpan {
     pub fn credit(self, index: u32) -> io::Result<BgmClockCredit> {
         if index >= self.count || self.count == 0 {
-            return Err(invalid("BGM credit span index exceeds its admitted count"));
+            return Err(invalid("music clock span index out of range"));
         }
         Ok(BgmClockCredit {
             serial: self
                 .first_serial
                 .checked_add(u64::from(index))
-                .ok_or_else(|| invalid("BGM credit serial overflow"))?,
+                .ok_or_else(|| invalid("music clock step counter overflow"))?,
             ee_tick: match self.kind {
                 BgmCreditKind::BeforeRun => self
                     .first_tick
                     .checked_add(u64::from(index))
-                    .ok_or_else(|| invalid("BGM credit tick overflow"))?,
+                    .ok_or_else(|| invalid("music clock tick counter overflow"))?,
                 BgmCreditKind::Held => self.first_tick,
             },
             iop_frame: self
                 .first_iop_frame
                 .checked_add(u64::from(index))
-                .ok_or_else(|| invalid("BGM IOP ordinal overflow"))?,
+                .ok_or_else(|| invalid("music IOP ordinal overflow"))?,
             kind: self.kind,
             dma_frames: BGM_DMA_FRAMES_PER_CREDIT,
         })
@@ -258,12 +258,12 @@ impl BgmClockState {
             serial: self
                 .accepted_serial
                 .checked_add(1)
-                .ok_or_else(|| invalid("BGM clock serial overflow"))?,
+                .ok_or_else(|| invalid("music clock serial overflow"))?,
             ee_tick,
             iop_frame: self
                 .iop_frame
                 .checked_add(1)
-                .ok_or_else(|| invalid("BGM IOP clock overflow"))?,
+                .ok_or_else(|| invalid("music IOP clock overflow"))?,
             kind,
             dma_frames: BGM_DMA_FRAMES_PER_CREDIT,
         };
@@ -277,14 +277,12 @@ impl BgmClockState {
             || Some(credit.iop_frame) != self.iop_frame.checked_add(1)
             || credit.dma_frames != BGM_DMA_FRAMES_PER_CREDIT
         {
-            return Err(invalid(
-                "BGM clock credit is stale, skipped or incompatible",
-            ));
+            return Err(invalid("music clock step out of sequence"));
         }
         let held_at_tick = match credit.kind {
             BgmCreditKind::BeforeRun => {
                 if Some(credit.ee_tick) != self.ee_tick.checked_add(1) {
-                    return Err(invalid("BGM ordinary credit must name the next Run"));
+                    return Err(invalid("music clock step not for next frame"));
                 }
                 0
             }
@@ -293,11 +291,11 @@ impl BgmClockState {
             // only the counter's width bounds it.
             BgmCreditKind::Held => {
                 if credit.ee_tick != self.ee_tick {
-                    return Err(invalid("BGM held credit names another Run"));
+                    return Err(invalid("held music clock step for another frame"));
                 }
                 self.held_at_tick
                     .checked_add(1)
-                    .ok_or_else(|| invalid("BGM held credit count overflow"))?
+                    .ok_or_else(|| invalid("held music clock step counter overflow"))?
             }
         };
         Ok(Self {
@@ -314,7 +312,7 @@ impl BgmClockState {
         let last = span
             .count
             .checked_sub(1)
-            .ok_or_else(|| invalid("BGM credit span has an invalid count"))?;
+            .ok_or_else(|| invalid("music clock span empty"))?;
         let first = self.accepted(span.credit(0)?)?;
         let end = span.credit(last)?;
         Ok(Self {
@@ -326,7 +324,7 @@ impl BgmClockState {
                 BgmCreditKind::Held => first
                     .held_at_tick
                     .checked_add(last)
-                    .ok_or_else(|| invalid("BGM held credit count overflow"))?,
+                    .ok_or_else(|| invalid("held music clock step counter overflow"))?,
             },
         })
     }
@@ -374,17 +372,17 @@ impl BgmCreditJournal {
         target_tick: u64,
     ) -> io::Result<Self> {
         if spans.len() > MAX_BGM_CREDIT_SPANS {
-            return Err(invalid("BGM credit journal exceeds its span bound"));
+            return Err(invalid("music clock journal too long"));
         }
         if base.ee_tick > target_tick {
-            return Err(invalid("BGM credit journal base exceeds the replay target"));
+            return Err(invalid("music clock journal starts after replay target"));
         }
         let mut journal = Self::starting_at(base);
         // One check per span, so a multi-hour session restores in O(spans).
         for span in spans {
             let next = journal.clock.accepted_span(span)?;
             if next.ee_tick > target_tick {
-                return Err(invalid("BGM credit exceeds the replay target"));
+                return Err(invalid("music clock step past replay target"));
             }
             journal.append(span)?;
             journal.clock = next;
@@ -454,7 +452,7 @@ impl BgmCreditJournal {
             return Ok(());
         }
         if serial > self.clock.accepted_serial {
-            return Err(invalid("BGM journal forget point exceeds its accepted cut"));
+            return Err(invalid("music journal forget point ahead of clock"));
         }
         let base = self.through(serial)?.clock;
         self.spans = spans_after(&self.spans, serial)?;
@@ -475,10 +473,10 @@ impl BgmCreditJournal {
     /// Fork at an exact accepted service cut, retaining pre-target held work.
     pub fn through(&self, serial: u64) -> io::Result<Self> {
         if serial > self.clock.accepted_serial {
-            return Err(invalid("BGM fork is beyond retained clock history"));
+            return Err(invalid("music fork point ahead of clock history"));
         }
         if serial < self.base.accepted_serial {
-            return Err(invalid("BGM fork precedes retained clock history"));
+            return Err(invalid("music fork point before clock history"));
         }
         let mut spans = Vec::new();
         for span in &self.spans {
@@ -796,16 +794,12 @@ impl BgmFrozenCut {
             || self.control.last_receipt != self.consumed_receipt
             || self.last_operation_serial >= self.control.next_serial
         {
-            return Err(invalid(
-                "BGM cut clock, controller, source or retained cursor mismatch",
-            ));
+            return Err(invalid("saved music state inconsistent"));
         }
         if self.work.sound.as_ref().map(|sound| sound.profile())
             != self.control.sound.as_ref().map(|sound| &sound.profile)
         {
-            return Err(invalid(
-                "native sound source and EE control have different qualification",
-            ));
+            return Err(invalid("sound source and control profiles differ"));
         }
         let mut command_serial = 0;
         for command in &self.pending_commands {
@@ -816,7 +810,7 @@ impl BgmFrozenCut {
                 || command.boundary.service_serial > self.work.last_boundary.service_serial
                 || command.boundary.iop_frame > self.clock.iop_frame
             {
-                return Err(invalid("BGM cut retains an out-of-order or future command"));
+                return Err(invalid("saved music command out of order or future"));
             }
             command_serial = command.serial;
         }
@@ -825,7 +819,7 @@ impl BgmFrozenCut {
             if receipt.serial
                 != receipt_serial
                     .checked_add(1)
-                    .ok_or_else(|| invalid("BGM receipt cursor overflow"))?
+                    .ok_or_else(|| invalid("music confirmation counter overflow"))?
                 || receipt.boundary.service_serial > self.work.last_boundary.service_serial
                 || receipt.boundary.ee_tick > self.clock.ee_tick
                 || receipt.boundary.iop_frame > self.clock.iop_frame
@@ -833,22 +827,18 @@ impl BgmFrozenCut {
                     .command_serial
                     .is_some_and(|serial| serial == 0 || serial > self.last_operation_serial)
             {
-                return Err(invalid(
-                    "BGM cut retains a skipped or future source callback",
-                ));
+                return Err(invalid("saved music callback skipped or future"));
             }
             receipt_serial = receipt.serial;
         }
         if receipt_serial.checked_add(1) != Some(self.work.next_receipt_serial) {
-            return Err(invalid("BGM cut lost an unconsumed source callback"));
+            return Err(invalid("saved music callback missing"));
         }
         let mut music = 0;
         for admission in &self.prepared {
             admission.validate()?;
             if admission.descriptor.music <= music {
-                return Err(invalid(
-                    "BGM cut eligible source identities are unordered or duplicated",
-                ));
+                return Err(invalid("saved music sources unordered or duplicated"));
             }
             music = admission.descriptor.music;
         }
@@ -857,13 +847,9 @@ impl BgmFrozenCut {
                 .prepared
                 .iter()
                 .find(|admission| admission.descriptor.music == owner.descriptor.music)
-                .ok_or_else(|| {
-                    invalid("BGM cut current source lost its eligible immutable admission")
-                })?;
+                .ok_or_else(|| invalid("saved current music source not prepared"))?;
             if descriptor_digest(&admission.descriptor) != descriptor_digest(&owner.descriptor) {
-                return Err(invalid(
-                    "BGM cut current source eligibility identity differs",
-                ));
+                return Err(invalid("saved current music source differs from prepared"));
             }
             admission.work.validate_checkpoint(&owner.checkpoint)?;
         }
@@ -871,9 +857,7 @@ impl BgmFrozenCut {
             if !self.prepared.iter().any(|admission| {
                 descriptor_digest(&admission.descriptor) == descriptor_digest(&owner.descriptor)
             }) {
-                return Err(invalid(
-                    "BGM cut retained producer lost its eligible immutable admission",
-                ));
+                return Err(invalid("saved pushed music source not prepared"));
             }
         }
         validate_delivery(&self.held_batches, self.clock.accepted_serial)?;
@@ -916,7 +900,7 @@ pub trait BgmServicePort: Send + Sync {
     ) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "native sound bank has no source service",
+            "sound bank bind unsupported",
         ))
     }
     fn sound_demands(&self) -> io::Result<Vec<crate::native_sound::NativeSePlay>> {
@@ -940,7 +924,7 @@ pub trait BgmServicePort: Send + Sync {
     fn restore_snapshot(&self, _saved: BgmFrozenCut, _attachment: u64) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "BGM service cannot restore a session snapshot",
+            "music service cannot restore session snapshot",
         ))
     }
     /// Drop journal history at or before `serial` (memory bound). Later
@@ -948,7 +932,7 @@ pub trait BgmServicePort: Send + Sync {
     fn forget_journal_before(&self, _serial: u64) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "BGM service keeps no bounded clock journal",
+            "music service keeps no clock journal",
         ))
     }
     fn cut(&self) -> io::Result<BgmServiceCut>;
@@ -962,7 +946,7 @@ pub trait BgmServicePort: Send + Sync {
     fn rebind_delivery(&self, _attachment: u64) -> io::Result<Option<BgmDeliveryRebind>> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "BGM service has no physical delivery rebind",
+            "music output reconnect unsupported",
         ))
     }
 }
@@ -1132,9 +1116,7 @@ impl BgmService {
         if let Some(sound) = &sound {
             sound.validate()?;
             if sound.iop_frame() != 0 {
-                return Err(invalid(
-                    "native sound service must start at its cold IOP cut",
-                ));
+                return Err(invalid("sound service not at IOP frame 0"));
             }
             controller
                 .install_sound(sound.profile().clone())
@@ -1174,7 +1156,7 @@ impl BgmService {
     fn lock(&self) -> io::Result<MutexGuard<'_, BgmLedger>> {
         self.ledger
             .lock()
-            .map_err(|_| io::Error::other("BGM service ledger lock is poisoned"))
+            .map_err(|_| io::Error::other("music service lock poisoned"))
     }
 
     fn begin_job(&self, credit: BgmClockCredit, staged: bool) -> io::Result<BgmJob> {
@@ -1189,13 +1171,11 @@ impl BgmService {
         {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "BGM source admission is closed or leased",
+                "music service busy or paused",
             ));
         }
         if staged != (credit.kind == BgmCreditKind::BeforeRun) {
-            return Err(invalid(
-                "ordinary BGM credits must be staged with their Run",
-            ));
+            return Err(invalid("music clock step kind and staging differ"));
         }
         check_journal_push(&ledger.journal, credit)?;
         let head = BgmCheckedPredecessor::lease(Arc::clone(&ledger.head));
@@ -1207,7 +1187,7 @@ impl BgmService {
         ledger.next_lease = ledger
             .next_lease
             .checked_add(1)
-            .ok_or_else(|| invalid("BGM lease ordinal overflow"))?;
+            .ok_or_else(|| invalid("music job counter overflow"))?;
         let prepared = if staged {
             ledger.pending_prepared.as_ref().unwrap_or(&ledger.prepared)
         } else {
@@ -1259,17 +1239,11 @@ impl BgmService {
                     .sum::<usize>()
                     > budget.max_output_bytes
             {
-                return Err(invalid(
-                    "BGM source job exceeded its lease, profile or output budget",
-                ));
+                return Err(invalid("music job result invalid or over budget"));
             }
             Ok(step)
         }));
-        let result = result.unwrap_or_else(|_| {
-            Err(io::Error::other(
-                "BGM finite source job panicked; last complete head retained",
-            ))
-        });
+        let result = result.unwrap_or_else(|_| Err(io::Error::other("music job panicked")));
         if let Some(cost) = &mut cost {
             cost.mark();
         }
@@ -1295,32 +1269,26 @@ impl BgmService {
                 ledger.in_flight = None;
             }
             self.joined.notify_all();
-            return Err(invalid(
-                "BGM source completion no longer owns its predecessor lease",
-            ));
+            return Err(invalid("music job result stale"));
         }
         ledger.in_flight = None;
         let completed = (|| {
             let step = result?;
             if ledger.callbacks.len() + step.receipts.len() > MAX_BGM_CALLBACKS {
-                return Err(invalid(
-                    "BGM unconsumed callback debt exceeds its retained bound",
-                ));
+                return Err(invalid("music callback queue full"));
             }
             let expected_first = ledger.head.next_receipt_serial;
             let mut serial = expected_first;
             for receipt in &step.receipts {
                 if receipt.serial != serial {
-                    return Err(invalid(
-                        "BGM source callback sequence skipped or duplicated",
-                    ));
+                    return Err(invalid("music source callback skipped or duplicated"));
                 }
                 serial = serial
                     .checked_add(1)
-                    .ok_or_else(|| invalid("BGM callback ordinal overflow"))?;
+                    .ok_or_else(|| invalid("music callback ordinal overflow"))?;
             }
             if step.next.next_receipt_serial != serial {
-                return Err(invalid("BGM source completion lost a generated callback"));
+                return Err(invalid("music source completion lost callback"));
             }
             if step.next.last_command_serial < ledger.head.last_command_serial
                 || step.next.last_command_serial
@@ -1329,9 +1297,7 @@ impl BgmService {
                         .last()
                         .map_or(ledger.head.last_command_serial, |row| row.serial)
             {
-                return Err(invalid(
-                    "BGM source completion consumed commands outside its retained FIFO",
-                ));
+                return Err(invalid("music job consumed commands outside its queue"));
             }
             let remaining: Vec<_> = job
                 .commands
@@ -1440,20 +1406,20 @@ impl BgmService {
     ) -> io::Result<()> {
         saved.validate()?;
         if saved.work.profile != self.profile {
-            return Err(invalid("BGM restore init profile differs"));
+            return Err(invalid("music restore init profile differs"));
         }
         if supplied_journal
             .as_ref()
             .is_some_and(|journal| journal.clock() != saved.clock)
         {
             return Err(invalid(
-                "BGM restore supplied journal does not name the saved exact clock cut",
+                "music restore: journal clock differs from saved state",
             ));
         }
         let mut ledger = self.lock()?;
         if !ledger.frozen || ledger.in_flight.is_some() || attachment <= ledger.attachment {
             return Err(invalid(
-                "BGM restore requires a joined barrier and a newer external attachment",
+                "music restore: service running or connection not newer",
             ));
         }
         let journal = match supplied_journal {
@@ -1462,7 +1428,7 @@ impl BgmService {
         };
         if journal.clock() != saved.clock {
             return Err(invalid(
-                "BGM restore has no exact retained/reconstructed clock prefix",
+                "music restore: clock history differs from saved state",
             ));
         }
         // A public saved work value can have changed since it was captured.
@@ -1506,7 +1472,7 @@ impl BgmServicePort for BgmService {
         if !ledger.frozen || ledger.in_flight.is_some() || ledger.staged.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "BGM source eligibility binds only at a joined preparation barrier",
+                "music source bind while service busy",
             ));
         }
         let tentative = ledger.barrier == Some(BgmBarrierKind::Run);
@@ -1514,9 +1480,7 @@ impl BgmServicePort for BgmService {
             && !(ledger.journal.clock().accepted_serial == 0
                 && ledger.barrier == Some(BgmBarrierKind::Checkpoint))
         {
-            return Err(invalid(
-                "BGM new source eligibility requires a Run candidate or initial qualified checkpoint",
-            ));
+            return Err(invalid("music source bind outside a frame boundary"));
         }
         let mut prepared = if tentative {
             ledger
@@ -1530,9 +1494,7 @@ impl BgmServicePort for BgmService {
         let music = admission.descriptor.music;
         if let Some(old) = prepared.get(&music) {
             if descriptor_digest(&old.descriptor) != descriptor_digest(&admission.descriptor) {
-                return Err(invalid(
-                    "BGM immutable preparation conflicts with its bound catalog/source identity",
-                ));
+                return Err(invalid("music source conflicts with bound source"));
             }
             return Ok(());
         }
@@ -1546,9 +1508,7 @@ impl BgmServicePort for BgmService {
             if descriptor.music == music
                 && descriptor_digest(descriptor) != descriptor_digest(&admission.descriptor)
             {
-                return Err(invalid(
-                    "BGM preparation conflicts with a retained source incarnation",
-                ));
+                return Err(invalid("music source conflicts with playing source"));
             }
         }
         if prepared.len() >= usize::from(self.profile.prepared_capacity) {
@@ -1563,9 +1523,7 @@ impl BgmServicePort for BgmService {
                 .keys()
                 .find(|key| !pinned.contains(key))
                 .copied()
-                .ok_or_else(|| {
-                    invalid("BGM immutable source cache has no unused qualified slot")
-                })?;
+                .ok_or_else(|| invalid("music source cache full"))?;
             prepared.remove(&evict);
         }
         prepared.insert(music, admission);
@@ -1604,14 +1562,10 @@ impl BgmServicePort for BgmService {
             || ledger.barrier != Some(BgmBarrierKind::Run)
             || ledger.head.sound.is_none()
         {
-            return Err(invalid(
-                "native sound bank binds only to a joined qualified Run candidate",
-            ));
+            return Err(invalid("sound bank bind outside a frame boundary"));
         }
         if ledger.pending_sound_banks.len() >= 64 {
-            return Err(invalid(
-                "native sound bank preparation exceeds its bounded list",
-            ));
+            return Err(invalid("sound bank queue full"));
         }
         if let Some(old) = ledger.pending_sound_banks.iter().find(|old| {
             old.slot == admission.slot && old.alias == admission.alias && old.kind == admission.kind
@@ -1633,9 +1587,7 @@ impl BgmServicePort for BgmService {
                     .zip(&admission.alternates)
                     .all(|(old, new)| same_vocal(old, new))
             {
-                return Err(invalid(
-                    "native sound preparation conflicts with an admitted source",
-                ));
+                return Err(invalid("sound bank conflicts with pending bank"));
             }
             return Ok(());
         }
@@ -1700,7 +1652,7 @@ impl BgmServicePort for BgmService {
 
     fn admit_credit(&self, credit: BgmClockCredit) -> io::Result<()> {
         if credit.kind != BgmCreditKind::Held {
-            return Err(invalid("BeforeRun BGM admission requires stage_before_run"));
+            return Err(invalid("frame music clock step not staged"));
         }
         self.run_credit(credit, false).map(|_| ())
     }
@@ -1739,7 +1691,7 @@ impl BgmServicePort for BgmService {
             ledger = self
                 .joined
                 .wait(ledger)
-                .map_err(|_| io::Error::other("BGM source barrier lock is poisoned"))?;
+                .map_err(|_| io::Error::other("music service lock poisoned"))?;
         }
         // A failed job has no accepted credit. Save still owns the last good
         // numeric head and a named fault, so diagnostic capture remains usable.
@@ -1748,7 +1700,7 @@ impl BgmServicePort for BgmService {
 
     fn stage_before_run(&self, credit: BgmClockCredit) -> io::Result<BgmStagedRun> {
         self.run_credit(credit, true)?
-            .ok_or_else(|| invalid("BGM ordinary job did not retain its staged candidate"))
+            .ok_or_else(|| invalid("music frame job staged nothing"))
     }
 
     fn commit_run(&self, commit: BgmRunCommit) -> io::Result<BgmRunCommitted> {
@@ -1758,9 +1710,7 @@ impl BgmServicePort for BgmService {
             .map_err(|error| invalid(&error.to_string()))?;
         let mut ledger = self.lock()?;
         if !ledger.frozen || ledger.in_flight.is_some() || ledger.cut() != commit.from {
-            return Err(invalid(
-                "BGM Run commit does not own its frozen accepted predecessor",
-            ));
+            return Err(invalid("music frame apply from stale state"));
         }
         if let Some(failure) = ledger.logical_failure() {
             return Err(invalid(&failure));
@@ -1768,16 +1718,14 @@ impl BgmServicePort for BgmService {
         let staged = ledger
             .staged
             .as_ref()
-            .ok_or_else(|| invalid("BGM Run commit has no staged ordinary credit"))?;
+            .ok_or_else(|| invalid("music frame not staged"))?;
         if staged.from != commit.from
             || staged.credit.ee_tick != commit.ee_tick
             || commit.controller.profile != self.profile
             || !commit.controller.commands.is_empty()
             || !commit.controller.effects.is_empty()
         {
-            return Err(invalid(
-                "BGM Run commit differs from its staged tick/profile or drained control step",
-            ));
+            return Err(invalid("music frame apply differs from staged frame"));
         }
         let consumed = if commit.consumed_receipt == 0 && staged.callbacks.is_empty() {
             ledger.consumed_receipt
@@ -1789,15 +1737,11 @@ impl BgmServicePort for BgmService {
             || consumed != last_receipt
             || commit.controller.last_receipt != consumed
         {
-            return Err(invalid(
-                "BGM Run commit lost or invented a consumed callback cursor",
-            ));
+            return Err(invalid("music frame apply: callback cursor mismatch"));
         }
         let next_operation = validate_run_commands(&commit, &ledger, staged)?;
         if staged.pending_commands.len() + commit.commands.len() > MAX_BGM_COMMANDS {
-            return Err(invalid(
-                "BGM Run would exceed the retained ordered source command queue",
-            ));
+            return Err(invalid("music command queue full"));
         }
         let candidate = staged.clone();
         check_journal_push(&ledger.journal, candidate.credit)?;
@@ -1848,9 +1792,7 @@ impl BgmServicePort for BgmService {
                 .as_ref()
                 .is_some_and(|staged| staged.from != from)
         {
-            return Err(invalid(
-                "BGM Run abort does not own its accepted frozen predecessor",
-            ));
+            return Err(invalid("music frame abort from stale state"));
         }
         ledger.staged = None;
         ledger.pending_prepared = None;
@@ -1866,9 +1808,7 @@ impl BgmServicePort for BgmService {
             || ledger.pending_prepared.is_some()
             || !ledger.pending_sound_banks.is_empty()
         {
-            return Err(invalid(
-                "BGM resume cursor is stale or a Run candidate still owns admission",
-            ));
+            return Err(invalid("music resume: stale state or frame still staged"));
         }
         if let Some(failure) = ledger.logical_failure() {
             return Err(invalid(&failure));
@@ -1895,12 +1835,10 @@ impl BgmServicePort for BgmService {
     fn journal_through(&self, serial: u64) -> io::Result<Vec<BgmCreditSpan>> {
         let ledger = self.lock()?;
         if serial > ledger.journal.clock().accepted_serial {
-            return Err(invalid("BGM journal request exceeds its accepted cut"));
+            return Err(invalid("music journal request ahead of clock"));
         }
         if serial < ledger.journal.base().accepted_serial {
-            return Err(invalid(
-                "BGM journal request precedes its retained clock history",
-            ));
+            return Err(invalid("music journal request before clock history"));
         }
         let mut spans = Vec::new();
         for span in ledger.journal.spans() {
@@ -1973,7 +1911,7 @@ impl BgmServicePort for BgmService {
         let mut ledger = self.lock()?;
         if ack.session_generation != ledger.attachment {
             return Err(invalid(
-                "BGM delivery acknowledgement belongs to an obsolete attachment",
+                "music delivery acknowledgement from old connection",
             ));
         }
         if ack.disposition == BgmBatchDisposition::Duplicate
@@ -1984,16 +1922,14 @@ impl BgmServicePort for BgmService {
         let front = ledger
             .held_batches
             .front()
-            .ok_or_else(|| invalid("BGM delivery acknowledgement has no retained batch"))?;
+            .ok_or_else(|| invalid("music delivery acknowledgement with empty queue"))?;
         if front.service_serial != ack.service_serial {
-            return Err(invalid(
-                "BGM delivery acknowledgement skipped the retained front",
-            ));
+            return Err(invalid("music delivery acknowledgement out of order"));
         }
         let batch = ledger
             .held_batches
             .pop_front()
-            .expect("validated retained front");
+            .expect("queue front checked above");
         if ack.disposition == BgmBatchDisposition::DeliveryOverrun {
             match &mut ledger.delivery_overrun {
                 Some(gap) => gap.include(&batch),
@@ -2011,9 +1947,7 @@ impl BgmServicePort for BgmService {
     fn rebind_delivery(&self, attachment: u64) -> io::Result<Option<BgmDeliveryRebind>> {
         let mut ledger = self.lock()?;
         if attachment <= ledger.attachment {
-            return Err(invalid(
-                "BGM delivery rebind requires a newer external attachment",
-            ));
+            return Err(invalid("music output reconnect: connection not newer"));
         }
         if ledger.frozen
             || ledger.in_flight.is_some()
@@ -2063,7 +1997,7 @@ fn spans_after(spans: &[BgmCreditSpan], serial: u64) -> io::Result<Vec<BgmCredit
             continue;
         }
         let skip = u32::try_from(serial + 1 - span.first_serial)
-            .map_err(|_| invalid("BGM credit span split exceeds its count"))?;
+            .map_err(|_| invalid("music clock span split out of range"))?;
         let start = span.credit(skip)?;
         kept.push(BgmCreditSpan {
             first_serial: start.serial,
@@ -2091,14 +2025,12 @@ fn validate_run_commands(
     staged: &BgmStagedCandidate,
 ) -> io::Result<u64> {
     if commit.commands.len() > MAX_BGM_COMMANDS || commit.effects.len() > MAX_BGM_EFFECTS {
-        return Err(invalid(
-            "BGM Run control step exceeds its command/effect bound",
-        ));
+        return Err(invalid("music frame has too many commands or effects"));
     }
     let mut command_cursor = ledger.last_operation_serial;
     for row in commit.commands.iter() {
         if row.serial <= command_cursor {
-            return Err(invalid("BGM Run command serial is stale or unordered"));
+            return Err(invalid("music frame command serial stale or unordered"));
         }
         validate_operation_boundary(
             row.boundary,
@@ -2111,7 +2043,7 @@ fn validate_run_commands(
     let mut effect_cursor = ledger.last_operation_serial;
     for row in commit.effects.iter() {
         if row.effect_serial <= effect_cursor {
-            return Err(invalid("BGM Run effect serial is stale or unordered"));
+            return Err(invalid("music frame effect serial stale or unordered"));
         }
         validate_operation_boundary(
             row.boundary,
@@ -2129,9 +2061,7 @@ fn validate_run_commands(
         .collect();
     serials.sort_unstable();
     if serials.windows(2).any(|pair| pair[0] == pair[1]) {
-        return Err(invalid(
-            "BGM command/effect interleaved serial was duplicated",
-        ));
+        return Err(invalid("music command/effect serial duplicated"));
     }
     let last = serials
         .last()
@@ -2140,9 +2070,7 @@ fn validate_run_commands(
     if commit.controller.next_serial <= last
         || commit.controller.next_serial < ledger.control.next_serial
     {
-        return Err(invalid(
-            "BGM controller operation cursor moved backwards or lost an emitted operation",
-        ));
+        return Err(invalid("music controller serial went backwards or skipped"));
     }
     Ok(last)
 }
@@ -2162,9 +2090,7 @@ fn validate_operation_boundary(
         || boundary.service_serial > source.service_serial
         || origin.session == 0
     {
-        return Err(invalid(
-            "BGM operation does not belong to its represented Run/source boundary",
-        ));
+        return Err(invalid("music operation outside its frame"));
     }
     Ok(())
 }
@@ -2193,23 +2119,19 @@ fn validate_delivery(batches: &VecDeque<BgmCommittedBatch>, accepted: u64) -> io
             .sum::<usize>()
             > MAX_BGM_DELIVERY_PCM_BYTES
     {
-        return Err(invalid(
-            "BGM cut physical outbox exceeds its fixed transport bound",
-        ));
+        return Err(invalid("saved music output queue too large"));
     }
     let mut serial = 0;
     for batch in batches {
         if batch.service_serial <= serial || batch.service_serial > accepted {
             return Err(invalid(
-                "BGM cut physical outbox is unordered or exceeds the accepted clock",
+                "saved music output queue unordered or ahead of clock",
             ));
         }
         for span in batch.output.iter() {
             span.validate()?;
             if span.ee_tick != batch.ee_tick || span.service_serial != batch.service_serial {
-                return Err(invalid(
-                    "BGM physical batch output belongs to another credit",
-                ));
+                return Err(invalid("music output batch from another clock step"));
             }
         }
         if let Some(output) = &batch.sound_output {
@@ -2219,7 +2141,7 @@ fn validate_delivery(batches: &VecDeque<BgmCommittedBatch>, accepted: u64) -> io
                 || batch.control.sound.is_none()
             {
                 return Err(invalid(
-                    "native sound physical batch belongs to another credit or owner",
+                    "sound output batch: wrong clock step or no sound state",
                 ));
             }
         }

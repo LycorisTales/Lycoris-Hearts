@@ -824,7 +824,7 @@ fn plan(
                     .get(item)
                     .ok_or_else(|| other("ordered Alpha draw has no camera owner"))?;
                 if paint.screen_locked && scene.sub_camera.is_none() {
-                    return Err(other("ordered Alpha SubCamera receipt is absent"));
+                    return Err(other("ordered Alpha draw has no SubCamera"));
                 }
             }
             // A run of records with no surviving indices (wholly clipped)

@@ -63,7 +63,7 @@ impl SourceAssets {
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::Unsupported,
-                "parent-link controller has no retained entries",
+                "parent-link controller entries missing",
             )
         })?;
         let mut parents = vec![None; model.layout.nodes.len()];
@@ -154,7 +154,7 @@ impl SourceAssets {
             let ControllerTarget::Node(node) = entry.target else {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
-                    "parent-link target is not a qualified hierarchy node",
+                    "parent-link target is not a hierarchy node",
                 ));
             };
             let mut parent_at = |time| -> io::Result<Option<usize>> {

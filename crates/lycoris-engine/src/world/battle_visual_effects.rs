@@ -2297,7 +2297,7 @@ impl World {
                     // so the saved lasting word is zero for these owned marks.
                     if actor.animation.field_lasting.is_some() {
                         return Err(unsupported(
-                            "StopHitmark saved native direct motion is unqualified",
+                            "StopHitmark with saved lasting motion unsupported",
                         ));
                     }
                     let request = actor.anim.running().or_else(|| actor.anim.next_parked());

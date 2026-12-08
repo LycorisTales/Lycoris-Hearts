@@ -802,9 +802,7 @@ impl super::World {
         let paused = self
             .script_pause
             .pause_mask(self.native_pause_gate())
-            .ok_or_else(|| {
-                io::Error::other("P24 effect Run requires qualified native pause admission")
-            })?
+            .ok_or_else(|| io::Error::other("P24 effect Run: pause state unknown"))?
             != 0;
         if flags.get(220) {
             return Err(io::Error::other(
@@ -1069,7 +1067,7 @@ impl super::World {
             .as_mut()
             .and_then(|manager| manager.owners.get_mut(owner))
             .and_then(|owner| owner.elements.get_mut(element))
-            .ok_or_else(|| io::Error::other("field SE callback lost its retained element"))
+            .ok_or_else(|| io::Error::other("field SE callback element missing"))
     }
 
     /// Field runtime[1] is the selected-element pointer represented by

@@ -1037,7 +1037,7 @@ impl LoadingService {
                     service.close(&error.to_string());
                 }
                 let reason = format!(
-                    "the loading service could not open the game source {}: {error}",
+                    "loading service could not open game source {}: {error}",
                     game_path.display()
                 );
                 eprintln!("loading.source-unavailable: {reason}");
@@ -1771,7 +1771,7 @@ impl PackageResolver {
                 )?);
                 self.centre
                     .as_mut()
-                    .ok_or_else(|| io::Error::other("the datacenter index could not be retained"))?
+                    .ok_or_else(|| io::Error::other("datacenter index missing after load"))?
             }
         };
 
@@ -3501,9 +3501,8 @@ impl Picture {
                     }
                 }
 
-                let (pose, pose_notes) = match scene
-                    .prepared
-                    .map_pose_with_objects_and_root_at_frame(
+                let (pose, pose_notes) =
+                    match scene.prepared.map_pose_with_objects_and_root_at_frame(
                         phases.background,
                         animation_frame,
                         &snapshot.map.object_animation.frames,
@@ -3512,23 +3511,23 @@ impl Picture {
                             .root_position_before_animation
                             .map(|root| (root.node, root.position)),
                     ) {
-                    Ok(Some(pose)) => {
-                        let note = pose.summary();
-                        (
-                            Some(std::sync::Arc::new(pose)),
-                            vec![format!("picture: {note}")],
-                        )
-                    }
-                    Ok(None) => (None, Vec::new()),
-                    Err(error) => (
-                        None,
-                        vec![format!(
-                            "picture: the map animation pose could not be sampled at frame {} ({error}), so the map tree composes from create tree's authored channels",
-                            animation_frame
-                                .map_or_else(|| "none".to_owned(), |frame| format!("{frame}")),
-                        )],
-                    ),
-                };
+                        Ok(Some(pose)) => {
+                            let note = pose.summary();
+                            (
+                                Some(std::sync::Arc::new(pose)),
+                                vec![format!("picture: {note}")],
+                            )
+                        }
+                        Ok(None) => (None, Vec::new()),
+                        Err(error) => (
+                            None,
+                            vec![format!(
+                                "picture: map animation pose not sampled at frame {} ({error})",
+                                animation_frame
+                                    .map_or_else(|| "none".to_owned(), |frame| format!("{frame}")),
+                            )],
+                        ),
+                    };
                 // Wave modifiers write the tree's vertices every Run, so a map
                 // with any keeps a live pose even without a slot-4 animation.
                 let mut pose_notes = pose_notes;
@@ -3542,7 +3541,7 @@ impl Picture {
                                 Ok(()) => (Some(std::sync::Arc::new(sampled)), None),
                                 Err(error) => {
                                     pose_notes.push(format!(
-                                        "picture: the map's wave modifier grids could not be attached ({error})"
+                                        "picture: map wave modifier grids not attached ({error})"
                                     ));
                                     (Some(std::sync::Arc::new(sampled)), None)
                                 }
@@ -3554,7 +3553,7 @@ impl Picture {
                                 Ok(()) => (None, Some(std::sync::Arc::new(stored))),
                                 Err(error) => {
                                     pose_notes.push(format!(
-                                        "picture: the map's wave modifier grids could not be attached ({error})"
+                                        "picture: map wave modifier grids not attached ({error})"
                                     ));
                                     (None, None)
                                 }
@@ -3585,7 +3584,7 @@ impl Picture {
                             Ok(turned) => turned,
                             Err(error) => {
                                 pose_notes.push(format!(
-                                    "picture: the map's billboard nodes could not be turned to the camera ({error})"
+                                    "picture: map billboard nodes not turned to camera ({error})"
                                 ));
                                 (pose, wave_pose)
                             }
@@ -3873,7 +3872,7 @@ impl Picture {
         if candidates.is_empty() && snapshot.tails.is_empty() {
             if !snapshot.sprites.is_empty() {
                 packet.diagnostics.push(format!(
-                    "particles.unbound-engines: {} live element(s) are published with no particle presentation, so no material owner names their image (make tag debug); they are counted and not drawn",
+                    "particles.unbound-engines: {} live element(s) have no particle presentation; not drawn",
                     snapshot.sprites.len()
                 ));
             }
@@ -3895,7 +3894,7 @@ impl Picture {
                     Ok(prepared) => self.particle_packs.push((digest.clone(), prepared)),
                     Err(error) => {
                         packet.diagnostics.push(format!(
-                            "particles.pack-refused: {} ({error}); no particle is drawn from it,                              and the tick's other sources are unaffected",
+                            "particles.pack-refused: {} ({error}); no particle drawn from it",
                             source.pack.source_address
                         ));
                         continue;
@@ -3934,7 +3933,7 @@ impl Picture {
                 Ok(draws) => draws,
                 Err(error) => {
                     packet.diagnostics.push(format!(
-                        "particles.draw-refused: {} ({error}); this picture draws no particle from                          {}",
+                        "particles.draw-refused: {} ({error}); no particle drawn from {}",
                         source.pack.source_address, source.owner
                     ));
                     continue;

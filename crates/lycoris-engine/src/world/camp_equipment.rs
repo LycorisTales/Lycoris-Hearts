@@ -527,9 +527,9 @@ impl World {
                 },
                 &subject,
                 frame,
-                random.as_deref_mut().ok_or_else(|| {
-                    io::Error::other("battle equipment effect needs the native shared random owner")
-                })?,
+                random
+                    .as_deref_mut()
+                    .ok_or_else(|| io::Error::other("battle equipment effect needs shared RNG"))?,
             )?
         };
         self.battle_apply_effect_output_with_random(output, random)?;
@@ -1370,7 +1370,7 @@ impl World {
         if exists == Some(true) && assets.model_read_complete(file.disk, byte)? != Some(true) {
             return Err(crate::accuracy::UnsupportedBehavior::new(
                 "FL02",
-                "camp armor source read has no completed receipt",
+                "camp armor model read not complete",
                 tick,
             )
             .into_error());
@@ -1406,7 +1406,7 @@ impl World {
             Some(false) => Ok(-1),
             None => Err(crate::accuracy::UnsupportedBehavior::new(
                 "FL02",
-                "camp armor model admission is unowned",
+                "camp armor model existence unknown",
                 tick,
             )
             .into_error()),

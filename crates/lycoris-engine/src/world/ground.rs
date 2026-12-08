@@ -69,7 +69,7 @@ impl<'a> AssetGround<'a> {
             match assets.prepared_ground_admission(binding) {
                 Ok(admission) => Some(admission),
                 Err(error) => {
-                    admission_fault = Some(format!("ground admission: {error}"));
+                    admission_fault = Some(format!("ground data: {error}"));
                     None
                 }
             }

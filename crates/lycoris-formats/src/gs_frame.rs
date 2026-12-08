@@ -82,7 +82,7 @@ impl FramebufferFormat {
             0x02 => Ok(Self::Psmct16),
             0x0A => Ok(Self::Psmct16s),
             other => Err(invalid(format!(
-                "display framebuffer PSM {other:#04x} is not a colour format this decoder reads"
+                "display framebuffer PSM {other:#04x} unsupported"
             ))),
         }
     }
@@ -332,7 +332,7 @@ impl PrivilegedRegisters {
         };
         if registers.pmode.crtmd != 1 {
             return Err(invalid(format!(
-                "PMODE.CRTMD is {} and is 1 on every real GS; this is not a privileged page",
+                "PMODE.CRTMD is {}, not 1: not a privileged page",
                 registers.pmode.crtmd
             )));
         }
@@ -732,9 +732,7 @@ impl<'a> GsFreeze<'a> {
             )));
         }
         if pages_across == 0 {
-            return Err(invalid(
-                "framebuffer page stride is zero; a display buffer always has a width",
-            ));
+            return Err(invalid("framebuffer page stride is zero"));
         }
         let count = (width as usize)
             .checked_mul(height as usize)
@@ -944,14 +942,10 @@ pub fn displayed_frame_read(
         });
     }
     if circuits.is_empty() {
-        return Err(invalid(
-            "PMODE enables neither read circuit; there is no displayed frame",
-        ));
+        return Err(invalid("PMODE enables neither read circuit"));
     }
     if registers.extwrite != 0 {
-        return Err(invalid(
-            "EXTWRITE is active: this frame includes a feedback write this decoder does not model",
-        ));
+        return Err(invalid("EXTWRITE active: feedback write unsupported"));
     }
     let extbuf_ignored = registers.extbuf.raw != 0;
 

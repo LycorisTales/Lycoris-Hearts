@@ -934,7 +934,7 @@ impl Interpreter {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!(
-                    "a checkpoint must carry all {SLOT_COUNT} script state slots; {} were offered",
+                    "checkpoint must carry {SLOT_COUNT} script state slots; got {}",
                     slots.len()
                 ),
             ));
@@ -1135,7 +1135,7 @@ impl Interpreter {
                 Severity::Warning,
                 "script.start.address_unresolved",
                 format!(
-                    "get script address(mode {mode}, script {script}, character {character}/{variant}) found no payload; set script number returns -1 and the caller skips its inherit block"
+                    "get script address(mode {mode}, script {script}, character {character}/{variant}) found no payload"
                 ),
                 None,
             ));
@@ -1163,9 +1163,7 @@ impl Interpreter {
                 host.diagnostic(self.diagnostic(
                     Severity::Warning,
                     "script.start.slot_out_of_range",
-                    format!(
-                        "explicit script state slot {index} is outside the {SLOT_COUNT}-slot array; set script number returns -1"
-                    ),
+                    format!("script state slot {index} is outside the {SLOT_COUNT}-slot array"),
                     None,
                 ));
                 return Ok(StartOutcome {
@@ -1180,9 +1178,7 @@ impl Interpreter {
                     host.diagnostic(self.diagnostic(
                         Severity::Warning,
                         "script.start.no_empty_slot",
-                        format!(
-                            "all {SLOT_COUNT} script state slots are live; SetScriptNumber returns -1"
-                        ),
+                        format!("all {SLOT_COUNT} script state slots are live"),
                         None,
                     ));
                     return Ok(StartOutcome {
@@ -1213,7 +1209,7 @@ impl Interpreter {
                 Severity::Info,
                 "script.start.duplicate_refused",
                 format!(
-                    "mode {mode} script {script} for character {character}/{variant} is already live in slot {found}; its EVD header's duplicate class {} (byte +0x04 bits 1-2, debug) makes set script number mark that slot and return -3",
+                    "mode {mode} script {script} for character {character}/{variant} is already live in slot {found} (duplicate class {})",
                     (parsed.script.flags >> 1) & 3
                 ),
                 None,
@@ -1259,7 +1255,7 @@ impl Interpreter {
             host.diagnostic(self.diagnostic(
                 Severity::Info,
                 "script.entry.no_marker_at_or_below",
-                format!("mode {mode} script {script}: {diagnostic:?}; current cursor is retained"),
+                format!("mode {mode} script {script}: {diagnostic:?}; cursor kept"),
                 None,
             ));
         }
@@ -1433,7 +1429,7 @@ impl Interpreter {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!(
-                        "script slot {index} exhausted the per-step process command budget in its stop script cleanup block"
+                        "script slot {index} exhausted the command budget in stop script cleanup"
                     ),
                 ));
             }
@@ -1625,8 +1621,7 @@ impl Interpreter {
                         Severity::Error,
                         "script.step.budget_exhausted",
                         format!(
-                            "slot {index} ran {} commands in one Run without yielding; the engine \
-                             has no bound here, this session does",
+                            "slot {index} ran {} commands in one frame without yielding",
                             step.executed
                         ),
                         None,
@@ -1878,8 +1873,7 @@ impl Interpreter {
                         Severity::Warning,
                         "script.command.submode_unimplemented",
                         format!(
-                            "opcode {:#04x} ({}) at byte {:#x}: {error}; the command advanced with \
-                             no world effect",
+                            "opcode {:#04x} ({}) at byte {:#x}: {error}; no world effect",
                             command.opcode, row.name, command.offset
                         ),
                         Some(command.opcode),
@@ -2525,9 +2519,7 @@ impl Interpreter {
                 self.diagnostic(
                     Severity::Warning,
                     "script.abstraction.unresolved",
-                    format!(
-                        "abstract character code {code} needs the session's party/talk state; the raw code was kept"
-                    ),
+                    format!("abstract character code {code} needs party/talk state; raw code kept"),
                     None,
                 ),
                 None,
@@ -2908,7 +2900,7 @@ impl Interpreter {
                     Severity::Info,
                     "script.start.inherit_float_slots",
                     format!(
-                        "start-script inherit bit 3 copied the float and angle slots into slot {new_index} as two quadwords; no executed command writes those slots, so both are still zero"
+                        "start-script inherit bit 3 copied float and angle slots into slot {new_index}"
                     ),
                     Some(command.opcode),
                 ),
@@ -3019,9 +3011,7 @@ impl Interpreter {
                 self.diagnostic(
                     Severity::Error,
                     "script.start.replacement_reload_refused",
-                    format!(
-                        "slot {index} carried script state status bit 5 during opcode 0x01; the handler takes its error path at debug"
-                    ),
+                    format!("slot {index} has status bit 5 during opcode 0x01: handler error path"),
                     Some(0x01),
                 ),
                 Some(0x01),
@@ -3056,7 +3046,7 @@ impl Interpreter {
                     Severity::Error,
                     "script.trigger.slots_full",
                     format!(
-                        "slot {index}: all {TRIGGER_SLOTS} wait records are in use; the engine raises error 0x32 here and drops the record"
+                        "slot {index}: all {TRIGGER_SLOTS} wait records in use; record dropped"
                     ),
                     Some(0x03),
                 ),
@@ -3106,7 +3096,7 @@ impl Interpreter {
                     self.diagnostic(
                         Severity::Warning,
                         "script.trigger.object_name_missing",
-                        "opcode 0x03 type 10 flags bit 0 with no object name raises error(224) / report error(0x272C, 2) and searches \"Root\" instead"
+                        "opcode 0x03 type 10 flags bit 0 with no object name: searches \"Root\" instead"
                             .to_owned(),
                         Some(0x03),
                     ),
@@ -3124,7 +3114,7 @@ impl Interpreter {
                         self.diagnostic(
                             Severity::Warning,
                             "script.trigger.object_unresolved",
-                            "opcode 0x03 type 10: search name found no node, which is the engine's error(229) / report error(0x2716, 4) arm; the handler returns -1 and no record is installed"
+                            "opcode 0x03 type 10: search name found no node; no record installed"
                                 .to_owned(),
                             Some(0x03),
                         ),
@@ -3148,7 +3138,7 @@ impl Interpreter {
                         self.diagnostic(
                             Severity::Warning,
                             "script.trigger.payload_unresolved",
-                            "trigger type 0x0a resolves its payload against the background object table at build time; no host owns that table in this session, so the record's node stays zero"
+                            "trigger type 0x0a: no background object table; record node stays zero"
                                 .to_owned(),
                             Some(0x03),
                         ),
@@ -3170,7 +3160,7 @@ impl Interpreter {
                             Severity::Warning,
                             "script.trigger.payload_unresolved",
                             format!(
-                                "trigger type {:#04x} resolves its payload against the background object table at build time; the raw operand word {word:#010x} is stored instead",
+                                "trigger type {:#04x}: no background object table; raw operand word {word:#010x} stored",
                                 build.record.kind
                             ),
                             Some(0x03),
@@ -3292,9 +3282,7 @@ impl Interpreter {
                     self.diagnostic(
                         Severity::Info,
                         "script.command.native_noop",
-                        format!(
-                            "opcode 0x0d selector {selector} has no arm in the engine's ladder; the index stays -1 and the seek is a no-op"
-                        ),
+                        format!("opcode 0x0d selector {selector} has no arm; seek is a no-op"),
                         Some(0x0d),
                     ),
                     Some(0x0d),
@@ -3419,10 +3407,10 @@ fn command_14_gap_message(decoded: &command_14::Command14, gap: &command_14::Gap
             "get abstraction stand pos number then get stand position for stand position {position}, float component {component} of the first vector, truncated by cvt.w.s"
         ),
         Operand::ScriptSlotWord { selector, index } => format!(
-            "script state word for selector {selector} index {index}, which is past the two quadwords at +0x60 and +0x70 that this port models"
+            "script state word for selector {selector} index {index}, past the modelled quadwords at +0x60 and +0x70"
         ),
         Operand::Undefined { kind } | Operand::NoStore { kind } => format!(
-            "operand kind {kind} has no arm in the read ladder, so the engine consumes the uninitialised stack word it never wrote"
+            "operand kind {kind} has no arm in the read ladder: uninitialised stack word read"
         ),
         Operand::ConfigFlags { .. } | Operand::EventValue { .. } | Operand::Immediate { .. } => {
             "an owned operand kind".to_owned()

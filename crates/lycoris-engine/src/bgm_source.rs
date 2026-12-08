@@ -131,14 +131,12 @@ impl BgmSourceDescriptor {
             || self.catalog.table_address != 0x146740
         {
             return Err(invalid(
-                "BGM descriptor is outside the supported kind-0 zero-offset table",
+                "music descriptor is outside kind-0 zero-offset table",
             ));
         }
         // The built-in table is the contiguous kind-0 table of disks 42..175.
         if self.disk != self.music + 41 {
-            return Err(invalid(
-                "BGM descriptor selected catalog row identity mismatch",
-            ));
+            return Err(invalid("music descriptor does not match catalog row"));
         }
         Ok(())
     }
@@ -191,7 +189,7 @@ impl BgmPreparedAdmission {
     pub fn validate(&self) -> io::Result<()> {
         self.descriptor.validate()?;
         if self.descriptor.identity != self.work.identity {
-            return Err(invalid("BGM descriptor/prepared work identity mismatch"));
+            return Err(invalid("music descriptor does not match prepared work"));
         }
         Ok(())
     }
@@ -229,19 +227,17 @@ impl BgmOutputSpan {
                 != self.ring_after as usize
             || self.provenance.len() > 4
         {
-            return Err(invalid(
-                "BGM output span PCM/ring/rate/provenance validation failed",
-            ));
+            return Err(invalid("music output span invalid"));
         }
         let mut end = 0;
         for origin in &self.provenance {
             if origin.start as usize != end || origin.frames == 0 {
-                return Err(invalid("BGM output provenance gap/overlap"));
+                return Err(invalid("music output origin gap/overlap"));
             }
             end += origin.frames as usize;
         }
         if end != self.pcm.len() {
-            return Err(invalid("BGM output provenance does not cover PCM"));
+            return Err(invalid("music output origins do not cover PCM"));
         }
         Ok(())
     }
@@ -455,9 +451,7 @@ impl BgmWorkState {
             || profile.ring_bytes != work::RING_BYTES as u32
             || profile.prepared_capacity != 3
         {
-            return Err(invalid(
-                "BGM source work requires the qualified USA small-ring profile",
-            ));
+            return Err(invalid("music init profile unsupported"));
         }
         Ok(Self {
             profile,
@@ -505,9 +499,7 @@ impl BgmWorkState {
             || self.controls.register < 0
             || self.controls.register > 0x7fff
         {
-            return Err(invalid(
-                "BGM source owner profile/cursors/register are invalid",
-            ));
+            return Err(invalid("music source profile/cursors/register are invalid"));
         }
         if let Some(owner) = &self.current {
             owner.descriptor.validate()?;
@@ -522,22 +514,20 @@ impl BgmWorkState {
                     .is_some_and(|reason| reason.len() > 512)
                 || owner.stop_pending != (owner.retiring_stage != 0)
             {
-                return Err(invalid(
-                    "BGM driver source/handle/retirement identity is invalid",
-                ));
+                return Err(invalid("music driver source/handle/stop state is invalid"));
             }
         }
         if let Some(saved) = &self.retained {
             saved.descriptor.validate()?;
             saved.producer.validate()?;
             if saved.descriptor.identity != saved.producer.identity {
-                return Err(invalid("BGM retained producer identity mismatch"));
+                return Err(invalid("pushed music identity mismatch"));
             }
         }
         if let Some(sound) = &self.sound {
             sound.validate()?;
             if sound.iop_frame() != self.controls.iop_frame {
-                return Err(invalid("native sound and SAC do not own the same IOP cut"));
+                return Err(invalid("sound and music IOP frames differ"));
             }
         }
         if self.retained_bytes()
@@ -546,9 +536,7 @@ impl BgmWorkState {
                 + 16 * 1024
                 + crate::native_sound::SOUND_WORK_LIMIT
         {
-            return Err(invalid(
-                "BGM source owner retention exceeds bounded checkpoint",
-            ));
+            return Err(invalid("music source state too large"));
         }
         Ok(())
     }
@@ -684,14 +672,10 @@ impl BgmWorkState {
             || Some(credit.iop_frame) != self.controls.iop_frame.checked_add(1)
             || commands.len() > crate::bgm_control::MAX_BGM_COMMANDS
         {
-            return Err(invalid(
-                "BGM source credit is incompatible, stale or skipped",
-            ));
+            return Err(invalid("music source clock step out of sequence"));
         }
         if prepared.len() > 3 {
-            return Err(invalid(
-                "BGM source immutable admission cache exceeds three",
-            ));
+            return Err(invalid("more than three prepared music sources"));
         }
         for admission in prepared {
             admission.validate()?;
@@ -710,9 +694,7 @@ impl BgmWorkState {
             sound_output: None,
         };
         if sound_banks.len() > 64 {
-            return Err(invalid(
-                "native sound preparation exceeds its bounded admission list",
-            ));
+            return Err(invalid("sound bank list too long"));
         }
         let mut sound_recoveries = Vec::new();
         let map_load = self
@@ -753,14 +735,16 @@ impl BgmWorkState {
                 })
             {
                 sound_recoveries.push(format!(
-                    "native sound bank {}/{}/{} conflicts with the queued ReadyData source; recovery: discard stale preparation and preserve the requested source",
+                    "sound bank {}/{}/{} differs from queued load; recovery: stale bank dropped",
                     admission.slot, admission.kind, admission.alias,
                 ));
                 continue;
             }
-            let sound = step.next.sound.as_ref().ok_or_else(|| {
-                unsupported("native sound admission has no qualified source driver")
-            })?;
+            let sound = step
+                .next
+                .sound
+                .as_ref()
+                .ok_or_else(|| unsupported("sound bank bind without sound driver"))?;
             // A re-admission that would bind nothing keeps the current driver.
             if sound.binds_unchanged(admission) {
                 continue;
@@ -770,7 +754,7 @@ impl BgmWorkState {
                 Err(error) => match sound.recover_bank_preparation(admission)? {
                     Some(recovery) => {
                         sound_recoveries.push(format!(
-                            "native sound bank {}/{}/{}: {error}; recovery: {}",
+                            "sound bank {}/{}/{}: {error}; recovery: {}",
                             admission.slot, admission.kind, admission.alias, recovery.action
                         ));
                         recovery.next
@@ -820,13 +804,13 @@ impl BgmWorkState {
             }
             operations = operations
                 .checked_add(1)
-                .ok_or_else(|| invalid("BGM work operation overflow"))?;
+                .ok_or_else(|| invalid("music work operation overflow"))?;
             if operations > budget.max_operations
                 || stamped.serial <= step.next.last_command_serial
                 || stamped.boundary.ee_tick > credit.ee_tick
             {
                 return Err(invalid(
-                    "BGM source command order/budget/boundary is invalid",
+                    "music source command order/budget/boundary is invalid",
                 ));
             }
             step.next.last_command_serial = stamped.serial;
@@ -843,7 +827,7 @@ impl BgmWorkState {
                 }
                 BgmSourceCommand::SetRegister { register } => {
                     if !(0..=0x7fff).contains(&register) {
-                        return Err(invalid("BGM source register exceeds native clamped range"));
+                        return Err(invalid("music source register exceeds 0x7fff"));
                     }
                     step.next.controls.register = register;
                 }
@@ -885,16 +869,16 @@ impl BgmWorkState {
                                 token,
                                 Some(stamped.serial),
                                 BgmReceiptKind::Unsupported {
-                                    reason: "BGM Pop retained producer does not match the requested source"
-                                        .into(),
+                                    reason: "music Pop source differs from pushed music".into(),
                                 },
                             )?;
                             continue;
                         }
-                        let owner =
-                            step.next.current.as_mut().ok_or_else(|| {
-                                unsupported("BGM Pop has no live synthesis owner")
-                            })?;
+                        let owner = step
+                            .next
+                            .current
+                            .as_mut()
+                            .ok_or_else(|| unsupported("music Pop has no playing source"))?;
                         // The driver matches the requested source to the Push,
                         // while manager Play and Pop both use the sound
                         // object's one SAC stream. Rebind only the IOP producer;
@@ -982,7 +966,7 @@ impl BgmWorkState {
                             token,
                             Some(stamped.serial),
                             BgmReceiptKind::Unsupported {
-                                reason: "BGM nonzero IOP Stop fade is not qualified".into(),
+                                reason: "music Stop with nonzero fade unsupported".into(),
                             },
                         )?;
                         continue;
@@ -1125,7 +1109,7 @@ impl BgmWorkState {
                     .next
                     .next_span_serial
                     .checked_add(1)
-                    .ok_or_else(|| invalid("BGM output span serial overflow"))?;
+                    .ok_or_else(|| invalid("music output span serial overflow"))?;
                 step.output.push(span);
             }
             if step.next.current.as_ref().unwrap().fault.is_none() {
@@ -1370,9 +1354,7 @@ impl BgmWorkState {
             if result.next.profile() != sound.profile()
                 || result.next.iop_frame() != credit.iop_frame
             {
-                return Err(invalid(
-                    "native sound completion changed its source profile or credit",
-                ));
+                return Err(invalid("sound step changed profile or IOP frame"));
             }
             result.output.validate()?;
             step.next.sound = Some(result.next);
@@ -1386,7 +1368,7 @@ impl BgmWorkState {
                 )?;
             }
         } else if !sound_commands.is_empty() {
-            return Err(unsupported("native sound command has no qualified driver"));
+            return Err(unsupported("sound command without sound driver"));
         }
         for detail in sound_recoveries {
             step.next.emit(
@@ -1414,7 +1396,7 @@ impl BgmWorkState {
             .last_boundary
             .service_serial
             .checked_add(1)
-            .ok_or_else(|| invalid("BGM source service subcut serial overflow"))?;
+            .ok_or_else(|| invalid("music source subcut serial overflow"))?;
         Ok(())
     }
     fn emit(
@@ -1428,7 +1410,7 @@ impl BgmWorkState {
         let serial = self.next_receipt_serial;
         self.next_receipt_serial = serial
             .checked_add(1)
-            .ok_or_else(|| invalid("BGM source receipt serial overflow"))?;
+            .ok_or_else(|| invalid("music confirmation counter overflow"))?;
         receipts.push(BgmReceipt {
             serial,
             token,
@@ -1455,7 +1437,7 @@ impl BgmWorkState {
         match predecessor {
             None => Ok(Some(self.runtime_fingerprint())),
             Some(checked) if std::ptr::eq(self, checked.head.as_work()) => Ok(None),
-            Some(_) => Err(invalid("BGM checked fingerprint names another predecessor")),
+            Some(_) => Err(invalid("music job state mismatch")),
         }
     }
 
@@ -1483,9 +1465,7 @@ impl BgmWorkState {
                 .sum::<usize>()
                 > budget.max_output_bytes
         {
-            return Err(invalid(
-                "BGM source candidate predecessor/credit/budget validation failed",
-            ));
+            return Err(invalid("music step result inconsistent or over budget"));
         }
         step.next.validate()?;
         for (index, receipt) in step.receipts.iter().enumerate() {
@@ -1493,13 +1473,15 @@ impl BgmWorkState {
                 != self
                     .next_receipt_serial
                     .checked_add(index as u64)
-                    .ok_or_else(|| invalid("BGM receipt serial overflow"))?
+                    .ok_or_else(|| invalid("music confirmation counter overflow"))?
                 || receipt.boundary.ee_tick != credit.ee_tick
                 || receipt.boundary.iop_frame != credit.iop_frame
                 || receipt.boundary.service_serial <= self.last_boundary.service_serial
                 || receipt.boundary.service_serial > step.next.last_boundary.service_serial
             {
-                return Err(invalid("BGM receipt order/credit lineage is invalid"));
+                return Err(invalid(
+                    "music confirmation out of order or wrong clock step",
+                ));
             }
             if let Some(serial) = receipt.command_serial {
                 let sound_receipt = matches!(receipt.kind, BgmReceiptKind::Sound(_))
@@ -1514,7 +1496,7 @@ impl BgmWorkState {
                                 .is_some_and(|token| token == receipt.token)
                     })
                 {
-                    return Err(invalid("BGM receipt command/token lineage is invalid"));
+                    return Err(invalid("music confirmation matches no command"));
                 }
             } else if matches!(
                 &receipt.kind,
@@ -1535,7 +1517,7 @@ impl BgmWorkState {
                 .any(|owner| owns(owner.token, receipt.token))
             {
                 return Err(invalid(
-                    "BGM unsolicited callback does not own a retiring source",
+                    "unrequested music callback matches no stopping source",
                 ));
             }
         }
@@ -1546,21 +1528,19 @@ impl BgmWorkState {
                     || output.iop_frame != credit.iop_frame
                     || output.service_serial != credit.serial
                 {
-                    return Err(invalid(
-                        "native sound output does not own this accepted credit",
-                    ));
+                    return Err(invalid("sound output from another clock step"));
                 }
             }
             (None, None) => {}
-            _ => return Err(invalid("native sound credit lost or invented its output")),
+            _ => return Err(invalid("sound output missing or unexpected")),
         }
         if step.next.next_receipt_serial
             != self
                 .next_receipt_serial
                 .checked_add(step.receipts.len() as u64)
-                .ok_or_else(|| invalid("BGM receipt serial overflow"))?
+                .ok_or_else(|| invalid("music confirmation counter overflow"))?
         {
-            return Err(invalid("BGM candidate receipt cursor is inconsistent"));
+            return Err(invalid("music confirmation cursor inconsistent"));
         }
         for (index, span) in step.output.iter().enumerate() {
             span.validate()?;
@@ -1568,7 +1548,7 @@ impl BgmWorkState {
                 != self
                     .next_span_serial
                     .checked_add(index as u64)
-                    .ok_or_else(|| invalid("BGM span serial overflow"))?
+                    .ok_or_else(|| invalid("music span serial overflow"))?
                 || span.ee_tick != credit.ee_tick
                 || span.iop_frame != credit.iop_frame
                 || span.service_serial != credit.serial
@@ -1583,7 +1563,7 @@ impl BgmWorkState {
                     })
             {
                 return Err(invalid(
-                    "BGM output span serial/source/credit lineage is invalid",
+                    "music output span serial, source or clock step wrong",
                 ));
             }
         }
@@ -1591,9 +1571,9 @@ impl BgmWorkState {
             != self
                 .next_span_serial
                 .checked_add(step.output.len() as u64)
-                .ok_or_else(|| invalid("BGM span serial overflow"))?
+                .ok_or_else(|| invalid("music span serial overflow"))?
         {
-            return Err(invalid("BGM output cursor is inconsistent"));
+            return Err(invalid("music output cursor is inconsistent"));
         }
         Ok(())
     }
@@ -1608,15 +1588,15 @@ fn apply_lower(
 ) -> io::Result<Vec<work::RingRead>> {
     *operations = operations
         .checked_add(1)
-        .ok_or_else(|| invalid("BGM work operation overflow"))?;
+        .ok_or_else(|| invalid("music work operation overflow"))?;
     if *operations > budget.max_operations {
-        return Err(invalid("BGM bounded lower work budget exhausted"));
+        return Err(invalid("music work budget exhausted"));
     }
     let owner = step
         .next
         .current
         .as_ref()
-        .ok_or_else(|| invalid("BGM lower operation has no driver"))?;
+        .ok_or_else(|| invalid("music source work has no driver"))?;
     match source.apply(&owner.checkpoint, request) {
         Ok(lower) => {
             step.next.current.as_mut().unwrap().checkpoint = lower.next;
@@ -1627,7 +1607,7 @@ fn apply_lower(
         Err(error) if error.kind() == io::ErrorKind::Unsupported => {
             let reason = error.to_string();
             if reason.len() > 512 {
-                return Err(invalid("BGM unsupported reason exceeds bounded diagnostic"));
+                return Err(invalid("music unsupported reason exceeds 512 bytes"));
             }
             let token = step.next.current.as_ref().unwrap().token;
             step.next.current.as_mut().unwrap().fault = Some(reason.clone());
@@ -1652,7 +1632,7 @@ fn find_admission(
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("BGM music{music} immutable source is not prepared before credit"),
+                format!("music {music} not prepared"),
             )
         })
 }

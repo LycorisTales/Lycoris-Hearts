@@ -944,7 +944,7 @@ impl BattleRotationControl {
         can_rotate: bool,
     ) -> io::Result<Option<RotationEffect>> {
         if usize::from(target.index) >= ACTOR_SLOTS || !angle.is_finite() {
-            return Err(invalid("invalid retained battle rotation request"));
+            return Err(invalid("invalid battle rotation request"));
         }
         self.target = Some(target);
         self.angle = angle;

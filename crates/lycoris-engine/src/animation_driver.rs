@@ -1851,25 +1851,22 @@ impl AnimationDiagnostic {
     pub fn message(&self) -> String {
         match self {
             Self::SlotUnset { actor, slot, index } => format!(
-                "animation-set slot {slot} (animation number {index}) on actor slot {} holds no set: nothing in this session loaded one (opcode 0x20 flags bit {} in this event or an earlier one, the hero's field load, or a person's map entry), so the clip has no address. The game refuses the same request: a null set has no clip address, so nothing plays there either. A session started cold in the middle of an event chain lacks the sets its predecessor loaded; the event's own debug block reloads them",
+                "animation-set slot {slot} (animation number {index}) on actor slot {} holds no set (opcode 0x20 flags bit {})",
                 actor.index,
                 u32::from(*slot) + 2
             ),
-            Self::NoCharacterFile { actor } => format!(
-                "actor slot {} carries no character file (entity file lookup accepted no band), so no entity package addresses its animations",
-                actor.index
-            ),
+            Self::NoCharacterFile { actor } => {
+                format!("actor slot {} has no character file", actor.index)
+            }
             Self::ClipUnresolved { actor, address } => format!(
-                "the asset provider resolved no ClipFacts for {address} (actor slot {}); change animation sub needs the play length, the root channel types and the root velocity, so the block stays parked and no switch is taken",
+                "no ClipFacts for {address} (actor slot {}); block stays parked",
                 actor.index
             ),
-            Self::PoseUnavailable { actor, address } => format!(
-                "the asset provider sampled no pose for {address} (actor slot {}); the counter \
-                 still advances and no node state is published for this actor",
-                actor.index
-            ),
+            Self::PoseUnavailable { actor, address } => {
+                format!("no pose sampled for {address} (actor slot {})", actor.index)
+            }
             Self::ParkRefused { actor, reason } => format!(
-                "set animation refused the block for actor slot {}: {reason}. The game's set animation fails the same {} and drops the request too",
+                "set animation refused the block for actor slot {}: {reason} ({})",
                 actor.index,
                 match reason {
                     ParkError::SlotOutOfRange => "slot check",
@@ -1884,45 +1881,51 @@ impl AnimationDiagnostic {
                 group,
                 kinds,
             } => format!(
-                "the Ez arm resolved no clip for request {request:#04x} group {group} on actor slot {}, which holds animation sets of kind(s) {kinds:?}: either the Ez motion table has no row (requests of 0x42 and up have none) or no held set is of the row's kind (animation id >> 10 must be 1 for field or 3 for battle), so no slot can be made active. This session drops the request. The game zeroes the active slot and still records it, and runs it only when slot 0's set is kind 1 or 3: kind 5, the event set a cutscene's opcode 0x20 loads, has no processor and no Ez motion table. In-battle scripts (disk 187) expect the battle's kind 3 set, and a session started cold lacks the sets a predecessor event loaded",
+                "Ez arm resolved no clip for request {request:#04x} group {group} on actor slot {} (set kinds {kinds:?}); request dropped",
                 actor.index
             ),
             Self::EzTransitionRowUnknown { now, requested } => format!(
-                "the field transition sub-table has no row for now-motion {now} requested {requested}; only twelve sub-tables are known, so the blend length comes from the default transition length alone"
+                "field transition sub-table has no row for now-motion {now} requested {requested}; default blend length used"
             ),
-            Self::RootProxyUnidentified { address } => format!(
-                "no track of {address} carries a whole position channel, so the root proxy the \
-                 differ reads is unidentified and no proxy delta is folded into [ch+0x10]"
-            ),
-            Self::RootYawUntranscribed => "animation proc main counter-rotates the proxy delta by the clip's own root yaw before folding it; the extraction runs through to euler, which is not transcribed here, so the proxy delta is folded un-rotated and the blend trapezoid is exact"
-                .to_owned(),
+            Self::RootProxyUnidentified { address } => {
+                format!("no track of {address} has a whole position channel; no root proxy delta")
+            }
+            Self::RootYawUntranscribed => {
+                "root yaw counter-rotation unsupported; proxy delta folded un-rotated".to_owned()
+            }
             Self::StageNotDriven(stage) => match stage {
-                AnimationStage::Move => "chara move manager has no producer in this session: opcode 0x28/0x29/0x2A are decoded and reported, so no character move is running and movement::character move::run is not called"
-                    .to_owned(),
-                AnimationStage::Rotate => "chr rotate manager runs in the World's rotate stage (world/stages.rs), not in this standalone driver, so no posture is rotated here"
-                    .to_owned(),
-                AnimationStage::Collision => "chr collision manager needs a movement::GroundQuery over the displayed map's landscape, which this headless session does not load; the floor follow is not run"
-                    .to_owned(),
-                AnimationStage::Dynamics => "the dynamics stage has a producer, and this world drove none: no live actor resolved a rig, so no package reaching this session carries an FSS node whose type byte is 0x17 with NDNC tables behind it"
-                    .to_owned(),
-                AnimationStage::Particles => "the particle emitter and engine stages have a producer, and this world drove none: no opcode 0x38 named an emitter that resolved, and no opcode of the 0x60-0x6F effect family is established as reaching one"
-                    .to_owned(),
+                AnimationStage::Move => {
+                    "chara move manager not run: no character move in this session".to_owned()
+                }
+                AnimationStage::Rotate => {
+                    "chr rotate manager not run in the standalone driver".to_owned()
+                }
+                AnimationStage::Collision => {
+                    "chr collision manager not run: no landscape loaded".to_owned()
+                }
+                AnimationStage::Dynamics => {
+                    "dynamics stage not run: no live actor has a rig".to_owned()
+                }
+                AnimationStage::Particles => {
+                    "particle stages not run: no emitter resolved".to_owned()
+                }
                 other => format!("{other:?} has no producer in this session"),
             },
-            Self::LoopResetSampleUntaken => "animation proc main's loop arm stores the start frame, calls change frame sub — which clears the proxy deltas and samples that reset frame — then adds the overshoot and sets the previous counter to the same start frame. The proxy is re-latched here, so no backward cycle is published, but the reset-frame endpoint sample is not taken: the lap tick publishes zero instead of root(start + overshoot) - root(start), one frame of travel a lap"
-                .to_owned(),
+            Self::LoopResetSampleUntaken => {
+                "loop reset-frame sample not taken; lap tick publishes zero root travel".to_owned()
+            }
             Self::NoMotionSubstituted { actor, was, now } => format!(
-                "check no motion move replaced the absent move motion {was} with {now} on actor slot {}: init's presence byte has no member for the requested motion, and the authored move-1 clip of the same variant group stands in, as the source does with blend flags 1 over four frames",
+                "check no motion move replaced absent move motion {was} with {now} on actor slot {}",
                 actor.index
             ),
             Self::ClipRefusedAbsent { actor, address } => format!(
-                "set animation refuses {address} on actor slot {}: slot {}'s set holds no Kods member {}, so the game's set animation and set sub animation fail before the request reaches the ring; nothing plays there either. This session refuses a direct request the same way, before its ring and direct-count writes; a processor block, or one queued while its set was still loading, is dropped when its switch comes up rather than retried on every later Run",
+                "set animation refuses {address} on actor slot {}: slot {} set has no Kods member {}",
                 actor.index,
                 address.slot,
                 address.index * 2
             ),
             Self::HeadLookCaptureUnavailable { actor } => format!(
-                "a head-look request stands on actor slot {}, and character capture is not transcribed: no LOOK world position, resolved target point or root yaw exists, so HeadLook::step is not run and the published pose keeps every per-axis position lane (defect D007)",
+                "head-look request on actor slot {} not run: character capture unsupported (defect D007)",
                 actor.index
             ),
             Self::SubAnimationRefused { actor, reason } => format!(
@@ -1930,9 +1933,7 @@ impl AnimationDiagnostic {
                 actor.index
             ),
             Self::SubPoseUnavailable { actor, address } => format!(
-                "the asset provider sampled no pose for the sub animation {address} on actor \
-                 slot {}; its counter still advances and none of the second controller's lanes \
-                 reach this Run's published rows",
+                "no pose sampled for sub animation {address} on actor slot {}",
                 actor.index
             ),
             Self::SubTrackUnpublished {
@@ -1940,35 +1941,43 @@ impl AnimationDiagnostic {
                 address,
                 tracks,
             } => format!(
-                "{tracks} track(s) of the sub animation {address} on actor slot {} name no track of the main clip's pose. create controllers binds both controllers to nodes of the same scene asset handler, but this session publishes one row per **main-clip track**, so those lanes reach no published row",
+                "{tracks} track(s) of sub animation {address} on actor slot {} match no main-clip track; not published",
                 actor.index
             ),
             Self::SubPoseUnrouted { actor, address } => format!(
-                "the sub animation {address} is running on actor slot {} whose main controller published no pose, so there are no rows for animation proc main's second set values to land on; the counter advances and nothing is drawn",
+                "sub animation {address} on actor slot {}: main controller published no pose; nothing drawn",
                 actor.index
             ),
             Self::SubComplementUnsampled { actor, address } => format!(
-                "the sub animation {address} on actor slot {} is inside its own complement region (counter < 0). Starting a sub animation stamps the auto complement on the **main** controller, so the second controller holds no complement points and is evaluated at the negative counter with no snapshot, as an unstamped list is",
+                "sub animation {address} on actor slot {} is in its complement region (counter < 0) with no complement points",
                 actor.index
             ),
             Self::SubWrapExhausted { actor, address } => format!(
-                "the sub animation {address} on actor slot {} did not settle in animation proc main's wrap loop within crate::complement::SUB_WRAP_LIMIT laps, which means its end frame is not above its start frame; the counter is clamped at the end frame rather than spun",
+                "sub animation {address} on actor slot {} did not settle in the wrap loop; counter clamped at end frame",
                 actor.index
             ),
             Self::PrecreatedSubUnowned { actor, address } => format!(
-                "actor slot {} cached sub animation {address} requires qualified controller deletion/reuse; transition unapplied", actor.index),
-            Self::ColourWriteUnowned { actor, address, reason } => format!(
-                "actor slot {} clip {address} colour write refused: {reason}", actor.index),
+                "actor slot {} cached sub animation {address}: controller deletion/reuse unsupported; transition unapplied",
+                actor.index
+            ),
+            Self::ColourWriteUnowned {
+                actor,
+                address,
+                reason,
+            } => format!(
+                "actor slot {} clip {address} colour write refused: {reason}",
+                actor.index
+            ),
             Self::SubColourRateQuadReplaced { actor, address } => format!(
-                "the sub animation {address} on actor slot {} drives the renderer's colour-rate quad (ids 37..39 / 42..44). The engine's four lanes are written independently and this session's row carries one written flag for the quad, so the second controller replaces all four lanes rather than the ones it sampled",
+                "sub animation {address} on actor slot {} replaces all four colour-rate lanes (ids 37..39 / 42..44)",
                 actor.index
             ),
             Self::SubRootTrackRefused { actor, address } => format!(
-                "the sub animation {address} on actor slot {} carries a whole-position or whole-rotation channel on the main clip's MoveBox track. Only the main controller's MoveBox entries are retargeted to the private differential object (attach controller), so the second controller's value is an ordinary node write that this session's root row cannot carry; it is refused, not folded into the root proxy",
+                "sub animation {address} on actor slot {} has a whole-position or whole-rotation channel on the MoveBox track: refused",
                 actor.index
             ),
             Self::ControllerUnbound { actor, address } => format!(
-                "the running clip {address} on actor slot {} was bound to a model that a reload replaced while it played, so its controller drives none of the new model's nodes and nothing is published for it until the next switch binds a new controller; the game's stale controller writes into the freed model instead",
+                "running clip {address} on actor slot {} is bound to a replaced model; nothing published until the next switch",
                 actor.index
             ),
         }
@@ -2386,7 +2395,7 @@ impl AnimationDriver {
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::Unsupported,
-                "native motion-group immediate row has no qualified active processor",
+                "motion-group immediate row has no active processor",
             )
         })?;
         let row = FieldLasting {
@@ -4105,7 +4114,7 @@ impl AnimationDriver {
         }
         let source = actor.animation.loaded_sources[7]
             .as_ref()
-            .ok_or_else(|| io::Error::other("shared slot7 attachment has no retained source"))?;
+            .ok_or_else(|| io::Error::other("shared slot7 attachment has no loaded source"))?;
         let table = lycoris_formats::kods::Kods::parse(source, 0)?;
         if table.count <= 2 || table.internal_address(2)?.is_none() {
             return Ok(());
@@ -4308,10 +4317,13 @@ impl AnimationDriver {
             if let Some(gap) = sampled.unsupported_channel {
                 return Err(crate::accuracy::UnsupportedBehavior::new(
                     gap.finding,
-                    format!("actor slot {} sub clip {} sampled SAF channel {} on track {} without a native publication consumer",
-                        id.index, address.index, gap.channel, gap.track),
+                    format!(
+                        "actor slot {} sub clip {} SAF channel {} on track {} unsupported",
+                        id.index, address.index, gap.channel, gap.track
+                    ),
                     self.accuracy_tick,
-                ).into_error());
+                )
+                .into_error());
             }
         }
         // A partial write needs the attached model's persistent renderer
@@ -5283,10 +5295,13 @@ impl AnimationDriver {
             if let Some(gap) = outcome.unsupported_channel {
                 return Err(crate::accuracy::UnsupportedBehavior::new(
                     gap.finding,
-                    format!("actor slot {} clip {} sampled SAF channel {} on track {} without a native publication consumer",
-                        id.index, address.index, gap.channel, gap.track),
+                    format!(
+                        "actor slot {} clip {} SAF channel {} on track {} unsupported",
+                        id.index, address.index, gap.channel, gap.track
+                    ),
                     self.accuracy_tick,
-                ).into_error());
+                )
+                .into_error());
             }
         }
         if self.accuracy == crate::accuracy::AccuracyPolicy::Strict && outcome.confirmed_cuts != 0 {

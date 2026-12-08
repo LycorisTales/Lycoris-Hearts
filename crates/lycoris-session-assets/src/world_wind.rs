@@ -103,7 +103,7 @@ pub(crate) fn decode(
         animation,
     };
     if pack.retained_bytes() > 64 * 1024 * 1024 {
-        return Err(io::Error::other("map world wind retention exceeds64MiB"));
+        return Err(io::Error::other("map world wind exceeds 64 MiB"));
     }
     Ok(Some(Arc::new(pack)))
 }

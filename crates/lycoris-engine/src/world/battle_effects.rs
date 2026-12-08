@@ -3146,9 +3146,7 @@ impl BattleHitEffectHost<'_> {
                         EffectCommand::FieldReference { .. }
                         | EffectCommand::HeroSpeedSetting { .. } => {}
                         _ => {
-                            return Err(error(
-                                "retained SE callback contains a non-owner operation",
-                            ));
+                            return Err(error("SE owner callback has an unsupported command"));
                         }
                     }
                 } else {
@@ -3840,7 +3838,7 @@ impl World {
             .progression
             .retired_volty
             .get(&owner)
-            .ok_or_else(|| error("retained Volty status owner is absent"))?;
+            .ok_or_else(|| error("retired Volty status owner absent"))?;
         let mut gauge = state.gauge;
         if let Some(person) = state.persistent_person.and_then(|id| {
             self.session_seed
@@ -3878,7 +3876,7 @@ impl World {
                 .progression
                 .retired_volty
                 .get_mut(&owner)
-                .ok_or_else(|| error("retained Volty status owner disappeared"))?;
+                .ok_or_else(|| error("retired Volty status owner disappeared"))?;
             state.gauge = gauge;
             let persistent = state.persistent_person;
             if let Some(status) = self.battle.progression.retired_status.get_mut(&owner) {
@@ -5788,7 +5786,7 @@ impl World {
             .effect_owner_order
             .iter()
             .position(|old| same(*old, key))
-            .ok_or_else(|| error("returned SE owner has no retained native slot"))?;
+            .ok_or_else(|| error("returned SE owner has no slot"))?;
         let preceding = &self.battle.progression.effect_owner_order[..slot];
         let manager = self
             .special_effects
@@ -7047,7 +7045,7 @@ impl World {
         let paused = self
             .script_pause
             .pause_mask(self.native_pause_gate())
-            .ok_or_else(|| error("SE task requires qualified native pause admission"))?
+            .ok_or_else(|| error("SE task: pause state unknown"))?
             != 0;
         let halted = self
             .special_effects

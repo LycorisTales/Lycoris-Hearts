@@ -87,7 +87,7 @@ impl World {
     /// The same global RadiSound loading fields used by script mask40.
     pub(crate) fn battle_sound_loading(&self) -> io::Result<bool> {
         super::loading::sound_loading(self)
-            .ok_or_else(|| missing("battle sound loading requires its native sound manager"))
+            .ok_or_else(|| missing("battle sound loading: sound manager missing"))
     }
     pub(super) fn battle_paf_member(&self, slot: u32, member: u16) -> io::Result<Arc<paf::Paf>> {
         let archive = self
@@ -253,9 +253,8 @@ impl World {
                 return Ok(Some(BattleReply::Done));
             }
             BattleEffect::BattleInFade { kind, value } => {
-                let interpreter = interpreter.ok_or_else(|| {
-                    io::Error::other("BattleInFade Run requires the shared engine random owner")
-                })?;
+                let interpreter = interpreter
+                    .ok_or_else(|| io::Error::other("BattleInFade Run needs shared RNG"))?;
                 self.battle_set_battle_in_fade(*kind, *value, &mut interpreter.random)?;
             }
             BattleEffect::CreateTargetCursors => {
@@ -770,7 +769,7 @@ impl World {
         let dimensions = self.global_visual.native_dimensions().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::Unsupported,
-                "BattleInFade requires source-qualified native DB display dimensions",
+                "BattleInFade has no DB dimensions",
             )
         })?;
         // The cross fader reads the global draw-buffer dimensions, the
@@ -1111,7 +1110,7 @@ impl World {
             PauseAdmission::Denied => Ok(false),
             PauseAdmission::Unknown => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "battle hit-stop requires qualified native application pause inputs",
+                "battle hit-stop: pause state unknown",
             )),
         }
     }
@@ -1540,9 +1539,7 @@ impl World {
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
-                    format!(
-                        "battle window{window:X} has no qualified parameter handler for {parameter:?}"
-                    ),
+                    format!("battle window{window:X} has no parameter handler for {parameter:?}"),
                 ));
             }
         }
@@ -1561,11 +1558,10 @@ impl World {
         let camera = self.camera_system.frame.as_ref().ok_or_else(|| {
             missing("battle primitive projection requires the actual camera frame")
         })?;
-        let dimensions = self.global_visual.native_dimensions().ok_or_else(|| {
-            missing(
-                "battle primitive projection requires source-qualified native DB draw dimensions",
-            )
-        })?;
+        let dimensions = self
+            .global_visual
+            .native_dimensions()
+            .ok_or_else(|| missing("battle primitive projection has no DB draw dimensions"))?;
         let horizontal_scale = if true_path {
             self.display_option().overlay_horizontal_scale()
         } else {

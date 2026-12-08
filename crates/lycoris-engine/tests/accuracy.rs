@@ -58,7 +58,7 @@ fn strict_missing_commands_stop_at_last_complete_run_and_remain_inspectable() ->
         (
             command(0x1f, 0, &[0]),
             "SC21",
-            "pause admission requires application and background lifecycle owners",
+            "pause gate unknown: application or background state missing",
         ),
         (
             command(0x1e, 0, &[1]),

@@ -151,7 +151,7 @@ impl<T: MotorTransport> SelectedMotors<T> {
         };
         if output != MotorOutput::ZERO && !self.capability.rumble() {
             return Err(InputError(
-                "selected controller motor capability is unqualified".into(),
+                "selected controller has no rumble capability".into(),
             ));
         }
         if self.submitted == Some(output) {

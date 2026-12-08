@@ -294,8 +294,11 @@ impl World {
             );
         }
         if self.map.environment.lights.enabled() {
-            self.note_once("session.background.light_gf_renderer_unowned",
-                "Native glare/flare controller state is retained, but its enabled GPU effect is not implemented.".to_owned(), Some(0x11));
+            self.note_once(
+                "session.background.light_gf_renderer_unowned",
+                "Glare/flare controller state kept; GPU effect not implemented.".to_owned(),
+                Some(0x11),
+            );
         }
         self.executed();
         Ok(())

@@ -513,9 +513,17 @@ impl World {
                             Ok(true) => self.play_camp_sound(CampSound::Ok),
                             Ok(false) => {}
                             Err(error) => {
-                                self.accuracy_limitation(crate::accuracy::UnsupportedBehavior::new(
-                                    "FL02", format!("Camp Use admission item={} effect={:04x}: {error}", action.facts.item, action.facts.effect), self.tick),
-                                    "decline item Use before target/effect admission; retain the Action menu and inventory unchanged")?;
+                                self.accuracy_limitation(
+                                    crate::accuracy::UnsupportedBehavior::new(
+                                        "FL02",
+                                        format!(
+                                            "Camp Use start item={} effect={:04x}: {error}",
+                                            action.facts.item, action.facts.effect
+                                        ),
+                                        self.tick,
+                                    ),
+                                    "item Use declined; Action menu and inventory unchanged",
+                                )?;
                             }
                         }
                     } else {
@@ -1276,8 +1284,14 @@ impl World {
                     }
                 }
                 Err(error) => {
-                    self.accuracy_limitation(crate::accuracy::UnsupportedBehavior::new("FL02", format!("Camp Use Work: {error}"), self.tick),
-                        "retain the owned Use receipt and refuse the unqualified recovery/consume boundary")?;
+                    self.accuracy_limitation(
+                        crate::accuracy::UnsupportedBehavior::new(
+                            "FL02",
+                            format!("Camp Use Work: {error}"),
+                            self.tick,
+                        ),
+                        "item Use state kept; recovery/consume skipped",
+                    )?;
                     return Ok(true);
                 }
             }
@@ -2397,7 +2411,10 @@ impl World {
         if let Some(layout) = &self.camp_cursor_layout
             && !layout.run_top_rows(&mut self.game_mode.menu, sync)
         {
-            self.refuse_accuracy("CB10c", "Camp row animation has no admitted finite PAF5 owner; preview retains the last admitted row geometry");
+            self.refuse_accuracy(
+                "CB10c",
+                "Camp row PAF5 animation unavailable; last row geometry kept",
+            );
         }
         let card_count = self.session_seed.as_ref().map_or(0, |seed| {
             seed.state
@@ -2411,7 +2428,10 @@ impl World {
         if let Some(layout) = &self.camp_cursor_layout
             && !layout.run_party_cards(&mut self.game_mode.menu, card_count, sync)
         {
-            self.refuse_accuracy("CB10c", "Camp party-card animation has no admitted finite PAF5 owner; preview retains the last admitted card geometry");
+            self.refuse_accuracy(
+                "CB10c",
+                "Camp party-card PAF5 animation unavailable; last card geometry kept",
+            );
         }
         // The cards and the control guide made or deleted this Run.
         self.run_camp_text();
@@ -2422,10 +2442,7 @@ impl World {
                 sync,
             )
         {
-            self.refuse_accuracy(
-                "CB10c",
-                "Camp item footer has no admitted finite animation source",
-            );
+            self.refuse_accuracy("CB10c", "Camp item footer animation unavailable");
         }
         if let Some(child) = self.game_mode.menu.items_use.as_mut() {
             child.run_windows(sync);
@@ -2438,7 +2455,10 @@ impl World {
                 sync,
             )
         {
-            self.refuse_accuracy("CB10c", "Camp cursor stop has no admitted PAF5 geometry; preview retains the last admitted cursor position");
+            self.refuse_accuracy(
+                "CB10c",
+                "Camp cursor stop has no PAF5 geometry; last cursor position kept",
+            );
         }
         let fade_running = self.fade.get(0).is_some_and(|fade| fade.working() == 1);
         let effects = self.advance_application_mode(fade_running);

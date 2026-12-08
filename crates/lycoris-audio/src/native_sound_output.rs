@@ -80,12 +80,10 @@ impl NativeSoundConsumer {
         if body.service_serial != self.last_service + 1
             || (!self.iop_unanchored && body.iop_frame != self.last_iop + 1)
         {
-            return Err(invalid("sound delivery skipped its admitted source credit"));
+            return Err(invalid("sound delivery out of order"));
         }
         if self.queue.len() >= 8 {
-            return Err(invalid(
-                "source sound delivery exceeds eight credited blocks",
-            ));
+            return Err(invalid("sound queue full (8 blocks)"));
         }
         self.enabled = true;
         self.iop_unanchored = false;
@@ -119,7 +117,7 @@ impl NativeSoundConsumer {
                 .as_ref()
                 .is_some_and(|other| other.len() < primary.len())
         {
-            return Err(invalid("source sound output has an invalid stereo extent"));
+            return Err(invalid("sound output buffer size invalid"));
         }
         primary.fill(0);
         for other in alternates.iter_mut().flatten() {
@@ -168,7 +166,7 @@ impl NativeSoundConsumer {
             self.consumed = self
                 .consumed
                 .checked_add(count as u64)
-                .ok_or_else(|| invalid("source sound consumption overflow"))?;
+                .ok_or_else(|| invalid("sound consumed-frame counter overflow"))?;
             if next.offset == next.body.pcm.len() {
                 self.queue.pop_front();
             }

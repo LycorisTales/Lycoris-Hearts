@@ -104,7 +104,7 @@ fn mint_epoch_from(counter: &AtomicU64, after: u64) -> Result<u64, String> {
             value.max(after).checked_add(1)
         })
         .map(|previous| previous.max(after).saturating_add(1))
-        .map_err(|_| "host presentation epoch exhausted".to_owned())
+        .map_err(|_| "presentation epoch counter overflow".to_owned())
 }
 
 // ---------------------------------------------------------------------------
@@ -858,10 +858,7 @@ pub enum TransportError {
 impl std::fmt::Display for TransportError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::QueueFull => f.write_str(
-                "the transport queue is full; the simulation worker has not reached a Run boundary \
-                 yet",
-            ),
+            Self::QueueFull => f.write_str("transport queue full"),
             Self::Gone => f.write_str("the simulation worker is not running"),
         }
     }
@@ -1659,13 +1656,13 @@ impl Worker {
         let session = self
             .session
             .as_ref()
-            .ok_or_else(|| io::Error::other("no title session owns this sound handoff"))?;
+            .ok_or_else(|| io::Error::other("menu sound: no title session"))?;
         if session.world().map.displayed != Some(u32::from(lycoris_engine::boot::TITLE_MAP))
             || self.halted
             || self.audio_lifecycle_fault.is_some()
         {
             return Err(io::Error::other(
-                "sound retention requires a healthy completed title",
+                "menu sound: session not on title, halted or faulted",
             ));
         }
         let clock = session.world().map.world_clock.current() as u32;
@@ -1749,7 +1746,7 @@ impl Worker {
             return;
         };
         if let Err(error) = bgm.bridge.rebind_with(|| session.rebind_bgm_delivery()) {
-            self.note(format!("native BGM delivery rebind failed: {error}"));
+            self.note(format!("music reattach failed: {error}"));
         }
     }
 
@@ -1757,7 +1754,7 @@ impl Worker {
         // A source callback can fail after committing its exact Held credit.
         // Absorb that accepted head before recording the stop on the World.
         if let Err(barrier_error) = self.freeze_bgm_host() {
-            self.note(format!("native BGM fault barrier failed: {barrier_error}"));
+            self.note(format!("music freeze failed: {barrier_error}"));
         }
         let Some(session) = self.session.as_mut() else {
             return;
@@ -1773,8 +1770,9 @@ impl Worker {
                     session.tick().0,
                 )
             });
-        if let Ok(Some(message)) = session.record_preview_limitation(fault.clone(),
-            "native BGM work has no qualified continuation; preserve the last accepted boundary and stop this runtime") {
+        if let Ok(Some(message)) = session
+            .record_preview_limitation(fault.clone(), "music cannot continue; playback stopped")
+        {
             crate::accuracy_log::record(&message);
         }
         self.playing = false;
@@ -1790,7 +1788,7 @@ impl Worker {
             status.step_target_runs = None;
         });
         self.set_phase(PlaybackPhase::Paused);
-        self.note(format!("native BGM source stopped: {message}"));
+        self.note(format!("music source stopped: {message}"));
     }
 
     fn settings_music(
@@ -1798,20 +1796,20 @@ impl Worker {
         epoch: u64,
     ) -> Result<Option<crate::audio_lane::SettingsMusicHold>, String> {
         if epoch != self.epoch.load(Ordering::Acquire) || self.session.is_none() {
-            return Err("the Camp music caller is no longer available".into());
+            return Err("Camp music: no active session".into());
         }
         if self.playing || self.step_budget > 0 {
-            return Err("the Camp caller must be paused before retaining its music".into());
+            return Err("Camp music: game not paused".into());
         }
         if self.halted || self.audio_lifecycle_fault.is_some() {
-            return Err("the Camp audio service stopped at an unsupported operation".into());
+            return Err("Camp music: session halted or audio faulted".into());
         }
         if self
             .bgm
             .as_ref()
             .is_some_and(|bgm| bgm.bridge.is_reconstructing())
         {
-            return Err("native BGM reconstruction must finish before retaining Camp music".into());
+            return Err("Camp music: music restore unfinished".into());
         }
         self.resume_bgm_host().map_err(|error| error.to_string())?;
         if let Some(bgm) = &self.bgm {
@@ -2366,8 +2364,7 @@ impl Worker {
                 });
                 self.set_phase(PlaybackPhase::Buffering {
                     reason: format!(
-                        "the simulation is {} ticks behind its fixed step; every due Run still \
-                         executes and none is dropped",
+                        "simulation {} ticks behind fixed step",
                         FixedStepClock::MAX_DEBT_TICKS
                     ),
                 });
@@ -2579,7 +2576,7 @@ impl Worker {
                         lycoris_engine::accuracy::AccuracyPolicy::Preview,
                         fault,
                         boundary_map,
-                        "Run skipped; playback continues",
+                        "frame skipped; playback continues",
                     ) {
                         crate::accuracy_log::record(&line);
                     }
@@ -2587,9 +2584,7 @@ impl Worker {
                     return true;
                 }
                 let message = if error.kind() == io::ErrorKind::Unsupported {
-                    format!(
-                        "fatal continuation unavailable: {error}; no safe owner fallback is registered for this interrupted Run"
-                    )
+                    format!("unsupported operation, no fallback: {error}")
                 } else {
                     error.to_string()
                 };
@@ -2603,7 +2598,9 @@ impl Worker {
                 self.step_budget = 0;
                 self.resync = true;
                 if let Err(barrier_error) = self.freeze_bgm_host() {
-                    self.note(format!("failed-Run BGM barrier refused: {barrier_error}"));
+                    self.note(format!(
+                        "music freeze failed after failed frame: {barrier_error}"
+                    ));
                 }
                 if let Some(audio) = self.audio.control.as_ref() {
                     audio.pause();
@@ -2638,18 +2635,14 @@ impl Worker {
             let result = session
                 .take_normal_save_result()
                 .map(|result| result.map_err(|error| error.to_string()))
-                .unwrap_or_else(|| {
-                    Err("normal save request completed without an admission result".to_owned())
-                });
+                .unwrap_or_else(|| Err("normal save finished without a result".to_owned()));
             let _ = reply.try_send(result);
         }
         if let Some(reply) = self.pending_native_save_reply.take() {
             let result = session
                 .take_native_save_result()
                 .map(|result| result.map_err(|error| error.to_string()))
-                .unwrap_or_else(|| {
-                    Err("native save request completed without an admission result".to_owned())
-                });
+                .unwrap_or_else(|| Err("native save finished without a result".to_owned()));
             let _ = reply.try_send(result);
         }
         let elapsed = started.elapsed().as_secs_f64() * 1000.0;
@@ -2697,7 +2690,7 @@ impl Worker {
         let mut native_publication_failure = if ordered_video {
             outcome.publication_refused.map(|error| {
                 format!(
-                    "native prepared boundary {} could not be retained: {}: {error}",
+                    "tick {} picture not stored: {}: {error}",
                     outcome.tick.0,
                     error.code()
                 )
@@ -2886,7 +2879,7 @@ impl Worker {
             && let Some(bgm) = &self.bgm
             && let Err(error) = bgm.bridge.flush_prior(batch.service_serial)
         {
-            audio_refused = Some(format!("native BGM predecessor fence failed: {error}"));
+            audio_refused = Some(format!("earlier music flush failed: {error}"));
         }
         if let Some(owner) = &self.audio.retained_title_sound {
             let published = (|| -> io::Result<()> {
@@ -3052,7 +3045,7 @@ impl Worker {
                 Ok(()) => {}
                 Err(error) if ordered_video => {
                     native_publication_failure = Some(format!(
-                        "native prepared boundary {} lost FIFO admission: {error:?}",
+                        "tick {} picture refused by mailbox: {error:?}",
                         tick.0
                     ));
                 }
@@ -3178,7 +3171,7 @@ impl Worker {
             }
             if let Err(error) = self.freeze_bgm_host() {
                 self.note(format!(
-                    "native publication failure BGM barrier refused: {error}"
+                    "music freeze failed after picture failure: {error}"
                 ));
             }
             self.set_phase(PlaybackPhase::Failed {
@@ -3333,7 +3326,7 @@ impl Worker {
                         .as_ref()
                         .is_some_and(|bgm| bgm.bridge.is_reconstructing())
                     {
-                        self.note("native BGM reconstruction is incomplete; replace this runtime before playing".to_owned());
+                        self.note("music restore unfinished; cannot play".to_owned());
                         return true;
                     }
                     if self.awaiting_preparation.is_none()
@@ -3482,7 +3475,7 @@ impl Worker {
                             status.step_runs_pending.saturating_sub(u64::from(count));
                         status.step_target_runs = None;
                     });
-                    self.note("native BGM reconstruction is incomplete; replace this runtime before stepping".to_owned());
+                    self.note("music restore unfinished; cannot step".to_owned());
                     return true;
                 }
                 self.playing = false;
@@ -3518,7 +3511,7 @@ impl Worker {
             return false;
         };
         let message = format!(
-            "audio service stopped at block {} on {}: a fresh playback runtime is required to restart",
+            "audio service stopped at block {} on {}; restart needs new session",
             fault.tick, fault.finding
         );
         self.playing = false;
@@ -3608,7 +3601,7 @@ impl Worker {
                     Ok(bgm) => bgm,
                     Err(error) => {
                         self.set_phase(PlaybackPhase::Failed {
-                            message: format!("native BGM host driver could not start: {error}"),
+                            message: format!("music service start failed: {error}"),
                         });
                         return;
                     }
@@ -3825,7 +3818,7 @@ impl Worker {
                 (Some(bridge), Some(attachment)) => match bridge.consumer_cut() {
                     Ok(cut) => Some((attachment, cut)),
                     Err(error) => {
-                        self.fail_restore(format!("native BGM restored cut unavailable: {error}"));
+                        self.fail_restore(format!("restored music position unavailable: {error}"));
                         return;
                     }
                 },
@@ -3998,7 +3991,7 @@ impl Worker {
             session.publish_initial_picture()?;
             session
                 .lease(Tick(0))
-                .ok_or_else(|| io::Error::other("initial picture publication produced no lease"))
+                .ok_or_else(|| io::Error::other("initial picture not published"))
         })();
         match outcome {
             Ok(lease) => {
@@ -4036,7 +4029,7 @@ impl Worker {
         if let Some(owner) = &self.audio.retained_title_sound
             && let Err(error) = owner.set_driver_activity(false, false)
         {
-            self.note(format!("retained sound release failed: {error}"));
+            self.note(format!("title sound stop failed: {error}"));
         }
         // Join the independent host driver before invalidating its session cut.
         self.bgm.take();
@@ -4107,11 +4100,11 @@ impl Worker {
         let session = self
             .session
             .as_mut()
-            .ok_or_else(|| "there is no active playback picture to refresh".to_owned())?;
+            .ok_or_else(|| "picture refresh: no active session".to_owned())?;
         let tick = session.tick();
         let lease = session
             .lease(tick)
-            .ok_or_else(|| format!("tick {} has no retained picture to refresh", tick.0))?;
+            .ok_or_else(|| format!("tick {} has no picture to refresh", tick.0))?;
         self.mailbox.retire(session.generation(), epoch);
         if let (Some(channel), Some(page)) =
             (self.overlay.as_ref(), live_page_at(session, epoch, tick))
@@ -4179,7 +4172,7 @@ impl Worker {
             let movie_active = session.movie_state().state_4c;
             let lease = session
                 .lease(target)
-                .ok_or_else(|| format!("saved tick {} has no retained picture", target.0))?;
+                .ok_or_else(|| format!("saved tick {} has no picture", target.0))?;
             // Keep the presentation epoch: movie/dissolve media belongs to it and
             // must remain available while the shell serializes the save. Clear
             // only queued leases, then republish the exact frozen boundary.
@@ -4251,8 +4244,9 @@ impl Worker {
         let Some(session) = self.session.as_mut() else {
             return;
         };
-        if let Ok(Some(message)) = session.record_preview_limitation(fault,
-            "picture consumer omitted unsupported output; continue simulation and subsequent picture preparation") {
+        if let Ok(Some(message)) = session
+            .record_preview_limitation(fault, "unsupported picture output left out; play continues")
+        {
             crate::accuracy_log::record(&message);
         }
     }
@@ -4269,8 +4263,10 @@ impl Worker {
             format!("audio block tick {}: {}", fault.tick, fault.detail),
             session.tick().0,
         );
-        if let Ok(Some(message)) = session.record_preview_limitation(stop,
-            "detach the failed audio service and continue testing without its audio until a new playback runtime; no accurate sound output claimed") {
+        if let Ok(Some(message)) = session.record_preview_limitation(
+            stop,
+            "failed audio service detached; play continues without it",
+        ) {
             crate::accuracy_log::record(&message);
         }
         // UnsupportedAudioEffect is sticky only after the service has
@@ -4318,8 +4314,7 @@ impl Worker {
         } else {
             self.capture_holds_expired = self.capture_holds_expired.saturating_add(1);
             self.note(format!(
-                "playback.capture_hold: tick {} was held for {} seconds and no painted picture of \
-                 it was acknowledged; playback continued and the capture may be missing",
+                "playback.capture_hold: tick {} not painted after {} seconds; capture may be missing",
                 tick.0,
                 CAPTURE_HOLD_TIMEOUT.as_secs(),
             ));
@@ -4436,8 +4431,7 @@ impl Worker {
         ) && now.saturating_duration_since(started) >= FIRST_PICTURE_TIMEOUT
         {
             self.note(format!(
-                "{boundary:?} picture admission: tick {} waited {} seconds with the game on screen \
-                 and no painted picture of it was acknowledged; playback continued",
+                "{boundary:?} picture admission: tick {} not painted after {} seconds; playback continued",
                 tick.0,
                 FIRST_PICTURE_TIMEOUT.as_secs(),
             ));
@@ -4453,8 +4447,7 @@ impl Worker {
         {
             let seconds = self.first_picture_timeout.as_secs();
             self.note(format!(
-                "first picture admission: epoch {epoch}, tick {} waited {seconds} seconds with the \
-                 game on screen and no painted picture of it was acknowledged; playback continued",
+                "first picture admission: epoch {epoch}, tick {} not painted after {seconds} seconds; playback continued",
                 tick.0,
             ));
             self.finish_first_picture(epoch, tick, Ok(()));

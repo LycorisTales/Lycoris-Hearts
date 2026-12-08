@@ -234,7 +234,7 @@ impl VibrationRuntime {
 
     fn write_word(&mut self, word: u32, writes: &mut Vec<MotorWrite>) -> io::Result<()> {
         if self.player.port != 0 {
-            return Err(gap("native vibration pad port has no qualified owner"));
+            return Err(gap("vibration pad port is not 0"));
         }
         let pair = if self.pad0.enabled {
             MotorPair {
@@ -347,13 +347,13 @@ impl VibrationRuntime {
                 .direct_words
                 .get(address.offset as usize / 4)
                 .copied()
-                .ok_or_else(|| gap("native direct cursor exceeds its retained three words")),
+                .ok_or_else(|| gap("VIB direct cursor past its three words")),
             VibStorage::Attached => {
                 let bytes = &self
                     .player
                     .attachment
                     .as_ref()
-                    .ok_or_else(|| gap("native VIB cursor has no retained attachment"))?
+                    .ok_or_else(|| gap("VIB cursor without attached data"))?
                     .bytes;
                 let begin = address.offset as usize;
                 let end = begin
@@ -361,7 +361,7 @@ impl VibrationRuntime {
                     .ok_or_else(|| gap("native VIB cursor overflow"))?;
                 let word = bytes
                     .get(begin..end)
-                    .ok_or_else(|| gap("native VIB cursor exceeds attachment"))?;
+                    .ok_or_else(|| gap("VIB cursor past attached data"))?;
                 Ok(u32::from_le_bytes(
                     word.try_into().map_err(|_| gap("native VIB word width"))?,
                 ))
@@ -490,7 +490,7 @@ impl VibrationRuntime {
                 let increment = self.player.rate * sync;
                 let next = self.player.clock + increment;
                 if !sync.is_finite() || !increment.is_finite() || !next.is_finite() {
-                    return Err(gap("native VIB float clock arithmetic is unqualified"));
+                    return Err(gap("VIB clock not finite"));
                 }
                 qualified_unsigned_clock(next)?;
                 self.player.clock = next;
@@ -655,15 +655,13 @@ fn qualified_unsigned_clock(value: f32) -> io::Result<u32> {
     if value.is_finite() && (0.0..2_147_483_648.0).contains(&value) {
         Ok(value as u32)
     } else {
-        Err(gap(
-            "native VIB unsigned clock conversion is outside its qualified range",
-        ))
+        Err(gap("VIB clock outside 0..2^31"))
     }
 }
 fn spend(fuel: &mut usize) -> io::Result<()> {
     *fuel = fuel
         .checked_sub(1)
-        .ok_or_else(|| gap("native VIB finite work admission exhausted"))?;
+        .ok_or_else(|| gap("VIB step budget exhausted"))?;
     Ok(())
 }
 fn fold_u64(value: u64, word: &mut dyn FnMut(u32)) {

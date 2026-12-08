@@ -572,9 +572,7 @@ impl FormationActionState {
                     if finished || contact {
                         if let Some(prev_slot) = previous(manager, slot) {
                             let prev = manager.members[prev_slot]
-                                .ok_or_else(|| {
-                                    invalid("Wave predecessor slot is no longer occupied")
-                                })?
+                                .ok_or_else(|| invalid("Wave previous member slot empty"))?
                                 .actor;
                             let prev_facts = host.actor(prev)?;
                             if !matches!(prev_facts.actor.action_status, 13 | 15) {

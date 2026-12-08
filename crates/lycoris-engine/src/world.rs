@@ -1147,7 +1147,7 @@ pub trait EventAssets {
     ) -> io::Result<fall_ground::GroundAdmission> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "native ground admission is unprepared",
+            "prepared ground not provided",
         ))
     }
 
@@ -1300,7 +1300,7 @@ pub trait EventAssets {
         let _ = (address, source, frame, had_controller);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "retained animation facts provider is unowned",
+            "animation set facts not provided",
         ))
     }
     fn sample_retained_pose(
@@ -1312,7 +1312,7 @@ pub trait EventAssets {
         let _ = (request, source, pose);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "retained animation sampling provider is unowned",
+            "animation set sampling not provided",
         ))
     }
 
@@ -1324,7 +1324,7 @@ pub trait EventAssets {
         let _ = (address, source);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "retained animation bindings provider is unowned",
+            "animation set bindings not provided",
         ))
     }
     fn retained_animation_controller_flags(
@@ -1335,7 +1335,7 @@ pub trait EventAssets {
         let _ = (address, source);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "retained animation flags provider is unowned",
+            "animation set flags not provided",
         ))
     }
     fn retained_animation_signal(
@@ -1348,7 +1348,7 @@ pub trait EventAssets {
         let _ = (address, source, name, frame);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "retained animation signal provider is unowned",
+            "animation set signal not provided",
         ))
     }
     /// The paired odd KODS member belongs to the same retained allocation as
@@ -1361,7 +1361,7 @@ pub trait EventAssets {
         let _ = (address, source);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "retained animation script provider is unowned",
+            "animation set script not provided",
         ))
     }
 
@@ -1589,10 +1589,12 @@ pub trait EventAssets {
         map: u32,
         frame: Option<f32>,
     ) -> io::Result<Option<[f32; 3]>> {
-        let frame = frame.ok_or_else(|| io::Error::new(
-            io::ErrorKind::Unsupported,
-            "RBAD GetPlayingAnimationFrame(0) owner is unavailable for an unqualified fog consumer",
-        ))?;
+        let frame = frame.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "fog sample has no RBAD GetPlayingAnimationFrame(0) frame",
+            )
+        })?;
         self.sample_map_fog_colour_at_frame(map, frame)
     }
 
@@ -2247,8 +2249,7 @@ pub trait EventAssets {
 
     fn glyph_metrics(&mut self) -> io::Result<crate::message::FontMetrics> {
         Ok(crate::message::FontMetrics::Unavailable(
-            "this provider answers no basic font (disc file 26), so text has no spacing table and every advance is the fixed pitch (glyph width << 5) >> 12"
-                .to_owned(),
+            "provider has no basic font (disc file 26)".to_owned(),
         ))
     }
 
@@ -2458,7 +2459,7 @@ impl std::fmt::Display for MapParticleRefusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             formatter,
-            "create particles renderer {} has no runtime owner; refusing the whole map particle tree",
+            "create particles renderer {} unsupported; map particle tree refused",
             self.renderer
         )
     }
@@ -3759,8 +3760,8 @@ impl World {
         } else {
             // These callers already have an explicit partial/no-op preview
             // branch. Preserve it, but never silently discard its qualification.
-            let _ = self.accuracy_limitation(fault,
-                "continue the caller's existing partial preview result; the refused effect remains unsupported");
+            let _ = self
+                .accuracy_limitation(fault, "continue with the caller's partial preview result");
         }
     }
 
@@ -6131,7 +6132,7 @@ impl World {
         {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "BattleInFade Run requires the shared engine random owner",
+                "BattleInFade Run needs shared RNG",
             ));
         }
         let color_exclusive = self
@@ -6821,7 +6822,7 @@ impl World {
                     if self.actors.get(id).is_some() {
                         return Err(io::Error::new(
                             io::ErrorKind::Unsupported,
-                            "life controller stopped a surviving actor; later stage suppression is unowned",
+                            "life controller stopped a surviving actor: unsupported",
                         ));
                     }
                     continue;
@@ -7013,7 +7014,7 @@ impl World {
             if strict_eye && head.eye.halt == 0 && head.eye.model_morph_object.is_none() {
                 return Err(crate::accuracy::UnsupportedBehavior::new(
                     "AM13",
-                    format!("actor slot {slot} bound eye has no qualified FSS object identity"),
+                    format!("actor slot {slot} bound eye has no FSS object"),
                     tick,
                 )
                 .into_error());
@@ -7058,10 +7059,7 @@ impl World {
                 if strict_eye {
                     return Err(crate::accuracy::UnsupportedBehavior::new(
                         "AM13",
-                        format!(
-                            "clone slot {} has MorphObject but no qualified FSS object identity",
-                            id.index
-                        ),
+                        format!("clone slot {} has MorphObject but no FSS object", id.index),
                         tick,
                     )
                     .into_error());
@@ -7073,9 +7071,7 @@ impl World {
         if bound != 0 {
             self.note_once(
                 "session.eye.binding_gate",
-                format!(
-                    "eye control ran for {bound} model-bound character(s): RCAD+0x0A bit 0 enabled it, the MorphObject node supplied the eye, and the face object's UV-shift pair receives it"
-                ),
+                format!("eye control ran for {bound} model-bound character(s)"),
                 Some(0x33),
             );
         }
@@ -7086,7 +7082,7 @@ impl World {
                     format!("session.eye.random_unavailable:{kind}"),
                     "session.eye.random_unavailable",
                     format!(
-                        "actor slot {slot}'s eye move type {kind} ({} eye move, {}) draws its targets from the global random stream; this standalone call supplied no shared session RNG, so the eye holds",
+                        "actor slot {slot} eye move type {kind} ({} eye move, {}): no session RNG, eye holds",
                         if kind == 1 { "normal" } else { "around" },
                         if kind == 1 {
                             "an occasional small glance"
@@ -7100,7 +7096,7 @@ impl World {
                     format!("session.eye.eyeball_number:{number}"),
                     "session.eye.eyeball_number",
                     format!(
-                        "set eye ball no({number}) on actor slot {slot} is four or above: refuses it through error(111, .., 0x8000) and report error(46, 3) without writing"
+                        "set eye ball no({number}) on actor slot {slot} is four or above: refused"
                     ),
                     Some(0x33),
                 ),
@@ -7196,7 +7192,7 @@ impl World {
             let mut fault = crate::accuracy::UnsupportedBehavior::new(finding, form, self.tick);
             fault.opcode = Some(command.opcode);
             fault.offset = Some(command.offset);
-            self.accuracy_limitation(fault, "continue the existing partial preview handler; unsupported effects are not accuracy-qualified")?;
+            self.accuracy_limitation(fault, "continue with the partial preview handler")?;
         }
         Ok(())
     }
@@ -7452,7 +7448,7 @@ impl World {
                         format!("session.actor.head_look_missing:{character}"),
                         "session.actor.head_look_missing",
                         format!(
-                            "EngineRequest::HeadLook targets character {character}/{variant}, which is not live; get character class2 returns null and the handler takes its error arm"
+                            "EngineRequest::HeadLook target character {character}/{variant} not live"
                         ),
                         Some(0x2d),
                     );
@@ -7551,9 +7547,9 @@ impl World {
                         let message = if command.command.argument & 1 == 0 {
                             "command 0x68 kept its selected persistence stores for the main loop"
                         } else if self.global_visual.source_qualified_host_aa() {
-                            "command 0x68 kept its raw AA store and the pending compiled main-loop packet for the progressive host AA"
+                            "command 0x68 kept its raw AA store and pending main-loop packet"
                         } else {
-                            "command 0x68 kept its raw AA store and rebuild request; no host AA main-loop owner is installed"
+                            "command 0x68 kept its raw AA store and rebuild request; no host AA"
                         };
                         self.note_once(
                             "session.global-visual.raw-store",
@@ -7641,7 +7637,7 @@ impl World {
                     {
                         self.refuse_accuracy(
                             "SC21",
-                            "pause admission requires application and background lifecycle owners"
+                            "pause gate unknown: application or background state missing"
                                 .to_owned(),
                         );
                     } else {
@@ -7780,10 +7776,7 @@ impl World {
             _ => None,
         };
         let Some(admission) = admission else {
-            self.refuse_accuracy(
-                "SC20",
-                "packing admission flag is unqualified for this build/state",
-            );
+            self.refuse_accuracy("SC20", "packing flag unknown for this build/state");
             return Ok(());
         };
         self.packing_files.load(row, file, Some(size), admission);
@@ -7822,7 +7815,7 @@ impl World {
         {
             let mut fault = crate::accuracy::UnsupportedBehavior::new(
                 "IN01",
-                format!("{family} owner or native admission unavailable"),
+                format!("{family} unsupported"),
                 self.tick,
             );
             fault.opcode = Some(command.opcode);
@@ -7836,7 +7829,7 @@ impl World {
             let finding = crate::accuracy_guards::command_gap(command).map_or("IN01", |gap| gap.0);
             let mut fault = crate::accuracy::UnsupportedBehavior::new(
                 finding,
-                format!("{family} owner or native admission unavailable"),
+                format!("{family} unsupported"),
                 self.tick,
             );
             fault.opcode = Some(command.opcode);
@@ -7872,8 +7865,7 @@ impl World {
             return;
         }
         let message = format!(
-            "{key} — {}; the {family} subsystem is not owned by this session, \
-             so the request is recorded and not applied",
+            "{key} — {}; {family} unsupported, request not applied",
             row.name,
         );
         self.note(Severity::Warning, code, message, Some(opcode));
@@ -8069,7 +8061,7 @@ impl World {
                 Severity::Warning,
                 "session.map.load_refused",
                 format!(
-                    "opcode 0x40 asked for map {map} in slot {slot}; load data refused it (get map file number accepts ids below 1000 only, debug)"
+                    "opcode 0x40 map {map} slot {slot}: load data refused (map ids below 1000 only)"
                 ),
                 Some(0x40),
             );
@@ -8136,7 +8128,7 @@ impl World {
                     Severity::Warning,
                     "session.title.camera_unresolved",
                     format!(
-                        "native title camera selector{} cut{} target{} was unresolved",
+                        "title camera selector{} cut{} target{} unresolved",
                         name.selector, name.cut, name.target
                     ),
                     None,
@@ -8165,7 +8157,7 @@ impl World {
         self.note_once(
             "session.map.slot_zero_entry",
             format!(
-                "opcode 0x40 named slot 0, the displayed slot, for map {map}: the map load's early-out leaves the record untouched, so this map was already attached (status 0x40) and settled (0x1000) by the mode the session entered from, and the background's animation stage runs. This session has no such prior state, so PlaybackPolicy::slot_zero_load_enters_settled reproduces it with the counter at zero; the real counter carries the ticks before this session and is not recoverable from the disc{}",
+                "opcode 0x40 slot 0 for map {map}: entered as already settled, counter at zero{}",
                 if already_resident {
                     " (this load was already resident)"
                 } else {
@@ -8199,7 +8191,7 @@ impl World {
             Severity::Info,
             "session.entry.trigger_map",
             format!(
-                "map {map} is entered before tick 1 using retained starting-map source {}; the field transition would already have staged it, and the map change's state 7 settled the map and placed the player at stand {} ({}). This session resumes that boundary with map setting argument {entry_argument}; only a source-proven terminal init launcher omits the already-consumed map-script start. This session has no such prior state, so PlaybackPolicy::preload_trigger_map reproduces it; the map counter starts at zero for the reason slot_zero_load_enters_settled already names",
+                "map {map} entered before tick 1 from starting-map source {}, stand {} ({}), map setting argument {entry_argument}",
                 origin.selected_trigger,
                 origin.stand,
                 origin.stand_source.as_str(),
@@ -8220,7 +8212,7 @@ impl World {
                 Severity::Info,
                 "session.entry.authored_preview_pose",
                 format!(
-                    "authored-preview map {map} has no recovered stand position; its entry uses the event's first unconditional opcode 0x30 at payload offset {:#x}, which places the current character at {:?} with ground height enabled. Map setting reads it through stand 0's saved-vector arm",
+                    "authored-preview map {map} has no stand position; uses opcode 0x30 at payload offset {:#x}, position {:?}",
                     pose.offset, pose.position,
                 ),
                 Some(0x30),
@@ -8242,9 +8234,7 @@ impl World {
             self.note(
                 Severity::Info,
                 "session.entry.init_fade_inherited",
-                format!(
-                    "init-trigger map {map} begins after step3's change map(1, 0x7f) state-1 fade has completed, so fade slot 0 inherits held black before tick 1; the event's first authored Command67 replaces it"
-                ),
+                format!("init-trigger map {map} starts with fade slot 0 held black"),
                 Some(0x67),
             );
         }
@@ -8285,7 +8275,7 @@ impl World {
             Severity::Info,
             "session.entry.visibility_inherited",
             format!(
-                "map {map} inherits {applied} completed opcode 0x47 writes from its ordinary pre-event field setup after {runs} Runs; the {run_limit}-Run completion cap is playback reconstruction policy, not a console duration, and no elapsed clocks, flags, actors, audio, fades, messages or RNG state cross the boundary"
+                "map {map} inherits {applied} opcode 0x47 writes from field setup after {runs} frames (cap {run_limit})"
             ),
             Some(0x47),
         );
@@ -8303,7 +8293,7 @@ impl World {
             Severity::Info,
             "session.entry.authored_preview_ground",
             format!(
-                "the ordinary character run field floor tail was evaluated at tick 0 after applying opcode 0x30 offset {:#x}; check land event alone decides which map scripts start",
+                "field floor tail evaluated at tick 0 after opcode 0x30 offset {:#x}",
                 pose.offset,
             ),
             Some(0x30),
@@ -8401,7 +8391,7 @@ impl World {
                         format!("session.entry.stand_abstraction:{stand}"),
                         "session.entry.stand_abstraction",
                         format!(
-                            "opcode 0x1c named stand-position number {stand}, an abstraction row that keeps a number of 1000 or more without copying known vectors (1012 with no inline rotation, flag 220 clear or no battle match, codes above 1013, a 1000-1009 local of 1000 or more, a 1010 character with no collision class, or no calling script slot); the lookup then stores stand 0 and uninitialised stack quads, so the configured stand word keeps its value"
+                            "opcode 0x1c stand-position number {stand} resolves no vectors; configured stand word kept"
                         ),
                         Some(0x1c),
                     ),
@@ -8431,7 +8421,7 @@ impl World {
         if !self.entry_context.written {
             self.note_once(
                 "session.entry.context_unwritten",
-                "map setting's placement step reads the stand from the configured stand word, which nothing in this session has written: no opcode 0x1c has run and this event has no trigger-map entry. That word normally comes from the field's map change, which is outside the session, so the placement is reported and the current character keeps the position his own script gives him"
+                "map setting placement: configured stand word never written; character keeps its position"
                     .to_owned(),
                 Some(opcode),
             );
@@ -8459,9 +8449,7 @@ impl World {
                 self.note(
                     Severity::Warning,
                     "session.entry.stand_unresolved",
-                    format!(
-                        "map {map} answered no stand record {stand}; get stand position reads the slot-5 RLF2 table at RLF2+0x0C and this session's provider did not, so the current character keeps whatever position its own script gives it"
-                    ),
+                    format!("map {map} has no stand record {stand}; character keeps its position"),
                     Some(opcode),
                 );
                 return Ok(());
@@ -8470,9 +8458,7 @@ impl World {
                 self.note(
                     Severity::Warning,
                     "session.entry.stand_empty",
-                    format!(
-                        "map {map} stand record {stand} carries bit 15 of +0x06, the empty marker get stand position fails on, so setting map places the character at the origin with no rotation"
-                    ),
+                    format!("map {map} stand record {stand} is empty; character placed at origin"),
                     Some(opcode),
                 );
                 ([0.0; 3], [0.0; 3], false)
@@ -8487,9 +8473,7 @@ impl World {
                     self.note(
                         Severity::Info,
                         "session.entry.stand_unsnapped",
-                        format!(
-                            "map {map} answered no landscape under stand {stand}, so the record's own Y is kept instead of get height's"
-                        ),
+                        format!("map {map} has no landscape under stand {stand}; record Y kept"),
                         Some(opcode),
                     );
                 }
@@ -8561,7 +8545,7 @@ impl World {
             Severity::Info,
             "session.entry.stand_applied",
             format!(
-                "character {} placed at map {} stand {} ({:?}, yaw {}) by the map setting's placement step, whose stand is the configured stand word >> 10; the Y is {}",
+                "character {} placed at map {} stand {} ({:?}, yaw {}); Y is {}",
                 stand.character,
                 stand.map,
                 stand.stand,
@@ -8647,7 +8631,7 @@ impl World {
                             Severity::Warning,
                             "session.map.change_refused",
                             format!(
-                                "opcode 0x44 called change map(1, {:#04x}) and it refused ({refusal:?}, debug); the handler takes error(97)/report error(38, 3), returns -1 and installs no wait",
+                                "opcode 0x44 change map(1, {:#04x}) refused ({refusal:?}); no wait installed",
                                 command.argument
                             ),
                             Some(0x44),
@@ -8852,7 +8836,7 @@ impl World {
                 format!("session.background.animation_query_unowned:{selector}"),
                 "session.background.animation_query_unowned",
                 format!(
-                    "Command4e selector {selector} ({form}) is not owned; no event value is written"
+                    "Command4e selector {selector} ({form}) unsupported; no event value written"
                 ),
                 Some(0x4e),
             );
@@ -9238,7 +9222,7 @@ impl World {
         if named {
             self.note_once(
                 "session.background.play_animation_named",
-                format!("opcode 0x45 name mode {name_mode} reached the background-wide path; named plays belong to the map object controller"),
+                format!("opcode 0x45 name mode {name_mode} reached the background-wide path"),
                 Some(0x45),
             );
             self.diagnosed();
@@ -9248,7 +9232,7 @@ impl World {
             self.note(
                 Severity::Warning,
                 "session.background.play_animation_operands",
-                "opcode 0x45's argument bit 0 names a start-frame operand the instruction does not carry, so the background animation frame is left alone"
+                "opcode 0x45 argument bit 0 set without a start-frame operand; frame unchanged"
                     .to_owned(),
                 Some(0x45),
             );
@@ -9266,7 +9250,7 @@ impl World {
         if name_mode == 1 {
             self.note_once(
                 "session.background.stop_animation_named",
-                format!("opcode 0x46 name mode {name_mode} reached the background-wide path; named stops belong to the map object controller"),
+                format!("opcode 0x46 name mode {name_mode} reached the background-wide path"),
                 Some(0x46),
             );
             self.diagnosed();
@@ -9302,8 +9286,7 @@ impl World {
                 .set_display(usize::from(request.slot), request.value >= 0.5);
             self.note_once(
                 "session.background.visibility_whole",
-                "opcode 0x47 mode 0 took the unnamed arm: it sets the no-render flag and background status bit 0 for the whole displayed map. The flag is executed; the scene tree it suppresses is the presentation's"
-                    .to_owned(),
+                "opcode 0x47 mode 0 unnamed arm: no-render flag set for the whole map".to_owned(),
                 Some(0x47),
             );
         }
@@ -9347,9 +9330,7 @@ impl World {
         let Some(tree) = assets.background_visibility_tree(map)? else {
             self.note_once(
                 "session.background.object_visibility_tree",
-                format!(
-                    "map {map} has no prepared visibility tree: named and landscape visibility writes are kept as history only"
-                ),
+                format!("map {map} has no visibility tree; visibility writes kept as history"),
                 Some(0x47),
             );
             return Ok(None);
@@ -9627,7 +9608,7 @@ impl World {
                     })
                     .collect(),
                 Err(_) => {
-                    gap.get_or_insert("background auto-rate node lacks a qualified renderer");
+                    gap.get_or_insert("background auto-rate node has no supported renderer");
                     Vec::new()
                 }
             }
@@ -9651,7 +9632,7 @@ impl World {
             let mut fault = crate::accuracy::UnsupportedBehavior::new("CB05", form, self.tick);
             fault.opcode = Some(command.opcode);
             fault.offset = Some(command.offset);
-            self.accuracy_limitation(fault, "play the named rate on the qualified objects only")?;
+            self.accuracy_limitation(fault, "play the named rate on supported objects only")?;
             self.diagnosed();
         }
         self.map.object_display.attach(Arc::clone(&pack));
@@ -9769,7 +9750,7 @@ impl World {
                 let random = random.ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::Unsupported,
-                        "script BattleInFade requires the shared engine random owner",
+                        "script BattleInFade needs shared RNG",
                     )
                 })?;
                 self.battle_set_battle_in_fade(flags, duration, random)
@@ -10016,7 +9997,7 @@ impl World {
                 Severity::Warning,
                 "session.equipment.no_character",
                 format!(
-                    "opcode 0x1a targets character {}/{} which is not live; get character class2 returns null and the display arm takes its error path",
+                    "opcode 0x1a target character {}/{} not live",
                     request.character, request.variant
                 ),
                 Some(0x1a),
@@ -10037,8 +10018,7 @@ impl World {
         if self.session_seed.is_none() {
             self.note_once(
                 "session.inventory.unseeded",
-                "opcode 0x19 writes character data's item banks through character person manager (debug, the record at [[]+0x54]+0x20 + 880*id); this session installed no seed, so it holds no personal records and the command is recorded rather than applied"
-                    .to_owned(),
+                "opcode 0x19 item-bank write not applied: no session seed".to_owned(),
                 Some(0x19),
             );
             self.diagnosed();
@@ -10229,10 +10209,7 @@ impl World {
         self.note_once_dynamic(
             format!("session.camera.diagnostic:{diagnostic:?}"),
             "session.camera.diagnostic",
-            format!(
-                "camera_runtime reports {diagnostic:?}, a value this port states rather than \
-                 guesses"
-            ),
+            format!("camera_runtime reports {diagnostic:?}"),
             Some(opcode),
         );
     }
@@ -10263,7 +10240,7 @@ impl World {
                 ),
                 "session.camera.scene_no_map",
                 format!(
-                    "get camera object selector {} cut {} ({role}) ran with no map attached, so the engine's own no-data arm answers the system's {object} object, which the handler kept",
+                    "get camera object selector {} cut {} ({role}): no map attached, system {object} object kept",
                     name.selector, name.cut
                 ),
                 Some(opcode),
@@ -10281,7 +10258,7 @@ impl World {
             ),
             "session.camera.scene_unresolved",
             format!(
-                "get camera object selector {} cut {} ({role}) names a node map {map}'s scene holds (or a scene the asset provider cannot search) and the session could not place it; the transcribed half of the handler ran and the object keeps its position",
+                "get camera object selector {} cut {} ({role}): node of map {map} not placed; object keeps its position",
                 name.selector, name.cut
             ),
             Some(opcode),
@@ -10538,7 +10515,8 @@ impl World {
                 Some(parent) => self.camera_system.system.set_node_parent(parent),
                 None => self.note_once(
                     "session.camera.node_parent_unresolved",
-                    "SetValue type 25 or 26 made a background node the camera's +0x208 parent, and the provider resolves no +0xD0 for it; the camera keeps its previous parent".to_owned(),
+                    "SetValue type 25/26 camera parent node unresolved; previous parent kept"
+                        .to_owned(),
                     None,
                 ),
             }
@@ -10549,7 +10527,7 @@ impl World {
                 Some(parent) => self.camera_system.system.set_target_node_parent(Some(parent)),
                 None => self.note_once(
                     "session.camera.target_node_parent_unresolved",
-                    "SetValue type 25 or 26 made a background node the camera target's +0x208 parent, and the provider resolves no +0xD0 for it; the target keeps its previous parent".to_owned(),
+                    "SetValue type 25/26 camera target parent node unresolved; previous parent kept".to_owned(),
                     None,
                 ),
             },
@@ -10897,7 +10875,7 @@ impl World {
                     format!("session.camera.rail_scene_unresolved:{}", name.cut),
                     "session.camera.rail_scene_unresolved",
                     format!(
-                        "rail camera total control process selected RailCam{:02} but get camera object resolves no scene position for it; the rail pose comes from the map's FAS and the transcribed half of select camera still ran",
+                        "rail camera selected RailCam{:02} but it has no scene position",
                         facts.index
                     ),
                     None,
@@ -10984,7 +10962,7 @@ impl World {
                     .ok_or_else(|| {
                         io::Error::new(
                             io::ErrorKind::Unsupported,
-                            "retained camera hierarchy parent has no prepared SSF local channels",
+                            "camera hierarchy parent has no SSF local channels",
                         )
                     })?,
             };
@@ -11242,7 +11220,7 @@ impl World {
                 self.note_once(
                     "session.camera.frame_refused",
                     format!(
-                        "make matrix refused this Run's pose: {error}. A degenerate direction (eye == target) or a zero half-angle tangent is a divide by zero in the engine too; the previous frame stands"
+                        "make matrix refused this frame's pose: {error}; previous frame stands"
                     ),
                     None,
                 );
@@ -11381,10 +11359,7 @@ impl World {
         self.note_once_dynamic(
             format!("session.message.diagnostic:{code}"),
             "session.message.diagnostic",
-            format!(
-                "the message runtime reports {code}: {diagnostic:?}, a record it decodes and \
-                 refuses to simulate"
-            ),
+            format!("message runtime reports {code}: {diagnostic:?}"),
             Some(0x89),
         );
     }
@@ -11561,7 +11536,7 @@ impl World {
                             {
                                 self.refuse_accuracy(
                                     "WG13",
-                                    "active character-action RMF pointer identity after packing selection is unowned".to_owned(),
+                                    "character-action RMF pointer after packing selection unsupported".to_owned(),
                                 );
                             } else {
                                 self.executed();
@@ -11571,8 +11546,7 @@ impl World {
                     } else if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
                         self.refuse_accuracy(
                             "WG13",
-                            "Command89 attachment provider omitted its complete RMF resource"
-                                .to_owned(),
+                            "Command89 attachment: RMF resource not provided".to_owned(),
                         );
                         return Ok(());
                     }
@@ -11607,8 +11581,7 @@ impl World {
                 if !opened && !self.talk.runtime.window_open() {
                     self.note_once(
                         "session.message.empty_packet",
-                        "first code process handed rmf start a NULL first record, so rmf exit ran and the window never opened"
-                            .to_owned(),
+                        "rmf start got a NULL first record; window never opened".to_owned(),
                         Some(0x89),
                     );
                 }
@@ -11723,7 +11696,7 @@ impl World {
                 self.note_once(
                     "session.message.bustup_is_a_character_clone",
                     format!(
-                        "opcode 0x8b calls bustup disp(character {}, slot {}, mode {}, variant {}, fade {}). The portrait is not a texture: init makes it with create clone character(chara, 256, id | 0xF0) and draws the clone through the camera set bustup camera parameter configures - field of view 0.5236, aspect 4/3 * 15/14 * h/w, GS Z window. This session owns the whole talk bustup state and no clone, so the slot, the pose and the fade are applied and no geometry is invented",
+                        "opcode 0x8b bustup disp(character {}, slot {}, mode {}, variant {}, fade {}): slot, pose and fade applied, no clone drawn",
                         request.character.character,
                         request.bustup_slot(),
                         request.bustup_mode(),
@@ -11743,7 +11716,7 @@ impl World {
                 {
                     let mut fault = crate::accuracy::UnsupportedBehavior::new(
                         "WG13",
-                        "talk_load_data message attachment has no owner",
+                        "talk_load_data message attachment unsupported",
                         self.tick,
                     );
                     fault.opcode = Some(command.opcode);
@@ -12057,10 +12030,7 @@ impl World {
                                 | ChrInOutArm::PartyBreakup => None,
                             }
                         }
-                        None => Some((
-                            "WG01",
-                            "live event-party window has no party-state admission input",
-                        )),
+                        None => Some(("WG01", "live event-party window has no party state")),
                     }
                 }
                 _ => None,
@@ -12162,7 +12132,7 @@ impl World {
                 format!("session.window.no_parameter_arm:{}", dispatch.window),
                 "session.window.no_parameter_arm",
                 format!(
-                    "opcode 0x1b's message-7 beq chain has no arm for window {}, so the handler falls through to and sends nothing",
+                    "opcode 0x1b message 7 has no arm for window {}; nothing sent",
                     dispatch.window
                 ),
                 Some(0x1b),
@@ -12339,8 +12309,7 @@ impl World {
             // pointer the attach compares is not this port's identity.
             self.refuse_accuracy(
                 "WG13",
-                "active character-action RMF pointer identity after packing selection is unowned"
-                    .to_owned(),
+                "character-action RMF pointer after packing selection unsupported".to_owned(),
             );
         }
         Ok(None)
@@ -12384,7 +12353,7 @@ impl World {
             self.note_once(
                 "session.window.message_packet_unresolved",
                 format!(
-                    "message box window run stage 1 lays attach message data mode {mode:?} packet {packet} through rmf start simple; the asset provider answered nothing, so the box has no text and its frame keeps the empty extent"
+                    "message box attach message data mode {mode:?} packet {packet}: no data from provider; box has no text"
                 ),
                 Some(0x1b),
             );
@@ -12528,8 +12497,7 @@ impl World {
         ) {
             self.note_once(
                 "session.window.message_packet_unresolved",
-                "opcode 0x1b's id-9 arm resolved its packets but no message box window process is live to receive them (start window process refused the id)"
-                    .to_owned(),
+                "opcode 0x1b id 9: no live message box window for its packets".to_owned(),
                 Some(0x1b),
             );
         }
@@ -12746,7 +12714,7 @@ impl World {
             None => {
                 self.note_once(
                     "session.bustup.camera_side_missing",
-                    "the bust-up's 0xFF parameter reads the speaker's camera side, which is filled when the message starts. This speaker has no row — the packet's speaker table was empty when the dialogue opened — so the negative default, slot 0, is used"
+                    "bust-up 0xFF parameter: speaker has no camera-side row; slot 0 used"
                         .to_owned(),
                     Some(opcode),
                 );
@@ -12797,7 +12765,7 @@ impl World {
             self.note_once(
                 "session.bustup.clone_refused",
                 format!(
-                    "a bust-up clone of character {} was refused: {outcome:?}. A source with no attached model and a source that is itself a clone are the game's own two refusals",
+                    "bust-up clone of character {} refused: {outcome:?}",
                     character.character
                 ),
                 Some(0x8b),
@@ -13163,9 +13131,12 @@ impl World {
             self.messages.windows.set_save_load_pad(0, 0);
         }
         if unmodelled_town_view {
-            self.note_once("session.warp.town_view_presentation",
-                "town/castle warp cursor, snap and floor presentation is not modelled; only Circle publishes".into(),
-                Some(0x1b));
+            self.note_once(
+                "session.warp.town_view_presentation",
+                "town/castle warp cursor, snap and floor not modelled; only Circle publishes"
+                    .into(),
+                Some(0x1b),
+            );
         }
 
         self.messages.windows.set_warp_input(self.warp_axis, true);
@@ -13429,7 +13400,7 @@ impl World {
         if missing_name_sort {
             self.note_once(
                 "session.window.party_name_sort_unavailable",
-                "window 13's frend list other data name-order table is unavailable; By Name has no source key".into(),
+                "window 13 frend list name-order table unavailable; By Name has no key".into(),
                 Some(0x89),
             );
         }
@@ -13503,9 +13474,11 @@ impl World {
                     .item_select_request()
                     .is_some_and(|(subtype, _, _)| subtype == 8))
         {
-            self.note_once("session.window.special_effect_manager_unavailable",
-                "Lottery luck and Shop discounts read the live protagonist special-effect manager; no manager state is installed. Event flags and equipment are not substituted.".into(),
-                Some(0x1b));
+            self.note_once(
+                "session.window.special_effect_manager_unavailable",
+                "Lottery luck and Shop discounts: no special-effect manager state".into(),
+                Some(0x1b),
+            );
         }
         self.messages.windows.set_field_window_session(
             lottery_lucky,
@@ -13553,7 +13526,7 @@ impl World {
                 matches!(&process.state, crate::message::window::WindowProcessState::CampStyle(window) if window.event_party_needs_animation())
             }) {
             return Err(crate::accuracy::UnsupportedBehavior::new("WG08",
-                "P05 event-party notice needs P16 check anim moving and card target-state receipt",tick).into_error());
+                "P05 event-party notice needs P16 check anim moving, card target state",tick).into_error());
         }
         self.messages.windows.set_held_pad(self.pad.held);
         self.messages
@@ -13562,12 +13535,18 @@ impl World {
         if let Some(layout) = &self.camp_cursor_layout
             && !self.messages.windows.run_native_cursors(layout, sync)
         {
-            self.refuse_accuracy("CB10c", "Dictionary cursor stop has no admitted PAF5 geometry; preview retains the last admitted cursor position");
+            self.refuse_accuracy(
+                "CB10c",
+                "Dictionary cursor stop has no PAF5 geometry; cursor position kept",
+            );
         }
         if let Some(layout) = &self.card_cursor_layout {
             let failures = self.messages.windows.run_card_cursors(layout, sync);
             for (window, error) in failures {
-                self.refuse_accuracy("CB10c", format!("window {window} cursor stop: {error}; preview retains the last admitted cursor position"));
+                self.refuse_accuracy(
+                    "CB10c",
+                    format!("window {window} cursor stop: {error}; cursor position kept"),
+                );
             }
         }
         let party_action = self
@@ -13898,7 +13877,8 @@ impl World {
                     self.note(
                         Severity::Warning,
                         "session.movie.truncated",
-                        "opcode 0x7c reads three operand words; the decoded command carries fewer, so play movie was not called".to_owned(),
+                        "opcode 0x7c has fewer than three operand words; play movie not called"
+                            .to_owned(),
                         Some(0x7c),
                     );
                     self.diagnosed();
@@ -13947,7 +13927,7 @@ impl World {
             self.note_once_dynamic(
                 "session.movie.feedback_stale".to_owned(),
                 "session.movie.feedback_stale",
-                "movie feedback did not match the live request generation and serial; the manager ignored it rather than mutating a newer Play".to_owned(),
+                "movie feedback matches no live request; ignored".to_owned(),
                 Some(0x7c),
             );
         }
@@ -13983,7 +13963,7 @@ impl World {
             if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
                 let mut fault = crate::accuracy::UnsupportedBehavior::new(
                     "IN01",
-                    format!("opcode {opcode:#04x} requires the qualified native sound owner"),
+                    format!("opcode {opcode:#04x}: sound driver unavailable"),
                     self.tick,
                 );
                 fault.opcode = Some(opcode);
@@ -13994,7 +13974,7 @@ impl World {
             self.note_once_dynamic(
                 format!("session.audio.positional:{opcode:#04x}"),
                 "session.audio.positional",
-                format!("opcode {opcode:#04x}: the qualified native sound owner is unavailable"),
+                format!("opcode {opcode:#04x}: sound driver unavailable"),
                 Some(opcode),
             );
             self.diagnosed();
@@ -14058,7 +14038,7 @@ impl World {
                         let Some(name) = default_name else {
                             let mut fault = crate::accuracy::UnsupportedBehavior::new(
                                 "IN01",
-                                "default-name sound source null-path admission unavailable",
+                                "sound source without default name unsupported",
                                 self.tick,
                             );
                             fault.opcode = Some(command.opcode);
@@ -14105,7 +14085,7 @@ impl World {
                             format!("session.audio.refused:{opcode:#04x}"),
                             "session.audio.refused",
                             format!(
-                                "opcode {opcode:#04x}: audio runtime's own guard refuses this request — a BGM bank of 3 or more never reaches SetBgm, a repeated play on the playing bank does nothing and bank 2 keeps the music against banks 0 and 1 (). The request is published; no state changed"
+                                "opcode {opcode:#04x}: audio guard refused the request; no state changed"
                             ),
                             Some(opcode),
                         );
@@ -14117,9 +14097,7 @@ impl World {
                 if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
                     let mut fault = crate::accuracy::UnsupportedBehavior::new(
                         "IN01",
-                        format!(
-                            "opcode {opcode:#04x} positional/stack admission has no native owner"
-                        ),
+                        format!("opcode {opcode:#04x} positional/stack sound unsupported"),
                         self.tick,
                     );
                     fault.opcode = Some(opcode);
@@ -14131,7 +14109,7 @@ impl World {
                     format!("session.audio.positional:{opcode:#04x}"),
                     "session.audio.positional",
                     format!(
-                        "opcode {opcode:#04x}: the 3-D volume law is known and its inputs are not — the listener is a live hierarchical object, and the four speaker angles and two distance fields are runtime values no shipped constant supplies. The command is decoded and no level or pan is derived from it"
+                        "opcode {opcode:#04x}: 3-D volume inputs unknown; no level or pan derived"
                     ),
                     Some(opcode),
                 );
@@ -14142,10 +14120,7 @@ impl World {
                 self.note_once_dynamic(
                     format!("session.audio.truncated:{opcode:#04x}"),
                     "session.audio.truncated",
-                    format!(
-                        "opcode {opcode:#04x} carries fewer operand words than its handler reads, \
-                         so no request is composed"
-                    ),
+                    format!("opcode {opcode:#04x} has too few operand words; no request composed"),
                     Some(opcode),
                 );
                 self.diagnosed();
@@ -14199,7 +14174,7 @@ impl World {
                     || kind.family() == audio::AudioFamily::Bgm
                     || matches!(kind, AudioRequestKind::SeStack { .. }))
             {
-                self.refuse_accuracy("SC17", "native BGM publication capacity is exhausted");
+                self.refuse_accuracy("SC17", "audio request queue full");
             }
             return;
         }
@@ -14268,7 +14243,7 @@ impl World {
             AudioNote::VoiceBaseUnset { page_voice } => self.note_once(
                 "session.audio.voice_base_unset",
                 format!(
-                    "play sound asked for page voice {page_voice} before any opcode 0x74 selector 0x1F set the voice base, so the kind-3 alias cannot be formed; the game's sound-data lookup fails the same way and the page's voice-hold byte is not written"
+                    "play sound page voice {page_voice}: voice base not set (opcode 0x74 selector 0x1F)"
                 ),
                 Some(0x89),
             ),
@@ -14286,7 +14261,7 @@ impl World {
                 format!("session.audio.voice_length:{alias}"),
                 "session.audio.voice_length_unavailable",
                 format!(
-                    "no body length for kind-3 voice alias {alias}: the game ends a voiced page's hold when the IOP reports the slot stopped, and this session's stand-in is the body's own length. Without one no hold is stated — the play's failure path is taken, the voice-hold byte stays 0 and the page's dwell is its own countdown"
+                    "no body length for kind-3 voice alias {alias}; page not held"
                 ),
                 Some(0x89),
             ),
@@ -14299,8 +14274,7 @@ impl World {
             AudioNote::VoiceTimingDisabled { alias } => self.note_once(
                 "session.audio.voice_timing_disabled",
                 format!(
-                    "PlaybackPolicy::voice_timing is clear, so voice alias {alias} is published \
-                     and the page is not held; the dwell counts down from its own duration"
+                    "PlaybackPolicy::voice_timing clear: voice alias {alias} published, page not held"
                 ),
                 Some(0x89),
             ),
@@ -14308,9 +14282,7 @@ impl World {
                 format!("session.audio.secondary_voice_unavailable:{alias}"),
                 "session.audio.secondary_voice_unavailable",
                 format!(
-                    "PlaybackPolicy::dual_voice_wait is set but the second voice source does not \
-                     resolve kind-3 alias {alias}; the page waits on the first lane alone, which \
-                     is the rule for a line voiced in one language only"
+                    "second voice source has no kind-3 alias {alias}; page waits on the first lane"
                 ),
                 Some(0x89),
             ),
@@ -14318,8 +14290,7 @@ impl World {
                 format!("session.audio.secondary_voice_armed:{alias}"),
                 "session.audio.secondary_voice_armed",
                 format!(
-                    "the second voice lane armed kind-3 alias {alias} for {ticks} Run(s); the \
-                     page holds until both clips have ended"
+                    "second voice lane armed kind-3 alias {alias} for {ticks} frame(s)"
                 ),
                 Some(0x89),
             ),
@@ -14327,7 +14298,7 @@ impl World {
                 format!("session.audio.page_sound:{bank}"),
                 "session.audio.page_sound",
                 format!(
-                    "play sound played sound {id} on bank {bank} rather than the voice channel; the request is published on the SE schedule with the fixed p5/p6/p7/p8 the handler passes"
+                    "play sound played sound {id} on bank {bank}, not the voice channel"
                 ),
                 Some(0x89),
             ),
@@ -14511,9 +14482,7 @@ impl World {
         {
             self.note_once(
                 "session.message.spacing_table_unavailable",
-                format!(
-                    "{reason}; text spacing needs the table the font attach stores per page and half, so this session lays every page fixed pitch at (glyph width << 5) >> 12"
-                ),
+                format!("{reason}; text laid at fixed pitch"),
                 Some(0x89),
             );
         }
@@ -14939,7 +14908,7 @@ impl World {
         if unresolved {
             self.note_once(
                 "session.face.package_unresolved",
-                "the asset provider answered no face facts for a package whose RCAD names a CHRFM table (or which never resolved), so no expression data table and no morph animation ids are installed; expression control initialize builds nothing without them and this session publishes no morph weight, no blink and no mouth for that actor"
+                "no face facts for a package with a CHRFM table; no expressions for that actor"
                     .to_owned(),
                 Some(0x34),
             );
@@ -15325,16 +15294,14 @@ impl World {
                     format!("session.message.selection:{dispatch}"),
                     "session.message.selection",
                     format!(
-                        "choice cursor / choice balloon (dispatch {dispatch}) at packet offset {offset} stops the stream; the option table past cmd+6 and where the choice reaches the script are untraced"
+                        "choice cursor / choice balloon (dispatch {dispatch}) at packet offset {offset} stops the stream"
                     ),
                     Some(0x89),
                 );
             }
             Event::Jump { offset } => self.note_once(
                 "session.message.jump_unowned",
-                format!(
-                    "message jump at packet offset {offset} has six untraced halfword operands; the stream stops and reports"
-                ),
+                format!("message jump at packet offset {offset} unsupported; stream stops"),
                 Some(0x89),
             ),
             _ => {}
@@ -15525,7 +15492,7 @@ impl World {
             return Err(crate::accuracy::UnsupportedBehavior::new(
                 "AM05",
                 format!(
-                    "actor slot {} Ez request {} resolves to unqualified {:?} motion {} group {}",
+                    "actor slot {} Ez request {} resolves to unsupported {:?} motion {} group {}",
                     id.index,
                     request.request,
                     resolution.processor,
@@ -15685,9 +15652,7 @@ impl World {
                     ),
                     "session.particles.actor_unsupported_tree",
                     format!(
-                        "actor package disk {} selector {selector:?}: {refusal}; this actor's \
-                         whole effect tree is refused and the session continues. No substitute \
-                         renderer and no partial tree is installed",
+                        "actor package disk {} selector {selector:?}: {refusal}; actor effect tree refused",
                         disk.0
                     ),
                     Some(0x38),
@@ -15711,7 +15676,7 @@ impl World {
             self.note_once(
                 "session.particles.actor_emitter_budget",
                 format!(
-                    "an actor effect tree would take the session past WorldLimits::particle_emitters ({}); create tree is refused for it rather than truncated",
+                    "actor effect tree exceeds WorldLimits::particle_emitters ({}); create tree refused",
                     self.limits.particle_emitters
                 ),
                 Some(0x38),
@@ -15735,7 +15700,7 @@ impl World {
         if pool_slots > self.limits.particle_sprites {
             self.note_once(
                 "session.particles.actor_pool_budget",
-                "an actor effect tree would take the session past WorldLimits::particle_sprites; create particles is refused for it rather than truncated"
+                "actor effect tree exceeds WorldLimits::particle_sprites; create particles refused"
                     .to_owned(),
                 Some(0x38),
             );
@@ -15942,7 +15907,7 @@ impl World {
                         format!("session.placement.attach_cycle:{}", id.index),
                         "session.placement.attach_cycle",
                         format!(
-                            "actor slot {} is in an opcode 0x26 parent cycle; the matrix build would recurse through the parent link forever, so the fold leaves the character at its own local placement",
+                            "actor slot {} is in an opcode 0x26 parent cycle; local placement kept",
                             id.index
                         ),
                         Some(0x26),
@@ -16227,7 +16192,7 @@ impl World {
                 format!("session.placement.attach_node_unresolved:{name}"),
                 "session.placement.attach_node_unresolved",
                 format!(
-                    "opcode 0x26 attaches a character to node {name:?} of another; search name finds no such node in the parent's loaded package, which is the arm where attach parent returns -1 and links nothing. The child keeps its own local placement and no bone matrix is invented for it"
+                    "opcode 0x26 parent node {name:?} not found; child keeps its local placement"
                 ),
                 Some(0x26),
             );
@@ -16362,7 +16327,7 @@ impl World {
                         format!("session.camera.move_source_object:{map}:{label}"),
                         "session.camera.move_source_object",
                         format!(
-                            "opcode 0x54 source selector 4 poses from background object {label:?} of map {map}; SearchName found no such node, so the handler returns -1 without a move"
+                            "opcode 0x54 source selector 4: background object {label:?} of map {map} not found; no move"
                         ),
                         Some(0x54),
                     );
@@ -16428,7 +16393,7 @@ impl World {
                 format!("session.camera.move_source_character:{number}"),
                 "session.camera.move_source_character",
                 format!(
-                    "opcode 0x54 source selector 3 poses from a node of character {number} variant {variant}, and get character class2 finds no such live character; the engine's own arm raises error(353) and returns -1, so no destination is posed"
+                    "opcode 0x54 source selector 3: character {number} variant {variant} not live; no destination posed"
                 ),
                 Some(0x54),
             );
@@ -16444,7 +16409,7 @@ impl World {
             MoveSourceNodeName::ScriptObjectName => {
                 self.note_once(
                     "session.camera.move_source_script_name",
-                    "opcode 0x54 source selector 3 with (flags >> 1) & 3 == 2 takes the node name from the script's object-name field when its flag bit 7 is set; resolve_camera_move_source reads it for a script request, and this request reached resolve_camera_node without that step, so the node is not searched"
+                    "opcode 0x54 source selector 3 with (flags >> 1) & 3 == 2: object-name node not searched"
                         .to_owned(),
                     Some(0x54),
                 );
@@ -16462,7 +16427,7 @@ impl World {
                     format!("session.camera.move_source_node:{name}"),
                     "session.camera.move_source_node",
                     format!(
-                        "opcode 0x54 source selector 3 poses from node {name:?} of character {number}'s model; search name (, called) found no such node or the package answered no node graph, which is the error(349) arm"
+                        "opcode 0x54 source selector 3: node {name:?} of character {number} not found"
                     ),
                     Some(0x54),
                 );
@@ -16544,7 +16509,7 @@ impl World {
                 format!("session.placement.attach_graph_unowned:{}", disk.0),
                 "session.placement.attach_graph_unowned",
                 format!(
-                    "a opcode 0x26 child names a bone of disk {}'s package and this provider answers no node graph (EventAssets::actor_node_tree); search name has nothing to search, so the child keeps its own local placement",
+                    "opcode 0x26 child bone: disk {} package has no node graph; child keeps its local placement",
                     disk.0
                 ),
                 Some(0x26),
@@ -16677,7 +16642,7 @@ impl World {
             if graph.names.get(node) != Some(&name) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "attachment link target differs from retained model node",
+                    "attachment link target differs from model node",
                 ));
             }
             let parent = candidates.iter().rev().find_map(|candidate| {
@@ -17106,8 +17071,7 @@ impl World {
                 self.subsystems.particle_requests_unrouted.saturating_add(1);
             self.note_once(
                 "session.particles.actor_tree_absent",
-                "opcode 0x38 reached an actor whose package has not been asked for its own effect tree; the particle search walks the character's object array and there is none to search, so nothing is emitted and nothing is created"
-                    .to_owned(),
+                "opcode 0x38 actor has no effect tree; nothing emitted".to_owned(),
                 Some(0x38),
             );
             return Ok(false);
@@ -17122,9 +17086,7 @@ impl World {
             self.note_once_dynamic(
                 format!("session.particles.actor_tree_refused:{disk}"),
                 "session.particles.actor_tree_refused",
-                format!(
-                    "opcode 0x38 cannot search package disk {disk}: its particle tree was refused by the parameter decoder or particle budget and remains unresolved"
-                ),
+                format!("opcode 0x38 cannot search package disk {disk}: particle tree refused"),
                 Some(0x38),
             );
             return Ok(false);
@@ -17136,7 +17098,7 @@ impl World {
                 format!("session.particles.actor_tree_empty:{}", owner.disk.0),
                 "session.particles.actor_tree_empty",
                 format!(
-                    "opcode 0x38 named an emitter on package disk {}, which declares no FSS node of type 10; search particle returns null and the handler takes error 2728",
+                    "opcode 0x38 emitter on package disk {}: no type-10 FSS node",
                     owner.disk.0
                 ),
                 Some(0x38),
@@ -17170,7 +17132,7 @@ impl World {
                 format!("session.particles.name_unmatched:{text}"),
                 "session.particles.name_unmatched",
                 format!(
-                    "opcode 0x38 asked search particle for node {text:?} and no type-10 FSS node of this actor's package carries that name; the package carries {nodes} particle node(s). The handler's own arm is error 2728 followed by a -1 return"
+                    "opcode 0x38 particle node {text:?} not found among {nodes} particle node(s)"
                 ),
                 Some(0x38),
             );
@@ -17187,8 +17149,7 @@ impl World {
         if origin.is_none() {
             self.note_once(
                 "session.particles.emit_actor_frame",
-                "opcode 0x38's position source resolved nothing, so Emit takes its NULL-vector arm: the spawn point goes through the emitter's whole live frame +0x150 instead of its rotation half plus a world origin"
-                    .to_owned(),
+                "opcode 0x38 position source unresolved; Emit takes its NULL-vector arm".to_owned(),
                 Some(0x38),
             );
         }
@@ -17376,7 +17337,7 @@ impl WorldHost<'_> {
             self.world.note_once(
                 "session.trigger.character_state_partial",
                 format!(
-                    "preview character wait flags {:#06x} use the reduced animation/move path; strict type-6 evaluation owns status, AutoRate and particle predicates",
+                    "preview character wait flags {:#06x} use the reduced animation/move path",
                     record.flags
                 ),
                 Some(0x03),
@@ -17413,7 +17374,7 @@ impl WorldHost<'_> {
                     format!("session.trigger.move_stalled:{}", id.index),
                     "session.trigger.move_stalled",
                     format!(
-                        "trigger type 6 flag 0x0002 on actor slot {} waits on the move's arrival while the walk's motion switch resolved no clip, so no root motion reaches the point move and the arrival test can never pass; the move half of this wait is reported unresolved rather than held",
+                        "trigger type 6 flag 0x0002 on actor slot {}: walk has no clip, move wait unresolved",
                         id.index
                     ),
                     Some(0x03),
@@ -17553,7 +17514,7 @@ impl ScriptHost for WorldHost<'_> {
                         Severity::Warning,
                         "session.start.no_map",
                         format!(
-                            "script lookup mode 3 reads the attached map's nested Kods; no map data is attached (background status 0x2000), so the lookup returns -1. Script {script} did not start."
+                            "script lookup mode 3: no map data attached; script {script} did not start"
                         ),
                         None,
                     );
@@ -17616,9 +17577,7 @@ impl ScriptHost for WorldHost<'_> {
                 self.world.note(
                     Severity::Info,
                     "session.start.mode_unhandled",
-                    format!(
-                        "get script address has no arm for mode {mode} (debug names 1, 2, 3, 4, 0xB, 0xC and 0xD); the engine returns -1 here too"
-                    ),
+                    format!("get script address has no arm for mode {mode}"),
                     None,
                 );
                 None

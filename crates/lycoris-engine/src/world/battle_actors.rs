@@ -252,7 +252,7 @@ impl BattlePlugins {
             0x501 | 0x502 => Ok(self.movement.is_moving()),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "battle action has an unqualified movement plugin",
+                "battle action has an unknown movement plugin",
             )),
         }
     }
@@ -294,7 +294,7 @@ impl BattlePlugins {
             0x501 | 0x502 => Ok(self.movement.detour_count & 1 != 0),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "battle action has an unqualified movement plugin",
+                "battle action has an unknown movement plugin",
             )),
         }
     }
@@ -1086,7 +1086,7 @@ impl World {
                 let live = interpreter.as_deref_mut().ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::Unsupported,
-                        "action destructor requires its live script and random owner",
+                        "action destructor needs live script and RNG",
                     )
                 })?;
                 self.battle_end_formation_with_scripts(assets, id, true, live)?;
@@ -1096,7 +1096,7 @@ impl World {
                 let live = interpreter.as_deref_mut().ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::Unsupported,
-                        "action destructor requires its live random owner",
+                        "action destructor needs live RNG",
                     )
                 })?;
                 self.battle_suck_end(assets, id, false, &mut live.random)?;
@@ -1976,7 +1976,7 @@ impl World {
             let action_present =
                 !reload && assets.character_file_span(character, 7, 0x14)?.is_some();
             if action_present && !self.load_actor_action(assets, id, 0x14)? {
-                return Err(absent("battle loader action20 admission failed"));
+                return Err(absent("battle loader action20 load failed"));
             }
             self.battle_loader_display_equipment(assets, interpreter.as_deref_mut(), id)?;
             let plugin = self
@@ -2433,7 +2433,7 @@ impl World {
         if !matches!(kind, 1 | 3) && !plugin.catalog.motions.contains(&motion) {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "battle motion is absent from admitted source",
+                "battle motion absent from loaded source",
             ));
         }
         let character = self
@@ -2919,7 +2919,7 @@ impl World {
         if interpreter.is_none() && !effects.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "battle action event needs shared random owner",
+                "battle action event needs live interpreter",
             ));
         }
         *self
@@ -3059,7 +3059,7 @@ impl World {
             let live = interpreter.ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::Unsupported,
-                    "battle-start effects need shared random owner",
+                    "battle-start effects need live interpreter",
                 )
             })?;
             // Attaching calls each element's battle start with no flag; the
@@ -3116,7 +3116,7 @@ impl World {
             let live = interpreter.as_deref_mut().ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::Unsupported,
-                    "battle-start ailment needs shared random owner",
+                    "battle-start ailment needs live interpreter",
                 )
             })?;
             self.battle_set_ailment(
@@ -3134,7 +3134,7 @@ impl World {
                 let live = interpreter.as_deref_mut().ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::Unsupported,
-                        "carried ailment needs shared random owner",
+                        "carried ailment needs live interpreter",
                     )
                 })?;
                 self.battle_initialize_ailment_control(
@@ -3155,7 +3155,7 @@ impl World {
             let live = interpreter.ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::Unsupported,
-                    "parameter attachment needs shared random owner",
+                    "parameter attachment needs live interpreter",
                 )
             })?;
             self.battle_flush_effects_with_scripts(assets, live)?;
@@ -3667,7 +3667,7 @@ impl World {
             let live = interpreter.as_deref_mut().ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::Unsupported,
-                    "battle action needs shared random owner",
+                    "battle action needs live interpreter",
                 )
             })?;
             self.battle
@@ -3842,7 +3842,7 @@ impl World {
             let live = interpreter.as_deref_mut().ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::Unsupported,
-                    "battle movement needs shared random owner",
+                    "battle movement needs live interpreter",
                 )
             })?;
             self.battle_movement_run(assets, id, sync, &mut live.random)?;
@@ -3939,7 +3939,7 @@ impl World {
             .get(&id)
             .ok_or_else(|| absent("forward motion plugin absent"))?;
         if !plugin.motion_attributes_ready {
-            return Err(absent("forward motion attributes are not admitted"));
+            return Err(absent("forward motion attributes not loaded"));
         }
         let variant = if direction == -1 {
             match character.ailment {
@@ -3955,7 +3955,7 @@ impl World {
             .move_variant_attributes
             .get(usize::from(variant))
             .copied()
-            .ok_or_else(|| absent("forward variant outside admitted native attributes"))?;
+            .ok_or_else(|| absent("forward variant outside loaded attributes"))?;
         let variant = if attribute & 3 == 0 { 0 } else { variant };
         let bonus = if character.controlled_hero && character.revisions.move_speed == 0 {
             20

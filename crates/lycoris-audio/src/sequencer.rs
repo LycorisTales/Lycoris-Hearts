@@ -941,7 +941,7 @@ impl Synth {
             self.report(
                 "se.positional.undecoded",
                 format!(
-                    "PlaySe with a character node (packed {:#010x}) needs calc3 d volume (D005); the sound plays at the script's own level and pan",
+                    "PlaySe on character node (packed {:#010x}): no 3D volume (D005); script level and pan used",
                     request.packed
                 ),
             );
@@ -986,7 +986,7 @@ impl Synth {
                 .sequences
                 .get(slot)
                 .and_then(Option::as_ref)
-                .ok_or_else(|| invalid("admitted native sequence was not published"))?;
+                .ok_or_else(|| invalid("started SE sequence missing"))?;
             if reverb & 0x80 != 0 {
                 // Track init only overrides the cold track when the seventh
                 // argument carries the bit 7 trigger.
@@ -1977,7 +1977,7 @@ impl Synth {
         if wet != 0 && !self.qualified_reverb {
             self.report(
                 "se.reverb.wet_not_synthesised",
-                format!("voice {index} routed wet at {wet}; no SPU2 reverb is rendered"),
+                format!("voice {index} wet at {wet}; SPU2 reverb not rendered"),
             );
         }
         self.events.push(VoiceEvent::KeyOn {

@@ -573,7 +573,7 @@ impl CampUseGeometry {
                 .ok_or_else(|| unsupported(format!("Camp Use source PAF5/{id} is unavailable")))?;
             if source.attribute != 0 || source.duration == u16::MAX {
                 return Err(unsupported(format!(
-                    "Camp Use source PAF5/{id} lifecycle is unowned"
+                    "Camp Use source PAF5/{id} animation unsupported"
                 )));
             }
             tracks.push((id, source));
@@ -1095,12 +1095,12 @@ impl CampItemUse {
                     .prefix(),
             );
             let mut window = CampPafWindow::with_setup(252, geometry.member(252), sync)
-                .ok_or_else(|| unsupported("Camp Use card Setup lifecycle is absent"))?;
+                .ok_or_else(|| unsupported("Camp Use card Setup animation unsupported"))?;
             // The card's validity byte.
             let eligible = valid[slot];
             // An item-use card always takes the immediate entry.
             if !window.play(256, geometry.member(256), true, sync) {
-                return Err(unsupported("Camp Use card entry lifecycle is absent"));
+                return Err(unsupported("Camp Use card entry animation unsupported"));
             }
             let anchor = geometry
                 .anchor(slot, false)
@@ -1315,10 +1315,10 @@ impl CampItemUse {
             return Err(unsupported("Camp Use ability window anchor is absent"));
         }
         let mut window = CampPafWindow::with_setup(450, self.geometry.member(450), sync)
-            .ok_or_else(|| unsupported("Camp Use ability window Setup lifecycle is absent"))?;
+            .ok_or_else(|| unsupported("Camp Use ability window Setup animation unsupported"))?;
         if !window.play(452, self.geometry.member(452), true, sync) {
             return Err(unsupported(
-                "Camp Use ability window entry lifecycle is absent",
+                "Camp Use ability window entry animation unsupported",
             ));
         }
         let serial = self
@@ -2011,11 +2011,9 @@ impl World {
         };
         let selection = action
             .use_source
-            .ok_or_else(|| unsupported("Camp Use action has no source selection receipt"))?;
+            .ok_or_else(|| unsupported("Camp Use action has no source selection"))?;
         if !self.camp_use_selection_live(selection, flags) {
-            return Err(unsupported(
-                "Camp Use action source/context changed before target admission",
-            ));
+            return Err(unsupported("Camp Use source/context changed before start"));
         }
         if selection.battle {
             return self.start_battle_camp_item_use(selection, sync);
@@ -2029,7 +2027,9 @@ impl World {
             .as_ref()
             .ok_or_else(|| unsupported("Camp Use field special-effect manager is absent"))?;
         if !manager.equipment_owned {
-            return Err(unsupported("Camp Use field lifecycle manager is unowned"));
+            return Err(unsupported(
+                "Camp Use field special-effect manager is read-only",
+            ));
         }
         let provider = self
             .game_mode
@@ -2447,9 +2447,9 @@ impl World {
     ) -> io::Result<()> {
         self.require_field_effect_context()?;
         let mut window = CampPafWindow::with_setup(460, child.geometry.member(460), sync)
-            .ok_or_else(|| unsupported("Camp Use OrderGet Setup lifecycle is absent"))?;
+            .ok_or_else(|| unsupported("Camp Use OrderGet Setup animation unsupported"))?;
         if !window.play(462, child.geometry.member(462), true, sync) {
-            return Err(unsupported("Camp Use OrderGet entry lifecycle is absent"));
+            return Err(unsupported("Camp Use OrderGet entry animation unsupported"));
         }
         let value = child.selection.amount();
         if child.selection.effect() >> 12 == 9 && !flags.get(220) && (0..0x32).contains(&value) {

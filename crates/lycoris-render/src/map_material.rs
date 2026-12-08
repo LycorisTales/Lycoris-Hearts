@@ -49,7 +49,7 @@ pub fn binding_live(
                     .iter()
                     .enumerate()
                     .find(|(_, record)| record.offset == row.offset)
-                    .ok_or_else(|| io::Error::other("retained scroll has no FPS attachment"))?;
+                    .ok_or_else(|| io::Error::other("live scroll has no FPS attachment"))?;
                 if record.slot as u32 != slot {
                     continue;
                 }
@@ -65,7 +65,7 @@ pub fn binding_live(
                 let record = order_records
                     .iter()
                     .find(|record| record.offset == row.offset)
-                    .ok_or_else(|| io::Error::other("retained order has no FPS attachment"))?;
+                    .ok_or_else(|| io::Error::other("live order has no FPS attachment"))?;
                 if record.slot as u32 != slot {
                     continue;
                 }

@@ -32,7 +32,7 @@ pub(crate) fn configure(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
         if adapter.features().contains(features()) {
             descriptor.required_features |= features();
             eprintln!(
-                "GPU timing: asynchronous encoder timestamps requested; ordinary scene and present settings retained"
+                "GPU timing: asynchronous encoder timestamps requested; scene and present settings unchanged"
             );
         } else {
             eprintln!("GPU timing unavailable: selected adapter lacks encoder timestamp queries");

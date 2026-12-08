@@ -257,7 +257,7 @@ impl Nodes {
             Some(node) if self.root_is_runtime => Ok(RootPositionTarget::Node(node)),
             Some(_) => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "background named Root is not the qualified replacement hierarchy root",
+                "background Root node is not a category-3 node",
             )),
         }
     }

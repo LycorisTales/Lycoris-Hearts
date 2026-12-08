@@ -289,9 +289,7 @@ impl SeBankSet {
         byte_limit: usize,
     ) -> io::Result<usize> {
         if self.retained_bytes().saturating_add(bank.bytes.len()) > byte_limit {
-            return Err(io::Error::other(
-                "native resident sound banks exceed byte budget",
-            ));
+            return Err(io::Error::other("resident sound banks exceed byte budget"));
         }
         let index = self
             .banks
@@ -299,9 +297,7 @@ impl SeBankSet {
             .position(Option::is_none)
             .unwrap_or(self.banks.len());
         if index >= slots {
-            return Err(io::Error::other(
-                "native resident sound bank slots are full",
-            ));
+            return Err(io::Error::other("resident sound bank slots full"));
         }
         self.retired.remove(&bank.slot);
         self.resident_selection.insert(bank.slot, index);
@@ -401,9 +397,7 @@ impl SeBankSet {
             .map(|held| held.bytes.len())
             .sum::<usize>();
         if bytes.saturating_add(bank.bytes.len()) > byte_limit {
-            return Err(io::Error::other(
-                "retained voice sources exceed byte budget",
-            ));
+            return Err(io::Error::other("voice sources exceed byte budget"));
         }
         let index = self
             .banks
@@ -411,7 +405,7 @@ impl SeBankSet {
             .position(Option::is_none)
             .unwrap_or(self.banks.len());
         if index >= slots {
-            return Err(io::Error::other("retained voice source slots are full"));
+            return Err(io::Error::other("voice source slots full"));
         }
         bank.slot = i32::MIN + i32::try_from(index).expect("bounded bank index fits i32");
         self.retired.remove(&bank.slot);

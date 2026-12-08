@@ -1741,14 +1741,13 @@ pub fn map_lights_at(
             .is_some_and(|value| value.to_string_lossy().eq_ignore_ascii_case("off"));
         if live_rate_off {
             notes.push(
-                "lighting: LYCORIS_LIGHT_RATE=off, so every light keeps its authored intensity instead of the animated value at this day frame"
-                    .to_owned(),
+                "lighting: LYCORIS_LIGHT_RATE=off; lights keep authored intensity".to_owned(),
             );
         } else if let Some(rates) = rates.or(prepared.live_lights.as_ref()) {
             match bindings.apply_live_light_rates(rates.clone()) {
                 Ok(rows) => notes.extend(rows),
                 Err(error) => notes.push(format!(
-                    "lighting: the live light rate for {} could not be applied ({error}), so every light keeps its authored intensity",
+                    "lighting: live light rate for {} not applied ({error}); lights keep authored intensity",
                     prepared.address
                 )),
             }
@@ -2031,7 +2030,7 @@ fn prepare_shadows_inner(
         .as_ref()
         .ok_or_else(|| {
             other(format!(
-                "map {} carries no slot {} RLF2 chain, so get height has nothing to answer with",
+                "map {} has no slot {} RLF2 chain for get height",
                 prepared.map,
                 map_scene::TERRAIN_SLOT
             ))
@@ -2047,9 +2046,10 @@ fn prepare_shadows_inner(
         Ok(bound) => bound,
         Err(error) if casters == 0 => {
             shadows.plan.diagnostics.try_reserve(1).map_err(other)?;
-            shadows.plan.diagnostics.push(format!(
-                "{error}; this map retains no caster either, so no plane was needed"
-            ));
+            shadows
+                .plan
+                .diagnostics
+                .push(format!("{error}; map has no caster, no plane needed"));
             return Ok(shadows);
         }
         Err(error) => return Err(error),
@@ -2137,7 +2137,7 @@ fn prepare_bound_shadows(
                     .shadow_sphere_centers
                     .get(index)
                     .copied()
-                    .ok_or_else(|| other("retained caster has no bounding-sphere centre"))?;
+                    .ok_or_else(|| other("caster has no bounding-sphere centre"))?;
                 Some(lycoris_assets::shadow::SidewaysDistance {
                     object_850: state.sideways_object_850,
                     object_78: lycoris_assets::shadow::update_shadow_depth(

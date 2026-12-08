@@ -2419,7 +2419,7 @@ fn qualified<T>(value: Option<T>, description: &str) -> io::Result<T> {
     value.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::Unsupported,
-            format!("unqualified native {description}"),
+            format!("{description} unavailable"),
         )
     })
 }
@@ -2439,7 +2439,7 @@ fn boolean(reply: BattleReply, description: &str) -> io::Result<bool> {
         BattleReply::Boolean(value) => Ok(value),
         _ => Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            format!("unqualified native {description} reply"),
+            format!("unexpected {description} reply"),
         )),
     }
 }
@@ -2449,7 +2449,7 @@ fn integer(reply: BattleReply, description: &str) -> io::Result<i32> {
         BattleReply::Integer(value) => Ok(value),
         _ => Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            format!("unqualified native {description} reply"),
+            format!("unexpected {description} reply"),
         )),
     }
 }
@@ -2459,7 +2459,7 @@ fn busy(reply: BattleReply) -> io::Result<bool> {
         BattleReply::WindowBusy(value) => Ok(value),
         _ => Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "unqualified native battle-window readiness reply",
+            "unexpected battle-window readiness reply",
         )),
     }
 }

@@ -3905,7 +3905,7 @@ impl PlatePage {
     /// Disc file 190 through the plate's own [`NAME_PLATE_TEXTURE_PAGE`] binding.
     pub fn load(source: &dyn lycoris_formats::source::AssetSource) -> io::Result<Self> {
         let file = paf::texture_disc_file(PLATE_TEXTURE_INDEX)
-            .ok_or_else(|| other("2-D texture index 1 is outside the 2-D texture file table"))?;
+            .ok_or_else(|| other("2-D texture index 1 outside texture file table"))?;
         let size = source.size(file)?;
         if size > MAX_OVERLAY_ASSET_BYTES as u64 {
             return Err(other(format!(
@@ -4291,7 +4291,7 @@ impl WindowFramePage {
         let list = member(window::WINDOW_LIST_MEMBER)?;
         let cursor = member(window::WINDOW_CURSOR_MEMBER)?;
         let file = paf::texture_disc_file(u32::from(window::WINDOW_TEXTURE_SLOT))
-            .ok_or_else(|| other("2-D texture index 1 is outside the 2-D texture file table"))?;
+            .ok_or_else(|| other("2-D texture index 1 outside texture file table"))?;
         let size = source.size(file)?;
         if size > MAX_OVERLAY_ASSET_BYTES as u64 {
             return Err(other(format!(

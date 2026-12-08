@@ -1391,7 +1391,7 @@ fn scale_volty(gain: f32, revision: i16) -> f32 {
 fn native_integer(value: f32) -> io::Result<i32> {
     if !value.is_finite() || !(-2_147_483_648.0..2_147_483_648.0).contains(&value) {
         Err(invalid(&format!(
-            "hit float conversion is unqualified; native_integer_caller={} value={value:?} value_bits={:#010x}",
+            "hit float outside integer range; native_integer_caller={} value={value:?} value_bits={:#010x}",
             std::panic::Location::caller(),
             value.to_bits(),
         )))

@@ -1143,7 +1143,7 @@ impl AudioState {
         let serial = self
             .map_bank_serial
             .checked_add(1)
-            .ok_or_else(|| io::Error::other("map sound bank incarnation overflow"))?;
+            .ok_or_else(|| io::Error::other("map sound bank counter overflow"))?;
         self.map_bank_serial = serial;
         self.pending_map_bank = Some(SoundBankSource {
             request: SoundBankRequest {

@@ -567,7 +567,7 @@ fn dead_audio_service_cannot_be_reused_by_direct_restart_or_stop_then_play() -> 
         status
             .diagnostics
             .iter()
-            .any(|note| note.contains("fresh playback runtime"))
+            .any(|note| note.contains("restart needs new session"))
     );
     Ok(())
 }

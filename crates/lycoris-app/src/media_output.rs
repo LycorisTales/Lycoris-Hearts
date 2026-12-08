@@ -954,7 +954,7 @@ impl MediaOutputClient {
                 core.counters.movie_prime_failures =
                     core.counters.movie_prime_failures.saturating_add(1);
                 return Err(io::Error::other(
-                    "the bounded shared endpoint queue filled before the engine movie-audio prime; playback cannot start without violating the proved threshold",
+                    "shared audio queue full before movie audio prime",
                 ));
             }
             return Ok(MovieSubmit::Backpressure);

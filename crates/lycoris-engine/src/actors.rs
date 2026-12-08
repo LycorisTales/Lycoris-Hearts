@@ -1067,14 +1067,14 @@ impl ActorStore {
             let serial = self.next_attachment_serial;
             self.next_attachment_serial = serial
                 .checked_add(1)
-                .ok_or_else(|| io::Error::other("attachment serial exhausted"))?;
+                .ok_or_else(|| io::Error::other("attachment counter overflow"))?;
             serial
         } else {
             0
         };
         let actor = self
             .get_mut(id)
-            .ok_or_else(|| io::Error::other("checked attachment actor is no longer live"))?;
+            .ok_or_else(|| io::Error::other("attachment actor no longer live"))?;
         actor.attachment = attachment;
         actor.attachment_serial = serial;
         Ok(true)

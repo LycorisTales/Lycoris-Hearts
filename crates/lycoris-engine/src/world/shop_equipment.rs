@@ -95,7 +95,7 @@ impl World {
                 false,
             )? < 0
             {
-                return Err(io::Error::other("equipment model source admission refused"));
+                return Err(io::Error::other("equipment model load failed"));
             }
             self.load_shared_actor_animation_with_scripts(
                 assets,

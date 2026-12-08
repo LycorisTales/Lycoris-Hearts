@@ -347,9 +347,7 @@ pub fn check_condition_with_context_policy(
             substituted_event_value: false,
             diagnostic: Some(diagnostic(
                 "script.condition.base_out_of_range",
-                format!(
-                    "condition base {base:#04x} is outside the engine's 20-entry table (slti at,t2,0x14 at debug); the engine returns false"
-                ),
+                format!("condition base {base:#04x} is outside the 20-entry table; returns false"),
             )),
         };
     }

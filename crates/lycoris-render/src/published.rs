@@ -224,14 +224,14 @@ pub fn write_published(
         let source = tree
             .nodes
             .get(local.object.node)
-            .ok_or_else(|| invalid("retained local-transform node outside tree"))?;
+            .ok_or_else(|| invalid("local-transform node outside tree"))?;
         let actual = source.name.unwrap_or(&[]);
         if !(0..TRACK_NAME_BYTES).all(|i| actual.get(i).copied().unwrap_or(0) == local.name[i]) {
-            return Err(invalid("retained local-transform node identity mismatch"));
+            return Err(invalid("local-transform node identity mismatch"));
         }
         let node = pose
             .node_mut(local.object.node)
-            .ok_or_else(|| invalid("retained local-transform pose node outside tree"))?;
+            .ok_or_else(|| invalid("local-transform pose node outside tree"))?;
         node.position = Some(local.position);
         node.rotation = Some(local.rotation);
         node.scale = Some(local.scale);
@@ -250,13 +250,13 @@ pub fn write_published(
         let source = tree
             .nodes
             .get(row.object.node)
-            .ok_or_else(|| invalid("retained visibility node outside tree"))?;
+            .ok_or_else(|| invalid("visibility node outside tree"))?;
         let actual = source.name.unwrap_or(&[]);
         if !(0..TRACK_NAME_BYTES).all(|i| actual.get(i).copied().unwrap_or(0) == row.name[i]) {
-            return Err(invalid("retained visibility node identity mismatch"));
+            return Err(invalid("visibility node identity mismatch"));
         }
         pose.node_mut(row.object.node)
-            .ok_or_else(|| invalid("retained visibility pose node outside tree"))?
+            .ok_or_else(|| invalid("visibility pose node outside tree"))?
             .visibility = Some(row.value);
     }
 
@@ -271,27 +271,27 @@ pub fn write_published(
         let modifier = tree
             .nodes
             .get(row.modifier.node)
-            .ok_or_else(|| invalid("retained RGBA modifier node outside tree"))?;
+            .ok_or_else(|| invalid("RGBA modifier node outside tree"))?;
         let mesh = tree
             .nodes
             .get(row.mesh.node)
-            .ok_or_else(|| invalid("retained RGBA mesh node outside tree"))?;
+            .ok_or_else(|| invalid("RGBA mesh node outside tree"))?;
         if row.modifier.tree_offset != tree_offset
             || modifier.node_type() != lycoris_formats::physique::NODE_RGBA
             || modifier.parent()? != i32::try_from(row.mesh.node).map_err(io::Error::other)?
             || mesh.node_type() != 1
         {
-            return Err(invalid("retained RGBA modifier/mesh identity mismatch"));
+            return Err(invalid("RGBA modifier/mesh identity mismatch"));
         }
         if published.tracks.rgba_modifiers()[..index]
             .iter()
             .any(|prior| prior.mesh == row.mesh)
         {
-            return Err(invalid("retained RGBA modifier order ambiguous"));
+            return Err(invalid("RGBA modifier order ambiguous"));
         }
         let node = pose
             .node_mut(row.mesh.node)
-            .ok_or_else(|| invalid("retained RGBA pose node outside tree"))?;
+            .ok_or_else(|| invalid("RGBA pose node outside tree"))?;
         node.rgba_components = row.value.map(Some);
     }
 
@@ -312,7 +312,7 @@ pub fn write_published(
         for name in &link.candidates {
             if let Some(parent) = search_name_cached(tree, name, name_hash(name), 0) {
                 pose.node_mut(node_index)
-                    .ok_or_else(|| invalid("retained link node outside tree"))?
+                    .ok_or_else(|| invalid("link pose node outside tree"))?
                     .link_parent = Some(parent);
             }
         }
@@ -327,13 +327,13 @@ pub fn write_published(
         let node = tree
             .nodes
             .get(roll.object.node)
-            .ok_or_else(|| invalid("retained target-roll node outside tree"))?;
+            .ok_or_else(|| invalid("target-roll node outside tree"))?;
         let name = node.name.unwrap_or(&[]);
         if !(0..TRACK_NAME_BYTES).all(|i| name.get(i).copied().unwrap_or(0) == roll.name[i]) {
-            return Err(invalid("retained target-roll node identity mismatch"));
+            return Err(invalid("target-roll node identity mismatch"));
         }
         pose.node_mut(roll.object.node)
-            .ok_or_else(|| invalid("retained target-roll pose node outside tree"))?
+            .ok_or_else(|| invalid("target-roll pose node outside tree"))?
             .target_roll = Some(roll.value);
     }
     // These values belong to the game's renderer objects, not to the current

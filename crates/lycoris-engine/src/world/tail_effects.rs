@@ -243,13 +243,13 @@ impl World {
                 .animation
                 .applied
                 .object_visibility(model, anchors[0].node)?
-                .ok_or_else(|| unsupported("tail anchor visibility field is unqualified"))?
+                .ok_or_else(|| unsupported("tail anchor visibility unknown"))?
         } else {
             0.0
         };
         let graph = self
             .attach_graph(assets, id)?
-            .ok_or_else(|| unsupported("tail anchor hierarchy has no qualified posed matrix"))?;
+            .ok_or_else(|| unsupported("tail anchor attach graph missing"))?;
         // Other character readers may have posed this graph from current
         // placement earlier in Run. Tail binds object pointers/ordinals and
         // observes the actual retained display root at its own level9 stage.
@@ -534,9 +534,11 @@ impl World {
             .filter_map(|effect| effect.draw())
             .collect::<Vec<_>>();
         for draw in &mut draws {
-            draw.serial = *self.tails.registrations.get(&draw.serial).ok_or_else(|| {
-                io::Error::other("native tail draw has no retained object admission")
-            })?;
+            draw.serial = *self
+                .tails
+                .registrations
+                .get(&draw.serial)
+                .ok_or_else(|| io::Error::other("tail draw has no registration"))?;
         }
         self.tails.draws = draws;
         Ok(())

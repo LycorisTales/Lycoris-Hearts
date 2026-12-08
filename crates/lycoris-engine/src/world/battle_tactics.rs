@@ -430,10 +430,12 @@ impl World {
             return Ok(());
         }
         let tables = self.battle_effect_tables()?;
-        let manager =
-            self.battle.presentation.analysis.as_mut().ok_or_else(|| {
-                io::Error::other("Analyze window retired during source admission")
-            })?;
+        let manager = self
+            .battle
+            .presentation
+            .analysis
+            .as_mut()
+            .ok_or_else(|| io::Error::other("Analyze window closed during data load"))?;
         manager.set_parameter(*character, *variant);
         manager.admit(
             tables.battle_window_native.clone(),

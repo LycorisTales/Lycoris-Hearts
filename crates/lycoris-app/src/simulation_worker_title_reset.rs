@@ -44,7 +44,7 @@ impl Worker {
         let result = self
             .session
             .as_mut()
-            .ok_or_else(|| io::Error::other("native Reset1 has no retained session"))
+            .ok_or_else(|| io::Error::other("Reset1 has no session"))
             .and_then(PlaybackSession::prepare_native_title_after_reset);
         match result {
             Ok(()) => {
@@ -71,7 +71,7 @@ impl Worker {
         let result = self
             .session
             .as_mut()
-            .ok_or_else(|| io::Error::other("native Reset1 has no retained session"))
+            .ok_or_else(|| io::Error::other("Reset1 has no session"))
             .and_then(|session| session.start_native_title_after_reset(save_available));
         match result {
             Ok(()) => {

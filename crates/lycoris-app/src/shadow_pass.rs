@@ -431,9 +431,7 @@ pub fn encode_scene_slots(
     }
     if colour.samples() != samples || volume.samples() != samples {
         return Err(std::io::Error::other(format!(
-            "shadow_pass_sample_count_mismatch: the colour pass declares {}x and the volume \
-             counter {}x, and these attachments are {}x; the pass is refused rather than run at a \
-             count its pipelines were not built for",
+            "shadow_pass_sample_count_mismatch: colour pass {}x, volume counter {}x, attachments {}x",
             colour.samples(),
             volume.samples(),
             samples

@@ -624,7 +624,7 @@ impl<'a> AudioTimeline<'a> {
             self.report(
                 "audio.bgm.legacy_request_in_native_mode",
                 format!(
-                    "raw BGM request at tick {} was transcript-only after native ownership",
+                    "music request at tick {} ignored: music service active",
                     request.tick
                 ),
             );
@@ -648,7 +648,7 @@ impl<'a> AudioTimeline<'a> {
             BgmDispatch::LegacyRequests if self.native_bgm.is_none() => Ok(None),
             BgmDispatch::LegacyRequests => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "a qualified native BGM lifecycle cannot downgrade to legacy requests",
+                "legacy music requests while music service active",
             )),
             BgmDispatch::NativeCommitted(batch) => self.commit_bgm(batch, attachment).map(Some),
         }
@@ -662,7 +662,7 @@ impl<'a> AudioTimeline<'a> {
         if batch.session_generation != attachment {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "native BGM batch carries a stale delivery attachment",
+                "music batch from another connection",
             ));
         }
         if self.native_bgm.is_none() {
@@ -731,7 +731,7 @@ impl<'a> AudioTimeline<'a> {
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "native BGM rebind has no physical consumer",
+                    "music reattach: no music output",
                 )
             })?
             .rebind(attachment, cut, iop_frame)
@@ -775,9 +775,13 @@ impl<'a> AudioTimeline<'a> {
         let refused = self.voice_schedule.refused();
         let late = self.voice_schedule.submit_operation(operation);
         if refused != self.voice_schedule.refused() {
-            self.report("audio.voice.operation_capacity", format!(
-                "voice operation at producer tick {} order {} was refused: the bounded pending queue is full",
-                operation.producer.tick, operation.producer.order));
+            self.report(
+                "audio.voice.operation_capacity",
+                format!(
+                    "voice operation at tick {} order {} refused: pending queue full",
+                    operation.producer.tick, operation.producer.order
+                ),
+            );
         }
         if late.is_some() {
             self.diagnostics.late_voice += 1;
@@ -827,14 +831,14 @@ impl<'a> AudioTimeline<'a> {
         if out.len() < samples {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "audio block is shorter than the tick it must hold",
+                "audio block shorter than one tick",
             ));
         }
 
         if self.native_sound_delivery() && !self.native_bgm_ready_for_render() {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "source sound credit is not available for the complete physical block",
+                "sound not ready for whole audio block",
             ));
         }
 
@@ -860,7 +864,7 @@ impl<'a> AudioTimeline<'a> {
                         finding: "MA08",
                         tick,
                         detail: format!(
-                            "{} SE plus {} dialogue voices exceed the shared 48-voice native pool",
+                            "{} SE plus {} dialogue voices exceed 48-voice pool",
                             se.sounding, voice.sounding
                         ),
                     })
@@ -917,7 +921,7 @@ impl<'a> AudioTimeline<'a> {
         if self.native_sound_delivery() && !self.native_bgm_ready_for_render() {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "source sound credit is not available for the complete physical block",
+                "sound not ready for whole audio block",
             ));
         }
         let strict_checkpoint = self.accuracy_strict.then(|| self.checkpoint());
@@ -953,15 +957,23 @@ impl<'a> AudioTimeline<'a> {
             lane.voices.render(&mut lane.block[..samples]);
         }
         let fault = if self.accuracy_strict {
-            self.se_synth.accuracy_gap().map(|(finding, detail)| UnsupportedAudioEffect {
-                finding,
-                tick: self.clock.tick(),
-                detail: detail.to_owned(),
-            }).or_else(|| (se.sounding + voice.sounding > VOICE_COUNT).then(|| UnsupportedAudioEffect {
-                finding: "MA08",
-                tick: self.clock.tick(),
-                detail: format!("{} SE plus {} dialogue voices exceed the shared 48-voice native pool during a host hold", se.sounding, voice.sounding),
-            }))
+            self.se_synth
+                .accuracy_gap()
+                .map(|(finding, detail)| UnsupportedAudioEffect {
+                    finding,
+                    tick: self.clock.tick(),
+                    detail: detail.to_owned(),
+                })
+                .or_else(|| {
+                    (se.sounding + voice.sounding > VOICE_COUNT).then(|| UnsupportedAudioEffect {
+                        finding: "MA08",
+                        tick: self.clock.tick(),
+                        detail: format!(
+                            "{} SE plus {} dialogue voices exceed 48-voice pool during host hold",
+                            se.sounding, voice.sounding
+                        ),
+                    })
+                })
         } else {
             None
         };
@@ -1032,13 +1044,13 @@ impl<'a> AudioTimeline<'a> {
                         .ok_or_else(|| {
                             io::Error::new(
                                 io::ErrorKind::Unsupported,
-                                "BGM Pop requires retained live EE synthesis state",
+                                "BGM Pop: no live music stream",
                             )
                         })?;
                     if stream.music() != music {
                         return Err(io::Error::new(
                             io::ErrorKind::Unsupported,
-                            "BGM Pop after a different source requires shared EE synthesis ownership",
+                            "BGM Pop: live stream is a different music",
                         ));
                     }
                     stream.restore_producer(
@@ -1093,7 +1105,7 @@ impl<'a> AudioTimeline<'a> {
                         self.diagnostics.bgm_music_unavailable += 1;
                         self.report(
                             "audio.bgm.music_unavailable",
-                            format!("music {music} was requested at tick {tick} but not prepared"),
+                            format!("music {music} not prepared at tick {tick}"),
                         );
                     }
                 }
@@ -1128,7 +1140,7 @@ impl<'a> AudioTimeline<'a> {
     fn native_bgm_startup_frames(&self, tick: u64, fresh: bool) -> io::Result<u64> {
         let ready_tick = tick
             .checked_add(NATIVE_BGM_EE_ADMISSION_RUNS)
-            .ok_or_else(|| io::Error::other("native BGM admission tick overflowed"))?;
+            .ok_or_else(|| io::Error::other("music start tick overflow"))?;
         let start = self
             .clock
             .sample_of_tick(tick)
@@ -1139,7 +1151,7 @@ impl<'a> AudioTimeline<'a> {
             .map_err(|error| io::Error::other(error.to_string()))?;
         let ee_frames = ready
             .checked_sub(start)
-            .ok_or_else(|| io::Error::other("native BGM admission moved backward"))?;
+            .ok_or_else(|| io::Error::other("music start time moved backward"))?;
         let ring_frames = if fresh {
             native_sac_fresh_start_frames(self.clock.sample_rate())
                 .map_err(|error| io::Error::other(error.to_string()))?
@@ -1148,7 +1160,7 @@ impl<'a> AudioTimeline<'a> {
         };
         ee_frames
             .checked_add(ring_frames)
-            .ok_or_else(|| io::Error::other("native BGM admission frames overflowed"))
+            .ok_or_else(|| io::Error::other("music start frame count overflow"))
     }
 
     /// The SE driver's frame, exactly as `se_schedule`'s contract requires:
@@ -1192,7 +1204,7 @@ impl<'a> AudioTimeline<'a> {
         if frames != samples / 2 {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "source sound credit is not available for the complete physical block",
+                "sound not ready for whole audio block",
             ));
         }
         self.felt_samples = samples;
@@ -1299,7 +1311,7 @@ impl<'a> AudioTimeline<'a> {
                     self.report(
                         "audio.voice.alias_unavailable",
                         format!(
-                            "tick {tick} page voice {} (alias {}) was not prepared",
+                            "tick {tick} page voice {} (alias {}) not prepared",
                             request.page_voice, request.alias
                         ),
                     );
@@ -1358,7 +1370,7 @@ impl<'a> AudioTimeline<'a> {
             self.report(
                 "audio.voice.secondary_alias_unavailable",
                 format!(
-                    "tick {tick} page voice {page_voice} (alias {alias}) is not in recording lane {lane}'s voice source; no successor was admitted"
+                    "tick {tick} page voice {page_voice} (alias {alias}) missing from recording lane {lane}"
                 ),
             );
         }
@@ -1437,7 +1449,7 @@ impl<'a> AudioTimeline<'a> {
                 self.report(
                     "audio.secondary.no_second_language_bus",
                     format!(
-                        "tick {}: the source sound carries no bus for recording lane {lane}; that lane is silent",
+                        "tick {}: no sound bus for recording lane {lane}; lane silent",
                         self.clock.tick()
                     ),
                 );
@@ -1458,7 +1470,7 @@ impl<'a> AudioTimeline<'a> {
             if out.len() < samples {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "a recording lane's audio block is shorter than the tick it must hold",
+                    "recording lane audio block shorter than one tick",
                 ));
             }
             if missing {
@@ -1670,7 +1682,7 @@ impl<'a> AudioTimeline<'a> {
                     let source = self.bgm_library.source(music).ok_or_else(|| {
                         io::Error::new(
                             io::ErrorKind::InvalidInput,
-                            "audio checkpoint names a music id this timeline cannot open",
+                            "audio checkpoint music source missing",
                         )
                     })?;
                     self.bgm = Some(BgmStream::start(

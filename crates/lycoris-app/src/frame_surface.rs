@@ -227,7 +227,7 @@ impl FrameSurface {
             .collect();
         if !captures.is_empty() {
             if !capabilities.usages.contains(wgpu::TextureUsages::COPY_SRC) {
-                return Err("window.capture: acquired surface does not support COPY_SRC; no substitute image will be captured".into());
+                return Err("window.capture: acquired surface does not support COPY_SRC".into());
             }
             capture_bgra(configuration.format)?;
             configuration.usage |= wgpu::TextureUsages::COPY_SRC;
@@ -1285,7 +1285,7 @@ fn capture_bgra(format: wgpu::TextureFormat) -> Result<bool, String> {
         wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => Ok(false),
         wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => Ok(true),
         _ => Err(format!(
-            "window.capture: unsupported surface format {format:?}; no substitute image will be captured"
+            "window.capture: unsupported surface format {format:?}"
         )),
     }
 }

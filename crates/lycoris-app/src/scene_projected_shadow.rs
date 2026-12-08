@@ -375,14 +375,14 @@ impl ScenePass {
             .shade
             .projected_lights
             .as_ref()
-            .ok_or_else(|| other("projected SPF has no retained manager facts"))?;
+            .ok_or_else(|| other("projected SPF has no light manager"))?;
         let (mask, position, _, _, _) = build
             .shade
             .objects
             .get(instance)
             .copied()
             .flatten()
-            .ok_or_else(|| other("projected SPF has no retained source object"))?;
+            .ok_or_else(|| other("projected SPF has no source object"))?;
         // The translation is read through flatten*world, and the light uses
         // its XYZ directly; no homogeneous divide occurs here.
         let position = std::array::from_fn(|axis| {
@@ -398,7 +398,7 @@ impl ScenePass {
             .as_ref()
             .and_then(|plan| plan.items.get(local))
             .map(|item| item.lit)
-            .ok_or_else(|| other("projected SPF has no retained source shading flag"))?;
+            .ok_or_else(|| other("projected SPF has no source shading flag"))?;
         let start = item
             .vertex_base
             .checked_mul(VERTEX_STRIDE as usize)

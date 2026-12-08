@@ -71,11 +71,11 @@ pub(crate) fn admission(
     }
     let resource = binding
         .resource
-        .ok_or_else(|| gap("Fall attached slot0 has no native source lineage"))?;
+        .ok_or_else(|| gap("Fall ground binding has no resource"))?;
     let metadata = assets
         .map_ground
         .get(&resource.map)
-        .ok_or_else(|| gap("Fall native ground archive metadata is unprepared"))?;
+        .ok_or_else(|| gap("Fall ground archive metadata not prepared"))?;
     let identity = metadata.identity(resource)?;
     match identity.geometry_digest {
         None => match assets.landscapes.get(&resource.map) {
@@ -115,7 +115,7 @@ pub(crate) fn snapshot(
     }
     let resource = binding
         .resource
-        .ok_or_else(|| gap("Fall slot0 source lineage is unavailable"))?;
+        .ok_or_else(|| gap("Fall ground binding has no resource"))?;
     let identity = assets.map_ground[&resource.map].identity(resource)?;
     if admitted == GroundAdmission::Absent {
         return Ok(Box::new(VacantGroundSource::new(admitted, Some(identity))?));
@@ -134,14 +134,10 @@ pub(crate) fn snapshot(
     if let Some(saved) = saved {
         saved.validate_bounds()?;
         if saved.ground_source != Some(identity) {
-            return Err(gap(
-                "Fall retained terrain has no matching prepared content identity",
-            ));
+            return Err(gap("Fall saved terrain differs from prepared ground"));
         }
         if saved.resource != resource || saved.groups.len() != states.len() {
-            return Err(gap(
-                "Fall retained terrain resource/group identity differs from prepared source",
-            ));
+            return Err(gap("Fall saved terrain resource or group count differs"));
         }
         match &mut binding {
             Some(binding) => {
@@ -149,7 +145,7 @@ pub(crate) fn snapshot(
                 binding.restore_runtime(saved);
             }
             None if saved.binding => {
-                return Err(gap("Fall retained attached terrain scene is unavailable"));
+                return Err(gap("Fall saved terrain scene binding missing"));
             }
             None => {}
         }
@@ -330,7 +326,7 @@ impl PreparedGroundSource for Source {
         let state = self
             .states
             .get(index)
-            .ok_or_else(|| gap("Fall retained group index is unavailable"))?;
+            .ok_or_else(|| gap("Fall group state missing"))?;
         // The cross-line search in EE words, like the height query.
         fall_ground::landscape_cross_line(
             record,

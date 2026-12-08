@@ -140,8 +140,7 @@ fn invalid(message: &str) -> io::Error {
 }
 
 fn qualified_param(id: u16) -> io::Result<ConversationParam> {
-    ConversationParam::for_id(id)
-        .ok_or_else(|| invalid("unqualified native battle conversation ID"))
+    ConversationParam::for_id(id).ok_or_else(|| invalid("unknown battle conversation ID"))
 }
 
 impl ConversationManager {

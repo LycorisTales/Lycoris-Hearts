@@ -242,7 +242,7 @@ impl SessionProfiles {
             InitializerState::Loading => {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
-                    "the source-qualified initializer is still loading",
+                    "initializer still loading",
                 ));
             }
             InitializerState::Failed(message) => return Err(io::Error::other(message)),
@@ -314,7 +314,7 @@ impl SessionProfiles {
             InitializerState::Ready(loaded) => Ok(loaded),
             InitializerState::Loading => Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "the source-qualified initializer is still loading",
+                "initializer still loading",
             )),
             InitializerState::Failed(message) => Err(io::Error::other(message)),
             InitializerState::Idle => Err(io::Error::new(
@@ -891,9 +891,7 @@ fn decode_import_payload(assets: &InitializerAssets, payload: &[u8]) -> io::Resu
     let decoded = TitleSave::decode(payload).map_err(|error| {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            format!(
-                "title payload is neither validated decoded data nor the supported encoded version-5 format: {error}"
-            ),
+            format!("title payload not decoded data or version-5 format: {error}"),
         )
     })?;
     let parsed = DecodedTitleSave::parse(decoded.bytes())?;

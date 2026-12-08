@@ -223,7 +223,7 @@ impl PlaybackRuntime {
         ) {
             Ok(policy) => options.primary_movie_policy = policy,
             Err(error) => eprintln!(
-                "playback primary source revalidation failed: {error}; retaining validated movie policy {:?}",
+                "primary source revalidation failed: {error}; movie policy {:?} kept",
                 options.primary_movie_policy,
             ),
         }
@@ -570,10 +570,7 @@ impl PlaybackRuntime {
 
     pub fn capture_lycostate(&self) -> Result<Receiver<Result<SessionSnapshot, String>>, String> {
         if self.audio.has_foreign_history() {
-            return Err(
-                "retained title audio history is not portable in this visual session's lycostate"
-                    .into(),
-            );
+            return Err("title sound history cannot be saved in lycostate".into());
         }
         self.simulation
             .capture_lycostate()
@@ -740,7 +737,7 @@ impl PlaybackRuntime {
 
     pub fn send(&self, command: TransportCommand) -> Result<(), String> {
         if self.audio.has_foreign_history() && matches!(command, TransportCommand::Restart) {
-            return Err("retained title audio history cannot be reconstructed by this visual session's replay".into());
+            return Err("restart refused: title sound history cannot be replayed".into());
         }
         self.simulation
             .send(command)
@@ -2720,10 +2717,8 @@ impl CutsceneState {
             return;
         }
         let Some(request) = self.request() else {
-            self.failures.push(
-                "select an event/script and a valid source-qualified profile before playing"
-                    .to_owned(),
-            );
+            self.failures
+                .push("select an event/script and a valid profile before playing".to_owned());
             return;
         };
         self.playing_label = request.label();

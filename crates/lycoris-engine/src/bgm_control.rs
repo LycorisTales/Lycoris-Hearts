@@ -602,9 +602,7 @@ fn receipt_error(reason: impl Into<String>) -> BgmReceiptError {
 impl BgmController {
     pub fn new(profile: QualifiedBgmInit) -> Result<Self, BgmUnsupported> {
         if profile.version != 1 || profile.ring_bytes != 0x18000 || profile.prepared_capacity != 3 {
-            return Err(unsupported(
-                "BGM init profile is not the qualified small-ring profile",
-            ));
+            return Err(unsupported("music init profile unsupported"));
         }
         Ok(Self {
             state: BgmControlSnapshot {
@@ -657,7 +655,7 @@ impl BgmController {
     pub fn restore(&mut self, saved: &BgmControlSnapshot) -> Result<(), BgmReceiptError> {
         saved.validate()?;
         if saved.profile != self.state.profile {
-            return Err(receipt_error("BGM restore profile differs"));
+            return Err(receipt_error("music restore profile differs"));
         }
         self.state = saved.clone();
         Ok(())
@@ -728,9 +726,7 @@ impl BgmController {
         profile: crate::native_sound::NativeSoundProfile,
     ) -> Result<(), BgmUnsupported> {
         if self.state.sound.is_some() || self.state.last_boundary.iop_frame != 0 {
-            return Err(unsupported(
-                "native sound installs only at its qualified initial cut",
-            ));
+            return Err(unsupported("sound install twice or after IOP frame 0"));
         }
         self.state.sound = Some(crate::native_sound::NativeSoundControl::new(profile));
         Ok(())
@@ -753,7 +749,7 @@ impl BgmController {
         self.state
             .sound
             .as_mut()
-            .ok_or_else(|| unsupported("bank loading requires the qualified native sound driver"))?
+            .ok_or_else(|| unsupported("sound bank load without sound driver"))?
             .stage_bank_load(source)
             .map_err(|error| unsupported(error.to_string()))
     }
@@ -892,7 +888,7 @@ impl BgmController {
             .state
             .sound
             .as_mut()
-            .ok_or_else(|| unsupported("native room/SE driver is not source-qualified"))?;
+            .ok_or_else(|| unsupported("room/SE request without sound driver"))?;
         let (accepted, commands) = request(
             sound,
             candidate.state.manager.task,
@@ -1164,7 +1160,7 @@ impl BgmController {
         selected_clock_word: Option<u32>,
     ) -> Result<BgmControlStep, BgmUnsupported> {
         if !sync_count.is_finite() || sync_count < 0.0 {
-            return Err(unsupported("BGM Sync count is invalid"));
+            return Err(unsupported("music Sync count is invalid"));
         }
         let mut candidate = self.clone();
         candidate.state.last_boundary = boundary;
@@ -1217,7 +1213,7 @@ impl BgmController {
             ramp.from + ramp.elapsed * (ramp.to - ramp.from) / ramp.duration
         };
         if !value.is_finite() {
-            return Err(unsupported("BGM ramp arithmetic is not finite"));
+            return Err(unsupported("music ramp arithmetic is not finite"));
         }
         if ramp.elapsed == ramp.duration {
             ramp.elapsed = -1.0;
@@ -1250,9 +1246,7 @@ impl BgmController {
                 {
                     let factor =
                         music_world_clock_factor(selected_clock_word.ok_or_else(|| {
-                            unsupported(
-                                "BGM flag2 volume-factor input has no qualified WorldClock owner",
-                            )
+                            unsupported("music flag2 volume factor has no WorldClock value")
                         })?);
                     if factor >= 0.0 {
                         let volume = self.bank(self.playing()).unwrap().volume;
@@ -1286,7 +1280,7 @@ impl BgmController {
                 let pending = self
                     .state
                     .pending
-                    .ok_or_else(|| unsupported("BGM phase4 lacks pending payload"))?;
+                    .ok_or_else(|| unsupported("music phase4 lacks pending payload"))?;
                 // A file load below zero stores 0 to the pending music and
                 // falls into the music-0 path this Run.
                 let load_fails = pending.flags & 1 != 0
@@ -1322,7 +1316,7 @@ impl BgmController {
                 let pending = self
                     .state
                     .pending
-                    .ok_or_else(|| unsupported("BGM phase5 lacks pending payload"))?;
+                    .ok_or_else(|| unsupported("music phase5 lacks pending payload"))?;
                 let token = self.ensure_pending()?;
                 // A file that is not a stream has no source preparation: its
                 // CD load completes on its own (load status bit 4 comes from
@@ -1338,7 +1332,7 @@ impl BgmController {
                 let pending = self
                     .state
                     .pending
-                    .ok_or_else(|| unsupported("BGM phase6 lacks pending payload"))?;
+                    .ok_or_else(|| unsupported("music phase6 lacks pending payload"))?;
                 let token = self.ensure_pending()?;
                 let source = pending_source(&pending);
                 if !self.state.manager.disabled
@@ -1351,8 +1345,10 @@ impl BgmController {
                 let resume = self.bank(pending.bank).is_some_and(|bank| bank.paused);
                 if self.manager_play(pending, token, resume, pending.flags & 1 != 0, source)? {
                     let volume = if pending.flags & 2 != 0 {
-                        let factor = music_world_clock_factor(selected_clock_word.ok_or_else(||
-                            unsupported("BGM flag2 volume-factor input has no qualified WorldClock owner"))?);
+                        let factor =
+                            music_world_clock_factor(selected_clock_word.ok_or_else(|| {
+                                unsupported("music flag2 volume factor has no WorldClock value")
+                            })?);
                         if factor >= 0.0 {
                             factor_volume(pending.volume, factor)
                         } else {
@@ -1366,7 +1362,7 @@ impl BgmController {
                         self.state.pending_origin,
                     )?;
                     let index = bank_index(pending.bank)
-                        .ok_or_else(|| unsupported("BGM bank is invalid"))?;
+                        .ok_or_else(|| unsupported("music bank is invalid"))?;
                     self.state.active_bank = pending.bank;
                     self.state.banks[index].music = pending.music;
                     self.state.banks[index].volume = pending.volume;
@@ -1411,7 +1407,7 @@ impl BgmController {
         let pending = self
             .state
             .pending
-            .ok_or_else(|| unsupported("BGM fade lacks pending payload"))?;
+            .ok_or_else(|| unsupported("music fade lacks pending payload"))?;
         let mut ramp = self.ramp();
         ramp.elapsed = 0.0;
         ramp.duration = pending.field_08 as f32;
@@ -1432,11 +1428,11 @@ impl BgmController {
         let pending = self
             .state
             .pending
-            .ok_or_else(|| unsupported("BGM preparation lacks pending payload"))?;
+            .ok_or_else(|| unsupported("music preparation lacks pending payload"))?;
         let incarnation = self.state.next_incarnation;
         self.state.next_incarnation = incarnation
             .checked_add(1)
-            .ok_or_else(|| unsupported("BGM incarnation overflow"))?;
+            .ok_or_else(|| unsupported("music token counter overflow"))?;
         let token = BgmToken {
             reset_id: self.state.reset_id,
             source_incarnation: incarnation,
@@ -1450,7 +1446,7 @@ impl BgmController {
         {
             if self.state.preparation_callbacks.len() + self.state.retired.len() == MAX_BGM_RETIRED
             {
-                return Err(unsupported("BGM callback lifetime capacity reached"));
+                return Err(unsupported("music callback capacity reached"));
             }
             let command_serial = self.command(
                 self.state.pending_origin,
@@ -1602,7 +1598,7 @@ impl BgmController {
             let slot = self
                 .selected_slot()
                 .cloned()
-                .ok_or_else(|| unsupported("BGM task lacks selected slot"))?;
+                .ok_or_else(|| unsupported("music task has no selected slot"))?;
             if slot.request_admitted {
                 self.state.manager.task = 0;
             } else if slot.play_command.is_none() {
@@ -1629,7 +1625,7 @@ impl BgmController {
         } else if matches!(self.state.manager.task, 4 | 9) && self.state.sound.is_some() {
             return Ok(());
         } else if self.state.manager.task != 0 {
-            return Err(unsupported("BGM manager task is unqualified"));
+            return Err(unsupported("music manager task unsupported"));
         }
         let Some(slot) = self.selected_slot().cloned() else {
             return Ok(());
@@ -1662,7 +1658,7 @@ impl BgmController {
             if query.completed {
                 query
                     .sampled
-                    .ok_or_else(|| unsupported("BGM completed query lacks sample"))?;
+                    .ok_or_else(|| unsupported("music query completed without sample"))?;
                 self.state.manager.published_played = self.state.manager.returned_played;
                 self.state.manager.query = None;
             }
@@ -1759,7 +1755,7 @@ impl BgmController {
         if !self.state.retired.contains(&token) {
             if self.state.retired.len() + self.state.preparation_callbacks.len() == MAX_BGM_RETIRED
             {
-                return Err(unsupported("BGM retiring callback capacity reached"));
+                return Err(unsupported("music stop callback capacity reached"));
             }
             self.state.retired.push(token);
         }
@@ -1769,7 +1765,7 @@ impl BgmController {
         let serial = self.state.next_serial;
         self.state.next_serial = serial
             .checked_add(1)
-            .ok_or_else(|| unsupported("BGM operation serial overflow"))?;
+            .ok_or_else(|| unsupported("music operation serial overflow"))?;
         Ok(serial)
     }
     fn command(
@@ -1786,7 +1782,7 @@ impl BgmController {
         boundary: BgmBoundary,
     ) -> Result<u64, BgmUnsupported> {
         if self.state.commands.len() == MAX_BGM_COMMANDS {
-            return Err(unsupported("BGM command capacity reached"));
+            return Err(unsupported("music command capacity reached"));
         }
         let serial = self.serial()?;
         self.state.commands.push(StampedBgmSourceCommand {
@@ -1804,7 +1800,7 @@ impl BgmController {
         effect: BgmEffect,
     ) -> Result<(), BgmUnsupported> {
         if self.state.effects.len() == MAX_BGM_EFFECTS {
-            return Err(unsupported("BGM effect capacity reached"));
+            return Err(unsupported("music effect capacity reached"));
         }
         let effect_serial = self.serial()?;
         self.state.effects.push(StampedBgmEffect {
@@ -1833,7 +1829,7 @@ impl BgmController {
         let previous_reset = candidate.state.reset_id;
         candidate.state.reset_id = previous_reset
             .checked_add(1)
-            .ok_or_else(|| unsupported("BGM reset identity overflow"))?;
+            .ok_or_else(|| unsupported("music reset counter overflow"))?;
         candidate.discard_pending_preparation();
         for bank in 0..3 {
             candidate.effect(
@@ -1881,9 +1877,7 @@ impl BgmController {
             || consumer.iop_frame < self.state.last_boundary.iop_frame
             || consumer.service_serial < self.state.last_boundary.service_serial
         {
-            return Err(receipt_error(
-                "BGM observation consumer is not a current joined Run",
-            ));
+            return Err(receipt_error("music confirmations read from a stale frame"));
         }
         self.observe_with_scope(receipts, Some(consumer))
     }
@@ -1893,7 +1887,7 @@ impl BgmController {
         consumer: Option<BgmBoundary>,
     ) -> Result<(), BgmReceiptError> {
         if receipts.len() > 128 {
-            return Err(receipt_error("BGM receipt batch capacity reached"));
+            return Err(receipt_error("music confirmation batch too large"));
         }
         let mut candidate = self.clone();
         for receipt in receipts {
@@ -1904,7 +1898,7 @@ impl BgmController {
                     || receipt.boundary.iop_frame < candidate.state.last_boundary.iop_frame)
             {
                 return Err(receipt_error(
-                    "BGM receipt is outside its joined observation scope",
+                    "music confirmation outside the current frame",
                 ));
             }
             candidate.observe_one(receipt, consumer)?;
@@ -1924,7 +1918,9 @@ impl BgmController {
         consumer: Option<BgmBoundary>,
     ) -> Result<(), BgmReceiptError> {
         if receipt.serial <= self.state.last_receipt {
-            return Err(receipt_error("BGM duplicate or unordered receipt"));
+            return Err(receipt_error(
+                "music confirmation duplicate or out of order",
+            ));
         }
         if let BgmReceiptKind::Sound(sound_receipt) = &receipt.kind {
             if receipt.boundary.ee_tick < self.state.last_boundary.ee_tick
@@ -1935,15 +1931,13 @@ impl BgmController {
                         crate::native_sound::NativeSoundReceipt::Unsupported { .. }
                     ))
             {
-                return Err(receipt_error(
-                    "native sound callback boundary or producer is invalid",
-                ));
+                return Err(receipt_error("sound callback stale or without command"));
             }
             let sound = self
                 .state
                 .sound
                 .as_mut()
-                .ok_or_else(|| receipt_error("native sound callback has no qualified owner"))?;
+                .ok_or_else(|| receipt_error("sound callback: no sound state"))?;
             let commands = sound
                 .observe(sound_receipt)
                 .map_err(|error| receipt_error(error.to_string()))?;
@@ -1995,15 +1989,13 @@ impl BgmController {
                 .as_ref()
                 .is_some_and(|query| query.token == receipt.token);
         if !known {
-            return Err(receipt_error(
-                "BGM receipt token has no matching logical owner",
-            ));
+            return Err(receipt_error("music confirmation token unknown"));
         }
         if receipt.boundary.ee_tick < self.state.last_boundary.ee_tick
             || receipt.boundary.service_serial < self.state.last_boundary.service_serial
         {
             return Err(receipt_error(
-                "BGM receipt boundary precedes the committed controller boundary",
+                "music confirmation older than controller state",
             ));
         }
         if self
@@ -2014,11 +2006,11 @@ impl BgmController {
             && !matches!(&receipt.kind, BgmReceiptKind::Prepared { .. })
         {
             return Err(receipt_error(
-                "BGM preparation-only owner cannot accept a source callback",
+                "music preparation got unexpected source callback",
             ));
         }
         match &receipt.kind {
-            BgmReceiptKind::Sound(_) => unreachable!("native sound callback handled above"),
+            BgmReceiptKind::Sound(_) => unreachable!("sound callback handled above"),
             BgmReceiptKind::Prepared { music } => {
                 let index = self
                     .state
@@ -2026,13 +2018,13 @@ impl BgmController {
                     .iter()
                     .position(|request| request.token == receipt.token)
                     .ok_or_else(|| {
-                        receipt_error("BGM preparation completion has no outstanding request")
+                        receipt_error("music preparation completion has no matching request")
                     })?;
                 let request = &self.state.preparation_callbacks[index];
                 if request.music != *music || receipt.command_serial != Some(request.command_serial)
                 {
                     return Err(receipt_error(
-                        "BGM preparation completion differs from its exact request",
+                        "music preparation completion differs from request",
                     ));
                 }
                 let expected = self
@@ -2043,7 +2035,7 @@ impl BgmController {
                     .or_else(|| slot_index.map(|index| self.state.manager.slots[index].music));
                 if let Some(expected) = expected {
                     if expected != *music || *music == 0 || *music > MUSIC_COUNT {
-                        return Err(receipt_error("BGM prepared music differs from demand"));
+                        return Err(receipt_error("prepared music differs from requested music"));
                     }
                     if !self.state.prepared.contains(&(receipt.token, *music)) {
                         self.state.prepared.retain(|(token, _)| {
@@ -2056,7 +2048,7 @@ impl BgmController {
                                     .any(|slot| slot.token == *token)
                         });
                         if self.state.prepared.len() == 3 {
-                            return Err(receipt_error("BGM prepared demand capacity reached"));
+                            return Err(receipt_error("prepared music capacity reached"));
                         }
                         self.state.prepared.push((receipt.token, *music));
                     }
@@ -2066,13 +2058,13 @@ impl BgmController {
             BgmReceiptKind::RequestAdmission { accepted } => {
                 let serial = receipt
                     .command_serial
-                    .ok_or_else(|| receipt_error("BGM admission lacks command identity"))?;
+                    .ok_or_else(|| receipt_error("music request reply lacks command serial"))?;
                 if let Some(index) = slot_index
                     .filter(|index| self.state.manager.slots[*index].play_command == Some(serial))
                 {
                     let slot = &mut self.state.manager.slots[index];
                     if slot.request_admitted {
-                        return Err(receipt_error("BGM play admission was already observed"));
+                        return Err(receipt_error("music play acceptance already seen"));
                     }
                     slot.request_admitted = *accepted;
                     if *accepted {
@@ -2085,7 +2077,7 @@ impl BgmController {
                 }) {
                     let query = self.state.manager.query.as_mut().unwrap();
                     if query.admitted {
-                        return Err(receipt_error("BGM query admission was already observed"));
+                        return Err(receipt_error("music query acceptance already seen"));
                     }
                     if *accepted {
                         query.admitted = true;
@@ -2105,7 +2097,7 @@ impl BgmController {
                     || slot.handle.is_some()
                 {
                     return Err(receipt_error(
-                        "BGM play callback has no matching admitted request",
+                        "music play callback matches no accepted request",
                     ));
                 }
                 slot.handle = Some(*handle);
@@ -2120,7 +2112,9 @@ impl BgmController {
                     if receipt.command_serial.is_some()
                         && receipt.command_serial != slot.liveness_command
                     {
-                        return Err(receipt_error("BGM liveness reply has no matching request"));
+                        return Err(receipt_error(
+                            "music liveness reply has no matching request",
+                        ));
                     }
                     slot.liveness = Some(*playing);
                     slot.liveness_command = None;
@@ -2129,7 +2123,7 @@ impl BgmController {
             BgmReceiptKind::QuerySample { value } => {
                 let serial = receipt
                     .command_serial
-                    .ok_or_else(|| receipt_error("BGM query sample lacks request identity"))?;
+                    .ok_or_else(|| receipt_error("music query sample has no request serial"))?;
                 self.state.manager.returned_played = *value;
                 if let Some(query) =
                     self.state.manager.query.as_mut().filter(|query| {
@@ -2138,18 +2132,18 @@ impl BgmController {
                 {
                     if !query.admitted || query.sampled.is_some() {
                         return Err(receipt_error(
-                            "BGM query sample has no fresh admitted request",
+                            "music query sample without fresh accepted request",
                         ));
                     }
                     query.sampled = Some(*value);
                 } else if !self.state.retired.contains(&receipt.token) {
-                    return Err(receipt_error("BGM query sample has no matching request"));
+                    return Err(receipt_error("music query sample has no matching request"));
                 }
             }
             BgmReceiptKind::QueryComplete => {
                 let serial = receipt
                     .command_serial
-                    .ok_or_else(|| receipt_error("BGM query completion lacks request identity"))?;
+                    .ok_or_else(|| receipt_error("music query completion has no request serial"))?;
                 if let Some(query) =
                     self.state.manager.query.as_mut().filter(|query| {
                         query.token == receipt.token && query.command_serial == serial
@@ -2157,13 +2151,13 @@ impl BgmController {
                 {
                     if !query.admitted || query.sampled.is_none() || query.completed {
                         return Err(receipt_error(
-                            "BGM query completion precedes sample or is duplicate",
+                            "music query completion before sample or duplicated",
                         ));
                     }
                     query.completed = true;
                 } else if !self.state.retired.contains(&receipt.token) {
                     return Err(receipt_error(
-                        "BGM query completion has no matching request",
+                        "music query completion has no matching request",
                     ));
                 }
             }
@@ -2174,9 +2168,7 @@ impl BgmController {
                     .iter()
                     .any(|request| request.token == receipt.token)
                 {
-                    return Err(receipt_error(
-                        "BGM source retirement cannot complete preparation-only ownership",
-                    ));
+                    return Err(receipt_error("music source stopped during preparation"));
                 }
                 if let Some(index) = slot_index {
                     // The IOP reports the stream stopped, but the EE buffer clear
@@ -2191,7 +2183,7 @@ impl BgmController {
                     .retain(|(token, _)| *token != receipt.token);
             }
             BgmReceiptKind::Unsupported { reason } => {
-                return Err(receipt_error(format!("BGM source dependency: {reason}")));
+                return Err(receipt_error(format!("music source: {reason}")));
             }
         }
         self.state.last_receipt = receipt.serial;
@@ -2245,14 +2237,14 @@ impl BgmControlSnapshot {
             || self.profile.prepared_capacity != 3
             || self.profile.manager_disabled != self.manager.disabled
         {
-            return Err(receipt_error("BGM snapshot profile is invalid"));
+            return Err(receipt_error("music snapshot profile is invalid"));
         }
         if !(-1..3).contains(&self.active_bank)
             || self
                 .pending
                 .is_some_and(|pending| bank_index(pending.bank).is_none())
         {
-            return Err(receipt_error("BGM snapshot bank is invalid"));
+            return Err(receipt_error("music snapshot bank is invalid"));
         }
         if matches!(
             self.phase,
@@ -2265,7 +2257,7 @@ impl BgmControlSnapshot {
         ) && self.pending.is_none()
         {
             return Err(receipt_error(
-                "BGM snapshot transition lacks pending payload",
+                "music snapshot transition lacks pending payload",
             ));
         }
         let ramp: VolumeRamp = self.ramp.into();
@@ -2275,7 +2267,7 @@ impl BgmControlSnapshot {
             || ramp.duration < 0.0
             || !(0..=0x7fff).contains(&self.register)
         {
-            return Err(receipt_error("BGM snapshot ramp/register is invalid"));
+            return Err(receipt_error("music snapshot ramp/register is invalid"));
         }
         if self.manager.slots.len() > 3
             || self.manager.pending_count as usize != self.manager.slots.len()
@@ -2293,7 +2285,7 @@ impl BgmControlSnapshot {
                 || matches!(self.manager.task, 4 | 9) && self.sound.is_some())
         {
             return Err(receipt_error(
-                "BGM snapshot manager slots/counts/task are invalid",
+                "music snapshot manager slots/counts/task are invalid",
             ));
         }
         if self.prepared.len() > 3
@@ -2301,13 +2293,15 @@ impl BgmControlSnapshot {
             || self.commands.len() > MAX_BGM_COMMANDS
             || self.effects.len() > MAX_BGM_EFFECTS
         {
-            return Err(receipt_error("BGM snapshot capacity is invalid"));
+            return Err(receipt_error("music snapshot capacity is invalid"));
         }
         if self.reset_id == 0 || self.next_serial == 0 || self.next_incarnation == 0 {
-            return Err(receipt_error("BGM snapshot identity cursor is invalid"));
+            return Err(receipt_error("music snapshot counters are invalid"));
         }
         if self.pending_token.is_some() && self.pending.is_none() {
-            return Err(receipt_error("BGM snapshot pending token has no selector"));
+            return Err(receipt_error(
+                "music snapshot pending token has no selector",
+            ));
         }
         for (index, request) in self.preparation_callbacks.iter().enumerate() {
             if self.manager.disabled
@@ -2361,7 +2355,7 @@ impl BgmControlSnapshot {
                 })
             {
                 return Err(receipt_error(
-                    "BGM snapshot preparation callback ownership is invalid",
+                    "music snapshot preparation callbacks are invalid",
                 ));
             }
         }
@@ -2378,9 +2372,7 @@ impl BgmControlSnapshot {
                     .iter()
                     .any(|other| other.token == slot.token)
             {
-                return Err(receipt_error(
-                    "BGM snapshot slot identity/admission is invalid",
-                ));
+                return Err(receipt_error("music snapshot slot invalid"));
             }
         }
         if let Some(sound) = &self.sound {
@@ -2389,7 +2381,7 @@ impl BgmControlSnapshot {
                 .map_err(|error| receipt_error(error.to_string()))?;
         }
         if !matches!(self.manager.task, 0 | 4 | 9) && self.manager.slots.is_empty() {
-            return Err(receipt_error("BGM snapshot task has no slot"));
+            return Err(receipt_error("music snapshot task has no slot"));
         }
         if self.manager.task == 4
             && self.sound.as_ref().is_none_or(|sound| {
@@ -2398,7 +2390,7 @@ impl BgmControlSnapshot {
                     .is_none_or(|transfer| !matches!(transfer.stage, 2 | 3))
             })
         {
-            return Err(receipt_error("sound task4 has no admitted ReadyData owner"));
+            return Err(receipt_error("sound task4 has no ReadyData transfer"));
         }
         if let Some(query) = &self.manager.query {
             if query.command_serial == 0
@@ -2406,20 +2398,20 @@ impl BgmControlSnapshot {
                 || query.completed && (!query.admitted || query.sampled.is_none())
                 || query.sampled.is_some() && !query.admitted
             {
-                return Err(receipt_error("BGM snapshot query stages are invalid"));
+                return Err(receipt_error("music snapshot query stages are invalid"));
             }
         }
         let mut previous = 0;
         for command in &self.commands {
             if command.serial <= previous || command.serial >= self.next_serial {
-                return Err(receipt_error("BGM snapshot command order is invalid"));
+                return Err(receipt_error("music snapshot command order is invalid"));
             }
             previous = command.serial;
         }
         previous = 0;
         for effect in &self.effects {
             if effect.effect_serial <= previous || effect.effect_serial >= self.next_serial {
-                return Err(receipt_error("BGM snapshot effect order is invalid"));
+                return Err(receipt_error("music snapshot effect order is invalid"));
             }
             previous = effect.effect_serial;
         }
@@ -2429,7 +2421,7 @@ impl BgmControlSnapshot {
                 .any(|effect| command.serial == effect.effect_serial)
         }) {
             return Err(receipt_error(
-                "BGM snapshot shared operation serial collides",
+                "music snapshot command/effect serial duplicated",
             ));
         }
         Ok(())

@@ -248,7 +248,7 @@ impl PreparedSource {
         next.next_receipt = next
             .next_receipt
             .checked_add(1)
-            .ok_or_else(|| invalid("SAC receipt serial overflow"))?;
+            .ok_or_else(|| invalid("SAC confirmation counter overflow"))?;
         let mut output = Vec::new();
         match request {
             WorkRequest::FillInput { bytes } => {
@@ -264,9 +264,7 @@ impl PreparedSource {
             }
             WorkRequest::BeginTransfer => {
                 if next.transfer_pending {
-                    return Err(unsupported(
-                        "SAC portable policy admits one transfer packet",
-                    ));
+                    return Err(unsupported("SAC transfer already pending"));
                 }
                 if next
                     .cells
@@ -284,7 +282,7 @@ impl PreparedSource {
             }
             WorkRequest::CompleteTransfer => {
                 if !next.transfer_pending {
-                    return Err(invalid("SAC transfer completion has no admitted packet"));
+                    return Err(invalid("SAC transfer completion without pending transfer"));
                 }
                 for cell in &mut next.cells {
                     if cell.stage == CellStage::Transferring {
@@ -353,9 +351,7 @@ impl PreparedSource {
             return Ok(());
         }
         if available > 0x9bfff {
-            return Err(unsupported(
-                "SAC input availability exceeds native bounded ring",
-            ));
+            return Err(unsupported("SAC buffered input exceeds ring size"));
         }
         let (_, frame, end) = frame_at(&self.input, before.offset as usize)?;
         let after = StreamCursor {
@@ -668,7 +664,7 @@ impl Checkpoint {
             next_frame: self.next_frame,
         };
         if producer_bytes(&saved) > PRODUCER_LIMIT {
-            return Err(invalid("SAC retained producer exceeds 16 KiB"));
+            return Err(invalid("SAC producer checkpoint exceeds 16 KiB"));
         }
         Ok(saved)
     }
@@ -802,7 +798,7 @@ impl Checkpoint {
             if write.offset as usize >= RING_BYTES
                 || !(write.offset as usize).is_multiple_of(BLOCK_BYTES)
             {
-                return Err(invalid("SAC ring provenance offset is invalid"));
+                return Err(invalid("SAC ring origin offset invalid"));
             }
             validate_origins(&write.origins, BLOCK_FRAMES)?;
         }
@@ -813,7 +809,7 @@ impl Checkpoint {
     }
     fn accept_return(&mut self, receipt: &mut WorkReceipt) -> io::Result<()> {
         if !self.return_submitted {
-            return Err(invalid("SAC return acknowledgement has no admitted block"));
+            return Err(invalid("SAC return without submitted block"));
         }
         let half = self.ring_write as usize / HALF_BYTES;
         if self.half_ready[half] {
@@ -859,7 +855,7 @@ impl Checkpoint {
     }
     fn dma_read(&mut self, frames: u32, receipt: &mut WorkReceipt) -> io::Result<Vec<RingRead>> {
         if frames > 1024 {
-            return Err(invalid("SAC DMA credit exceeds bounded frame count"));
+            return Err(invalid("SAC DMA read exceeds 1024 frames"));
         }
         if !self.first_on || frames == 0 {
             return Ok(Vec::new());
@@ -931,7 +927,7 @@ impl Checkpoint {
                 self.half_ready[1 - entered] = false;
                 if !self.half_ready[entered] {
                     return Err(unsupported(
-                        "SAC AutoDMA entered an unready output half (native underrun retirement unqualified)",
+                        "SAC AutoDMA entered unready output half (underrun)",
                     ));
                 }
             }
@@ -1070,19 +1066,17 @@ fn producer_bytes(saved: &ProducerCheckpoint) -> usize {
 }
 fn validate_origins(origins: &[PcmOrigin], frames: usize) -> io::Result<()> {
     if origins.len() > CELL_CAPACITY + 1 {
-        return Err(invalid("SAC PCM provenance exceeds bounded origins"));
+        return Err(invalid("SAC PCM has too many origins"));
     }
     let mut end = 0;
     for origin in origins {
         if origin.start as usize != end || origin.frames == 0 {
-            return Err(invalid("SAC PCM provenance has a gap/overlap"));
+            return Err(invalid("SAC PCM origins have gap or overlap"));
         }
         end += origin.frames as usize;
     }
     if end != frames {
-        return Err(invalid(
-            "SAC PCM provenance does not cover its owned window",
-        ));
+        return Err(invalid("SAC PCM origins do not cover all frames"));
     }
     Ok(())
 }

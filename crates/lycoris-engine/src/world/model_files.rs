@@ -544,7 +544,7 @@ impl World {
             if node.file.data.is_none() || node.attributes.is_none() {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
-                    "model allocation-failure attachment fallback is unowned",
+                    "shared model attach without data or attributes unsupported",
                 ));
             }
         }

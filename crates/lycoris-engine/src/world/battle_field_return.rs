@@ -72,9 +72,7 @@ impl World {
             return Ok(());
         }
         if !self.application.publish_started(2) {
-            return Err(io::Error::other(
-                "field restart has no admitted task2 source",
-            ));
+            return Err(io::Error::other("field restart: task2 source not loaded"));
         }
         self.application.flags_176 &= !0x78;
         // Task start zeroes the hero smoke accumulator.
@@ -123,11 +121,10 @@ impl World {
                 if !boot.source_prepared {
                     return Ok(());
                 }
-                let dimensions = self.global_visual.native_dimensions().ok_or_else(|| {
-                    io::Error::other(
-                        "field restart has no source-qualified native display dimensions",
-                    )
-                })?;
+                let dimensions = self
+                    .global_visual
+                    .native_dimensions()
+                    .ok_or_else(|| io::Error::other("field restart has no display dimensions"))?;
                 // The default camera parameters size the lens from the 576x416
                 // draw buffer, not the display.
                 *self.camera_system.system.lens_mut() =

@@ -512,7 +512,7 @@ fn complete(file: &mut File, data: Arc<[u8]>) -> io::Result<bool> {
         return Ok(false);
     }
     if data.len() as u64 != file.source.length {
-        return Err(invalid("model source length differs from admission span"));
+        return Err(invalid("model file length differs from requested span"));
     }
     // The host read exactly this span of the disc.
     lycoris_core::snapshot::disc::note(

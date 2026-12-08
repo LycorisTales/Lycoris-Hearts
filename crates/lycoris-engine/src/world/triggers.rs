@@ -40,7 +40,7 @@ pub(super) fn check_trigger(host: &mut WorldHost<'_>, record: &mut TriggerRecord
                 match owner.trigger_holds(record.flags) {
                     Ok(holds) => return Some(holds),
                     Err(error) => {
-                        let reason = format!("native BGM wait13 dependency: {error}");
+                        let reason = format!("music wait13: {error}");
                         host.world.refuse_accuracy("SC17", &reason);
                         return None;
                     }

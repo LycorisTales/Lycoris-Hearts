@@ -375,7 +375,7 @@ pub fn scan_map_script(
                     opcode: 0x02,
                     argument: 0,
                     operands: Vec::new(),
-                    reason: "the pre-BGM control-flow walk cycles",
+                    reason: "map script loops before music",
                 })
             });
         }
@@ -411,7 +411,7 @@ pub fn scan_map_script(
             0x01 => {
                 return Ok(ambiguous(
                     &command,
-                    "map script 0 replaces itself before BGM",
+                    "map script 0 replaces itself before music",
                 ));
             }
             0x04 => {
@@ -442,13 +442,13 @@ pub fn scan_map_script(
                     if started.mode != 3 || started.character_word.is_some() {
                         return Ok(ambiguous(
                             &command,
-                            "a concurrent pre-BGM start is not a literal map script",
+                            "concurrent start before music is not a literal map script",
                         ));
                     }
                     if started.wait_for_started {
                         return Ok(ambiguous(
                             &command,
-                            "a concurrent pre-BGM start installs a wait",
+                            "concurrent start before music installs a wait",
                         ));
                     }
                     match resolve(started.mode, u32::from(started.script)) {
@@ -458,13 +458,13 @@ pub fn scan_map_script(
                             if immediate && !neutral {
                                 return Ok(ambiguous(
                                     &command,
-                                    "an immediate child can change flags or BGM before the parent resumes",
+                                    "immediate child can change flags or music before parent resumes",
                                 ));
                             }
                             if !command.keep_going && !neutral {
                                 return Ok(ambiguous(
                                     &command,
-                                    "a yield lets a concurrent script change flags or BGM before the parent resumes",
+                                    "yield lets concurrent script change flags or music before parent resumes",
                                 ));
                             }
                             concurrent_started |= !neutral;
@@ -472,13 +472,13 @@ pub fn scan_map_script(
                         Ok(None) => {
                             return Ok(ambiguous(
                                 &command,
-                                "a concurrent pre-BGM script is unavailable",
+                                "concurrent script before music is unavailable",
                             ));
                         }
                         Err(_) => {
                             return Ok(ambiguous(
                                 &command,
-                                "a concurrent pre-BGM script could not be resolved",
+                                "concurrent script before music could not be resolved",
                             ));
                         }
                     }
@@ -487,13 +487,13 @@ pub fn scan_map_script(
             0x0b => {
                 return Ok(ambiguous(
                     &command,
-                    "map script 0 stops another script before BGM",
+                    "map script 0 stops another script before music",
                 ));
             }
             0x0d => {
                 return Ok(ambiguous(
                     &command,
-                    "map script 0 seeks a marker before BGM",
+                    "map script 0 seeks marker before music",
                 ));
             }
             0x02 => {
@@ -518,7 +518,7 @@ pub fn scan_map_script(
                     Err(error) if error.kind() == io::ErrorKind::Unsupported => {
                         return Ok(ambiguous(
                             &command,
-                            "a pre-BGM branch depends on state outside config event flags",
+                            "branch before music depends on state outside config event flags",
                         ));
                     }
                     Err(_) => return Ok(ambiguous(&command, "conditional branch is malformed")),
@@ -537,7 +537,7 @@ pub fn scan_map_script(
                 if result != 2 && concurrent_started && !command.keep_going {
                     return Ok(ambiguous(
                         &command,
-                        "a yield lets a concurrent script run before BGM",
+                        "yield lets concurrent script run before music",
                     ));
                 }
                 continue;
@@ -553,13 +553,13 @@ pub fn scan_map_script(
                         Ok(None) => {
                             return Ok(ambiguous(
                                 &command,
-                                "a pre-BGM conditional end depends on state outside config event flags",
+                                "conditional end before music depends on state outside config event flags",
                             ));
                         }
                         Err(_) => {
                             return Ok(ambiguous(
                                 &command,
-                                "a pre-BGM conditional dependency could not be resolved",
+                                "conditional end before music could not be resolved",
                             ));
                         }
                     }
@@ -584,7 +584,7 @@ pub fn scan_map_script(
                 {
                     return Ok(ambiguous(
                         &command,
-                        "a pre-BGM expression writes config flags",
+                        "expression before music writes config flags",
                     ));
                 }
             }
@@ -592,7 +592,7 @@ pub fn scan_map_script(
                 if staged.is_some() {
                     return Ok(ambiguous(
                         &command,
-                        "more than one BGM is staged before Play",
+                        "more than one music staged before Play",
                     ));
                 }
                 let Some(request @ AudioRequestKind::BgmSet { music, .. }) =
@@ -655,7 +655,7 @@ pub fn scan_map_script(
         if concurrent_started && !command.keep_going {
             return Ok(ambiguous(
                 &command,
-                "a yield lets a concurrent script run before BGM",
+                "yield lets concurrent script run before music",
             ));
         }
         if next <= offset {
@@ -668,6 +668,6 @@ pub fn scan_map_script(
         opcode: 0,
         argument: 0,
         operands: Vec::new(),
-        reason: "the pre-BGM control-flow walk reached its instruction bound",
+        reason: "map script walk before music hit instruction limit",
     }))
 }

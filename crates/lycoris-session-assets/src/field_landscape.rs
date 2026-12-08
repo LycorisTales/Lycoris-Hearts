@@ -124,7 +124,7 @@ impl Binding {
         if trees.next().is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "field terrain multi-SSF attachment untranscribed",
+                "field terrain has more than one SSF tree",
             ));
         }
         let tree = ssf::parse(segment, super::NODE_LIMIT, super::NODE_LIMIT)?;

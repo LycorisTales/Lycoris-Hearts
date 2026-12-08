@@ -169,7 +169,7 @@ impl FormationNavigationHost for BattleNavigationHost<'_> {
             [[0.0; 4]; 4]
         } else {
             self.move_box
-                .ok_or_else(|| invalid("navigator regulation MoveBox was not admitted"))?
+                .ok_or_else(|| invalid("navigator regulation MoveBox missing"))?
         };
         // The wave regulation point measures from the own model position to
         // the previous member's nearest collision point (mask 0x20).
@@ -199,7 +199,7 @@ impl FormationNavigationHost for BattleNavigationHost<'_> {
             let previous = (0..usize::from(navigation.slot))
                 .rev()
                 .find_map(|slot| manager.members[slot])
-                .ok_or_else(|| invalid("Wave direction has no predecessor"))?;
+                .ok_or_else(|| invalid("Wave direction has no previous member"))?;
             let own = self.navigator_actor(navigation.actor)?;
             let previous = self.navigator_actor(previous.actor)?;
             wave_direction(previous.position, own.position)
@@ -556,13 +556,11 @@ impl World {
         let Some(source) =
             actor.animation.loaded_sources[usize::from(actor.animation.motion_active_slot)].clone()
         else {
-            return Err(invalid(
-                "navigator current motion lacks its retained source",
-            ));
+            return Err(invalid("navigator current motion has no loaded source"));
         };
         let facts = assets
             .retained_clip_facts(address, source.clone(), 0.0, false)?
-            .ok_or_else(|| invalid("navigator current retained clip is absent"))?;
+            .ok_or_else(|| invalid("navigator current clip missing"))?;
         if facts.root_track.is_none() {
             return dist_per_time(None);
         }
@@ -630,7 +628,7 @@ impl World {
             .progression
             .navigators
             .remove(&id)
-            .ok_or_else(|| invalid("formation navigator was removed during geometry admission"))?;
+            .ok_or_else(|| invalid("formation navigator removed during geometry read"))?;
         navigation.pause_mask = self
             .battle
             .plugins

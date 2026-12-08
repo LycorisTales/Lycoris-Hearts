@@ -426,7 +426,7 @@ pub(crate) fn geometry(
     }
     if mode > 2 {
         return Err(io::Error::other(
-            "Myopia shared filter texture mode is not qualified",
+            "Myopia shared filter texture mode unsupported",
         ));
     }
     let distance = camera.screen_scales()[0];

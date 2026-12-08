@@ -376,7 +376,7 @@ impl ModelColourState {
             .layout
             .nodes
             .get(node)
-            .ok_or("retained colour target outside model")?;
+            .ok_or("colour target node outside model")?;
         match source.destination {
             ColourDestination::Mesh(_) => Ok(Some(node)),
             ColourDestination::ParticleEngine(_) => self
@@ -386,7 +386,7 @@ impl ModelColourState {
                 .copied()
                 .ok_or("particle-engine colour binding unavailable"),
             ColourDestination::Unqualified { .. } => {
-                Err("model node colour destination unqualified")
+                Err("model node colour destination unsupported")
             }
         }
     }
@@ -491,7 +491,7 @@ impl ModelColourState {
                         Some(destination_node)
                     }
                     ColourDestination::Unqualified { .. } => {
-                        return Err("AutoRate clone source object class unqualified");
+                        return Err("AutoRate clone source object class unsupported");
                     }
                 }
             };
@@ -839,7 +839,7 @@ impl ModelColourState {
         for track in (0..pose.len()).filter(|&i| driven(i)) {
             let target = targets
                 .get(track)
-                .ok_or("sampled track exceeds retained controller bindings")?;
+                .ok_or("sampled track outside controller bindings")?;
             let Some(target) = *target else {
                 continue;
             }; // Absent object.
@@ -896,7 +896,7 @@ impl ModelColourState {
             let channel = tracks
                 .get(write.track)
                 .and_then(|track| track.channels.get(write.channel))
-                .ok_or("sampled colour channel outside retained metadata")?;
+                .ok_or("sampled colour channel outside track metadata")?;
             let expected = match channel.type_id {
                 37..=39 => 0b0111,
                 40 | 41 => {
@@ -920,7 +920,7 @@ impl ModelColourState {
                 (ControllerInterface::Absent, _)
                 | (ControllerInterface::Present, ControllerTarget::Absent) => continue,
                 (ControllerInterface::Unqualified, _) | (_, ControllerTarget::Unqualified) => {
-                    return Err("sampled colour controller interface or target unqualified");
+                    return Err("sampled colour controller interface or target unsupported");
                 }
                 (_, ControllerTarget::Collision { .. }) => {
                     return Err("sampled colour controller targets collision volume");
@@ -1159,7 +1159,7 @@ impl ModelColourState {
             entry.interface == ControllerInterface::Unqualified
                 || entry.target == ControllerTarget::Unqualified
         }) {
-            return Err("precreated controller interface or target unqualified");
+            return Err("precreated controller interface or target unsupported");
         }
         Ok(PreparedColourControllerRow {
             tracks: tracks.to_vec(),
@@ -1191,7 +1191,7 @@ impl ModelColourState {
                 || (entry.interface == ControllerInterface::Present
                     && entry.target == ControllerTarget::Unqualified)
         }) {
-            return Err("complement controller destination or interface unqualified");
+            return Err("complement controller destination or interface unsupported");
         }
         let mut cursor = self.name_cursor;
         let mut previous = ControllerTarget::Absent;
@@ -1276,7 +1276,7 @@ impl ModelColourState {
                 entry.interface == ControllerInterface::Unqualified
                     || entry.target == ControllerTarget::Unqualified
             }) {
-                return Err("clone recreation requires unqualified controller owner");
+                return Err("clone recreation: controller interface or target unsupported");
             }
         } else {
             let source_entries = if sub {
@@ -1294,7 +1294,7 @@ impl ModelColourState {
                     continue;
                 }
                 if entry.interface == ControllerInterface::Unqualified {
-                    return Err("clone source interface or modifier unqualified");
+                    return Err("clone source interface or modifier unsupported");
                 }
                 let track = tracks
                     .get(entry.track)

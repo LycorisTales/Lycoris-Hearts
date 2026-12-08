@@ -2153,7 +2153,7 @@ impl MaterialLibrary {
             let texture = self
                 .last_uploaded_texture
                 .as_ref()
-                .ok_or_else(|| io::Error::other("camera scroll upload retained no GPU image"))?
+                .ok_or_else(|| io::Error::other("camera scroll upload has no GPU image"))?
                 .clone();
             // An upscaled picture's chain is moved with it as it scrolls,
             // so it is built once, here.

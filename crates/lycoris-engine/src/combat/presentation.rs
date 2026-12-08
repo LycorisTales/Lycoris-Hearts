@@ -1555,7 +1555,7 @@ impl HeroHud {
                 if !pixels.is_finite() || !(0.0..2_147_483_648.0).contains(&pixels) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "battle gauge has an unqualified native width conversion",
+                        "battle gauge width outside integer range",
                     ));
                 }
                 // The wrapping u16 width is written and the actual sprite

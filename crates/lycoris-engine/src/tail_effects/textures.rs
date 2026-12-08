@@ -55,7 +55,7 @@ impl TextureDatabaseLayout {
                         else {
                             return Err(io::Error::new(
                                 io::ErrorKind::Unsupported,
-                                "tail texture registry has an unqualified relocated SPF entry",
+                                "tail texture SPF entry has no local image",
                             ));
                         };
                         textures.push(named_texture(bytes.clone(), &digest, package_offset - 16)?);
@@ -237,7 +237,7 @@ impl TextureRegistry {
             let Some(handler) = handler else {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
-                    "tail global texture lookup includes an unqualified newer live renderer",
+                    "tail texture lookup hit unresolved renderer",
                 ));
             };
             if let Some(entry) = handler.textures.iter().find(|entry| entry.name == name) {

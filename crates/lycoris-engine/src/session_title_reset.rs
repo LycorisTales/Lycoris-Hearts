@@ -32,7 +32,7 @@ impl PlaybackSession {
             return Err(crate::accuracy::UnsupportedBehavior::new(
                 "SC03",
                 format!(
-                    "title continuation covers the reset's Enix-logo route; reason {} with game-mode tag {} is the title's memory-card load route",
+                    "title reset reason {} game-mode tag {}: memory-card route unsupported",
                     receipt.reason, receipt.game_mode_tag
                 ),
                 self.tick().0,
@@ -86,7 +86,7 @@ impl PlaybackSession {
         if self.pending_title_after_reset.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "native title admission is already pending",
+                "title start already pending",
             ));
         }
         self.prepare_native_title_after_reset()?;
@@ -200,7 +200,7 @@ impl PlaybackSession {
         )?;
         if outcome.failed && !outcome.completed_during_install {
             return Err(io::Error::other(
-                "native OpeningTitleInit script256 admission failed",
+                "OpeningTitleInit script256 install failed",
             ));
         }
         let reset = self
@@ -210,9 +210,7 @@ impl PlaybackSession {
             .as_mut()
             .ok_or_else(|| io::Error::other("native title reset owner disappeared"))?;
         if reset.receipt != Some(receipt) {
-            return Err(io::Error::other(
-                "native title receipt changed during admission",
-            ));
+            return Err(io::Error::other("title reset changed during title start"));
         }
         reset.title_started_tick = Some(start_tick);
         reset.display_masked = false;

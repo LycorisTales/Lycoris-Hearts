@@ -143,7 +143,7 @@ impl NativeBgmConsumer {
         if timeline_rate != NATIVE_BGM_OUTPUT_RATE {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "native BGM delivery requires the qualified 48000 Hz timeline",
+                "music output needs 48000 Hz timeline",
             ));
         }
         let converter = RateConverter::try_new(NATIVE_BGM_OUTPUT_RATE, timeline_rate)
@@ -238,7 +238,7 @@ impl NativeBgmConsumer {
         if self.sound.ready_frames() < primary.len() / 2 {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "source sound credit is not available for the complete physical block",
+                "sound not ready for whole audio block",
             ));
         }
         self.sound.read(primary, alternates, speech, felt)
@@ -302,9 +302,7 @@ impl NativeBgmConsumer {
     }
     pub(crate) fn detach(&mut self, attachment: u64, cut: BgmConsumerCut) -> io::Result<()> {
         if attachment != self.attachment {
-            return Err(invalid(
-                "native BGM detach carries a stale physical attachment",
-            ));
+            return Err(invalid("music detach: stale connection"));
         }
         if self.overrun.is_none() {
             self.overrun = Some(BgmDeliveryOverrun {
@@ -329,7 +327,7 @@ impl NativeBgmConsumer {
         iop_frame: u64,
     ) -> io::Result<()> {
         if attachment <= self.attachment {
-            return Err(invalid("native BGM rebind carries a stale attachment"));
+            return Err(invalid("music reattach: stale connection"));
         }
         self.attachment = attachment;
         self.control = None;
@@ -362,9 +360,7 @@ impl NativeBgmConsumer {
 
     fn retain_ordered(&mut self, batch: &BgmCommittedBatch) -> io::Result<BgmDeliveryReceipt> {
         if batch.session_generation != self.attachment {
-            return Err(invalid(
-                "native BGM batch belongs to another physical attachment",
-            ));
+            return Err(invalid("music batch from another connection"));
         }
         // Gap batches are retained before their predecessor arrives. Validate
         // their bounded local envelope before hashing or retaining it; only
@@ -374,16 +370,12 @@ impl NativeBgmConsumer {
             .validate()
             .map_err(|error| invalid(&error.to_string()))?;
         if batch.effects.len() > MAX_BGM_EFFECTS {
-            return Err(invalid(
-                "native BGM delivery effect envelope exceeds its bounded controller capacity",
-            ));
+            return Err(invalid("music batch has too many effects"));
         }
         let mut prior_effect = 0;
         for effect in batch.effects.iter() {
             if effect.effect_serial <= prior_effect {
-                return Err(invalid(
-                    "native BGM delivery effects are locally zero, duplicated or reordered",
-                ));
+                return Err(invalid("music batch effects zero, duplicated or reordered"));
             }
             prior_effect = effect.effect_serial;
         }
@@ -394,7 +386,7 @@ impl NativeBgmConsumer {
                 .try_fold(0usize, |bytes, span| {
                     bytes.checked_add(span.pcm.len().checked_mul(4)?)
                 })
-                .ok_or_else(|| invalid("native BGM delivery size overflow"))?;
+                .ok_or_else(|| invalid("music batch byte count overflow"))?;
             if self.overrun.is_none() {
                 self.overrun = Some(BgmDeliveryOverrun {
                     reason: BgmDeliveryOverrunReason::Capacity,
@@ -416,16 +408,12 @@ impl NativeBgmConsumer {
             span.validate()?;
         }
         if batch.control.sound.is_some() != batch.sound_output.is_some() {
-            return Err(invalid(
-                "qualified source sound credit has no matching PCM owner",
-            ));
+            return Err(invalid("music batch sound control and PCM mismatch"));
         }
         if let Some(sound) = &batch.sound_output {
             sound.validate()?;
             if sound.service_serial != batch.service_serial || sound.ee_tick != batch.ee_tick {
-                return Err(invalid(
-                    "sound PCM boundary does not match its admitted credit",
-                ));
+                return Err(invalid("sound PCM serial or tick differs from batch"));
             }
         }
         let digest = batch_digest(batch);
@@ -438,7 +426,7 @@ impl NativeBgmConsumer {
                 Ok(self.receipt(batch.service_serial, BgmDeliveryDisposition::Duplicate))
             } else {
                 Err(invalid(
-                    "native BGM applied service serial has conflicting contents",
+                    "music batch serial already applied with other contents",
                 ))
             };
         }
@@ -451,16 +439,14 @@ impl NativeBgmConsumer {
                 Ok(self.receipt(batch.service_serial, BgmDeliveryDisposition::Duplicate))
             } else {
                 Err(invalid(
-                    "native BGM staged service serial has conflicting contents",
+                    "music batch serial already staged with other contents",
                 ))
             };
         }
         if batch.service_serial == 0
             || (self.last_batch_digest.is_some() && batch.service_serial <= self.cut.service_serial)
         {
-            return Err(invalid(
-                "native BGM service batch is stale or conflicts with an applied batch",
-            ));
+            return Err(invalid("music batch stale or conflicts with applied batch"));
         }
         if self.overrun.is_some() {
             return Ok(self.receipt(
@@ -475,13 +461,11 @@ impl NativeBgmConsumer {
                 || span.ee_tick != batch.ee_tick
                 || span.span_serial <= prior_span
             {
-                return Err(invalid(
-                    "native BGM staged span does not match its credit/order",
-                ));
+                return Err(invalid("music span serial, tick or order mismatch"));
             }
             bytes = bytes
                 .checked_add(span.pcm.len() * 4)
-                .ok_or_else(|| invalid("native BGM staged byte count overflow"))?;
+                .ok_or_else(|| invalid("staged music byte count overflow"))?;
             prior_span = span.span_serial;
         }
         bytes = batch.pcm_bytes();
@@ -489,18 +473,18 @@ impl NativeBgmConsumer {
             .queue
             .len()
             .checked_add(self.sound.spans())
-            .ok_or_else(|| invalid("native combined sound span count overflow"))?
+            .ok_or_else(|| invalid("queued music and sound span count overflow"))?
             .checked_add(self.staged_spans)
             .and_then(|count| {
                 count.checked_add(batch.output.len() + usize::from(batch.sound_output.is_some()))
             })
-            .ok_or_else(|| invalid("native BGM combined span count overflow"))?;
+            .ok_or_else(|| invalid("music and sound span count overflow"))?;
         let attempted_pcm_bytes = self
             .retained_pcm_bytes
             .checked_add(self.sound.bytes())
             .and_then(|count| count.checked_add(self.staged_pcm_bytes))
             .and_then(|count| count.checked_add(bytes))
-            .ok_or_else(|| invalid("native BGM combined PCM byte count overflow"))?;
+            .ok_or_else(|| invalid("music and sound PCM byte count overflow"))?;
         if self.staged.len() >= MAX_BGM_DELIVERY_SPANS
             || attempted_spans > MAX_BGM_DELIVERY_SPANS
             || attempted_pcm_bytes > MAX_BGM_DELIVERY_PCM_BYTES
@@ -536,9 +520,7 @@ impl NativeBgmConsumer {
 
     fn apply_ordered(&mut self, batch: &BgmCommittedBatch) -> io::Result<BgmDeliveryReceipt> {
         if batch.session_generation != self.attachment {
-            return Err(invalid(
-                "native BGM batch belongs to another physical attachment",
-            ));
+            return Err(invalid("music batch from another connection"));
         }
         let digest = batch_digest(batch);
         if self.last_batch_digest == Some(digest) && batch.service_serial == self.cut.service_serial
@@ -546,9 +528,7 @@ impl NativeBgmConsumer {
             return Ok(self.receipt(batch.service_serial, BgmDeliveryDisposition::Duplicate));
         }
         if self.last_batch_digest.is_some() && batch.service_serial <= self.cut.service_serial {
-            return Err(invalid(
-                "native BGM service batch is stale or conflicts with an applied batch",
-            ));
+            return Err(invalid("music batch stale or conflicts with applied batch"));
         }
         if self.overrun.is_some() {
             return Ok(self.receipt(
@@ -585,7 +565,7 @@ impl NativeBgmConsumer {
         let mut bytes = 0usize;
         for effect in batch.effects.iter() {
             if effect.effect_serial <= effect_serial {
-                return Err(invalid("native BGM effects are stale or reordered"));
+                return Err(invalid("music effects stale or reordered"));
             }
             effect_serial = effect.effect_serial;
         }
@@ -597,13 +577,11 @@ impl NativeBgmConsumer {
                 || span.pcm.is_empty()
                 || span.pcm.len() > 1024
             {
-                return Err(invalid(
-                    "native BGM PCM span has an invalid source, boundary or ordering",
-                ));
+                return Err(invalid("music PCM span invalid: order, tick, rate or size"));
             }
             bytes = bytes
                 .checked_add(span.pcm.len() * 4)
-                .ok_or_else(|| invalid("native BGM delivery byte count overflow"))?;
+                .ok_or_else(|| invalid("music delivery byte count overflow"))?;
             span_serial = span.span_serial;
         }
         let attempted_spans = self
@@ -613,12 +591,12 @@ impl NativeBgmConsumer {
             .and_then(|count| {
                 count.checked_add(batch.output.len() + usize::from(batch.sound_output.is_some()))
             })
-            .ok_or_else(|| invalid("native BGM delivery span count overflow"))?;
+            .ok_or_else(|| invalid("music delivery span count overflow"))?;
         let attempted_pcm_bytes = self
             .retained_pcm_bytes
             .checked_add(self.sound.bytes())
             .and_then(|count| count.checked_add(batch.pcm_bytes()))
-            .ok_or_else(|| invalid("native BGM delivery byte count overflow"))?;
+            .ok_or_else(|| invalid("music delivery byte count overflow"))?;
         if attempted_spans > MAX_BGM_DELIVERY_SPANS
             || attempted_pcm_bytes > MAX_BGM_DELIVERY_PCM_BYTES
         {

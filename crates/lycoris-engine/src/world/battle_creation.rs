@@ -152,7 +152,7 @@ impl World {
                 .ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::NotFound,
-                        "tactics effect has no admitted plugins",
+                        "tactics effect actor has no plugins",
                     )
                 })?
                 .attach_pending = true;
@@ -168,7 +168,7 @@ impl World {
                 let actor = self.actors.get(id).ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::NotFound,
-                        "tactics effect actor disappeared before script admission",
+                        "tactics effect actor missing before script start",
                     )
                 })?;
                 let start = PendingScriptStart {

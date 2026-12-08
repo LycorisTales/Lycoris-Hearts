@@ -165,7 +165,7 @@ impl World {
                 {
                     return Err(io::Error::new(
                         io::ErrorKind::Unsupported,
-                        "callback-active animation detach requires retained main-controller source ownership",
+                        "animation detach inside its script callback unsupported",
                     ));
                 }
                 // Keep the old source through both stop callbacks and table

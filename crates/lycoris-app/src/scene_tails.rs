@@ -164,7 +164,7 @@ pub(super) fn resolve_materials(
         .items
         .len()
         .checked_sub(build.tail_textures.len())
-        .ok_or_else(|| other("tail material range exceeds the retained scene"))?;
+        .ok_or_else(|| other("tail material range exceeds scene"))?;
     for (item, texture) in build.items[start..].iter_mut().zip(&build.tail_textures) {
         item.material = match texture {
             Some(texture) => library.resolve_tail(

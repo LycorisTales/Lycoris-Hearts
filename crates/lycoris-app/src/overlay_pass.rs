@@ -365,7 +365,7 @@ impl OverlayTextures {
                     crate::fault_log::report(
                         "overlay.image-conflict",
                         &format!(
-                            "overlay.image-conflict: key {:#x} revision {} {}x{} against                              revision {} {}x{}; the later image's items are left out",
+                            "overlay.image-conflict: key {:#x} revision {} {}x{} against revision {} {}x{}; later image left out",
                             image.key.id,
                             entry.key.revision,
                             entry.size[0],
@@ -449,7 +449,7 @@ impl OverlayTextures {
             if live_after > self.budget() {
                 // `entry` and everything still in `live`/`available` drop here.
                 return Err(unsupported(format!(
-                    "overlay_texture_budget_exceeded: {live_after} bytes over a {} byte budget; the failed upload released the texture it had claimed",
+                    "overlay_texture_budget_exceeded: {live_after} bytes over a {} byte budget",
                     self.budget()
                 )));
             }
@@ -923,8 +923,7 @@ impl OverlayPass {
                 crate::fault_log::report(
                     "overlay.item-left-out",
                     &format!(
-                        "overlay.item-left-out: {} item {} names texture id {} revision {}, \
-                         which no image published this frame; the rest of the overlay is drawn",
+                        "overlay.item-left-out: {} item {} names unpublished texture id {} revision {}",
                         item.kind.name(),
                         item.sequence,
                         reference.key.id,
@@ -1142,7 +1141,7 @@ fn verify_order(items: &[OverlayItem]) -> io::Result<usize> {
         let ordered = a.submission_key() < b.submission_key();
         if !ordered {
             return Err(other(format!(
-                "overlay_order_violation: {} (helper {:?}, priority {}, sequence {}) precedes {} (helper {:?}, priority {}, sequence {}); primitive group run emits descending helper priority and local depth, ties by creation",
+                "overlay_order_violation: {} (helper {:?}, priority {}, sequence {}) precedes {} (helper {:?}, priority {}, sequence {})",
                 a.kind.name(),
                 a.helper_priority,
                 a.priority,

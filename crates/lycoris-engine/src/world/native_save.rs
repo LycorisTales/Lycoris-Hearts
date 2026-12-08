@@ -76,7 +76,7 @@ impl World {
         if !(-1..=2).contains(&bank) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "native save BGM bank is outside the native selector range",
+                "native save music bank is outside -1..=2",
             ));
         }
 

@@ -187,7 +187,7 @@ pub(super) fn journal_after(
             if credit.ee_tick > target_tick {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "BGM credit exceeds the replay target",
+                    "music clock step past replay target",
                 ));
             }
             journal.push(credit)?;
@@ -336,10 +336,7 @@ impl PlaybackSession {
 
         if let Some(port) = self.bgm_service.clone() {
             let cut = world.bgm_work.clone().ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "the snapshot has no music cut for this session's BGM service",
-                )
+                io::Error::new(io::ErrorKind::InvalidData, "snapshot has no music state")
             })?;
             // Join the fresh service head, then restart it at the saved cut
             // with no journal before it, under the next physical attachment.
@@ -347,7 +344,7 @@ impl PlaybackSession {
             let attachment = self
                 .bgm_attachment
                 .checked_add(1)
-                .ok_or_else(|| io::Error::other("BGM attachment epoch overflow"))?;
+                .ok_or_else(|| io::Error::other("music connection counter overflow"))?;
             port.restore_snapshot(cut.clone(), attachment)?;
             self.bgm_attachment = attachment;
             port.resume(cut.cut)?;
@@ -461,7 +458,7 @@ impl PlaybackSession {
         }
         if snapshot.entry != SnapshotEntry::of(&self.prepared) {
             return Err(invalid(
-                "the snapshot belongs to a different prepared event or game build".to_owned(),
+                "snapshot is for another event or game build".to_owned(),
             ));
         }
         let carry = &snapshot.session;
@@ -471,21 +468,19 @@ impl PlaybackSession {
             || carry.state == SessionState::Closed
         {
             return Err(invalid(
-                "the snapshot's tick, generation or lifecycle is inconsistent".to_owned(),
+                "snapshot tick, generation or session state inconsistent".to_owned(),
             ));
         }
         if snapshot.checkpoint.world.bgm_work.is_some() != self.bgm_service.is_some() {
             return Err(invalid(
-                "the snapshot's native music does not match this session's BGM service".to_owned(),
+                "snapshot and session differ on music service".to_owned(),
             ));
         }
         if carry
             .held_pad
             .is_some_and(|(_, tick)| tick == 0 || tick > snapshot.tick)
         {
-            return Err(invalid(
-                "the snapshot's held pad belongs to no Run before the saved tick".to_owned(),
-            ));
+            return Err(invalid("snapshot held pad tick out of range".to_owned()));
         }
         if carry
             .initial_config_flags
@@ -512,7 +507,7 @@ impl PlaybackSession {
         if self.restored_tick != Some(tick) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "the restored picture belongs to the tick a snapshot install restored",
+                "restored picture: session moved past restored tick",
             ));
         }
         self.history.retire();

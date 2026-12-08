@@ -273,7 +273,7 @@ fn qualify_native_row(
         let channel = &tracks[entry.track].channels[entry.channel];
         if entry.interface == ControllerInterface::Unqualified {
             if channel.parameter_kind != 2 {
-                return Err("precreated controller interface unqualified");
+                return Err("precreated controller interface unresolved");
             }
             let mesh = targets
                 .get(entry.track)
@@ -314,7 +314,7 @@ fn qualify_native_row(
                         )?;
                     }
                 }
-                _ => return Err("precreated controller interface unqualified"),
+                _ => return Err("precreated controller interface unresolved"),
             }
             entry.interface = ControllerInterface::Present;
         }
@@ -326,7 +326,7 @@ fn qualify_native_row(
                     channel.selector,
                 )?,
                 0xf4..=0xff => None,
-                _ => return Err("precreated controller target unqualified"),
+                _ => return Err("precreated controller target unresolved"),
             };
             entry.target = target.map_or(ControllerTarget::Absent, |target| {
                 ControllerTarget::Collision {
@@ -589,7 +589,7 @@ impl ModifierRuntimeState {
             return if self.installed && matches!(write.type_id, 62..=64 | 68..=75) {
                 Ok(()) // an entry with a null target leaves the object untouched
             } else {
-                Err("sampled modifier channel has no qualified IDOM metadata")
+                Err("sampled modifier channel has no IDOM binding")
             };
         };
         use crate::animation_driver::ModifierWriteValue;
@@ -614,7 +614,7 @@ impl ModifierRuntimeState {
             (73..=75, ModifierWriteValue::Scalar(value)) => {
                 self.apply_rgba_lanes(&binding, [None, None, None, Some(value)])
             }
-            _ => Err("sampled modifier write type or value unqualified"),
+            _ => Err("unsupported sampled modifier write type or value"),
         }
     }
     fn index(&self, binding: &ModifierEntryBinding) -> Option<usize> {

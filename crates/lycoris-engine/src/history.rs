@@ -56,15 +56,10 @@ impl HistoryError {
 impl std::fmt::Display for HistoryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Order { newest, offered } => write!(
-                f,
-                "tick {offered} is not newer than the newest retained tick {newest}"
-            ),
-            Self::Leased { tick } => write!(
-                f,
-                "the oldest retained tick {tick} is leased and the history is at its ceiling; \
-                 leased state is never overwritten"
-            ),
+            Self::Order { newest, offered } => {
+                write!(f, "tick {offered} not newer than newest tick {newest}")
+            }
+            Self::Leased { tick } => write!(f, "oldest tick {tick} is leased and history is full"),
             Self::TooLarge { bytes, budget } => write!(
                 f,
                 "a {bytes}-byte snapshot cannot fit a {budget}-byte history budget"

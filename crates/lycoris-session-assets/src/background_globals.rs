@@ -68,7 +68,7 @@ impl PhaseConsumers {
             ambient_quad = None;
         }
         let owned = OwnedAnimation::try_from_animation(parsed, 32 * 1024 * 1024)?
-            .ok_or_else(|| unsupported("background controller retention exceeds 32 MiB"))?;
+            .ok_or_else(|| unsupported("background controllers exceed 32 MiB"))?;
         Ok(Self {
             animation: Some(Arc::new(owned)),
             flare_glare,
@@ -117,7 +117,7 @@ impl PhaseConsumers {
         }
         if phase_changes && self.flare_glare {
             return Err(unsupported(
-                "background offset reaches an unqualified flare/glare renderer",
+                "background phase change with flare/glare unsupported",
             ));
         }
         let Some(owned) = &self.animation else {

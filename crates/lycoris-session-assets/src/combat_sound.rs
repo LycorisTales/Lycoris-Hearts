@@ -40,7 +40,7 @@ impl Cache {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "combat sound source changed between bank admissions",
+                "combat sound source changed between bank loads",
             ));
         }
         if self.index.is_none() {

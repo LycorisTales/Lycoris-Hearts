@@ -489,10 +489,7 @@ impl AnimationDriver {
                     .iter()
                     .any(|row| row.colour_rate_lanes != 0 && row.colour_rate_lanes != 15)
             {
-                return Err(self.clone_gap(
-                    id,
-                    "partial sub colour construction/particle ownership remains unqualified",
-                ));
+                return Err(self.clone_gap(id, "partial sub colour lanes unsupported"));
             }
             next.sub_pose.record(address, sub_frame, 0.0, outcome);
             if sub_frame.partial_cmp(&0.0) != Some(std::cmp::Ordering::Less) {

@@ -1260,7 +1260,7 @@ impl ScenePose {
                 Some(track_index),
                 None,
                 None,
-                "this track's per-axis rotation lanes carry no axis-2 channel, so set value returns before max euler and the node keeps its authored quaternion"
+                "per-axis rotation has no axis-2 channel; node keeps authored quaternion"
                     .to_owned(),
             )?;
         }
@@ -1511,16 +1511,14 @@ impl ScenePose {
                     Some(channel),
                     Some(type_id),
                     format!(
-                        "type id {type_id} samples {weight} but its parameter block is shorter than the morph-target word create controllers reads, so no morph animation is addressed"
+                        "type id {type_id} samples {weight} but parameter block lacks morph-target word"
                     ),
                 )?,
             }
         }
         if let Some(id) = no_op {
             let extra = match record {
-                Some(record) if record.is_section_marker() => {
-                    " — slot 10, axis 0, so get controller interface(obj, 10, 0) reads it as a section marker"
-                }
+                Some(record) if record.is_section_marker() => " (slot 10, axis 0: section marker)",
                 _ => "",
             };
             self.note(
@@ -1528,7 +1526,7 @@ impl ScenePose {
                 Some(channel),
                 Some(id),
                 format!(
-                    "type id {id} resolves to the value handler's default branch for selector {id}, so the engine writes nothing for it{extra}"
+                    "type id {id} takes default handler branch for selector {id}; nothing written{extra}"
                 ),
             )?;
         }
@@ -1539,10 +1537,16 @@ impl ScenePose {
                 Row::Quaternion(value) => format!("{value:?}"),
             };
             let destination = match id {
-                302 | 304 => "the checkpointed world-wind owner consumes this store (set value302/304); ScenePose carries no wind destination".to_owned(),
-                48..=55 => "the live light manager owns this store (light animation handlers); ScenePose carries no light scalar destination".to_owned(),
-                90..=96 | 98 | 111..=118 | 136 | 153..=188 | 265 | 267 => "the live particle owner consumes this emitter/pool store; ScenePose carries no particle scalar destination".to_owned(),
-                _ => format!("its handler + 4*{id} is not transcribed, so nothing is written"),
+                302 | 304 => {
+                    "world wind consumes this store; ScenePose has no wind destination".to_owned()
+                }
+                48..=55 => {
+                    "light manager owns this store; ScenePose has no light destination".to_owned()
+                }
+                90..=96 | 98 | 111..=118 | 136 | 153..=188 | 265 | 267 => {
+                    "particles consume this store; ScenePose has no particle destination".to_owned()
+                }
+                _ => format!("handler + 4*{id} not transcribed; nothing written"),
             };
             self.note(
                 Some(track_index),
@@ -1997,7 +2001,7 @@ fn prepare_posed_staged<'a>(
                             .and_then(|cache| {
                                 cache.record_skin(attachment_key, source, record_index)
                             })
-                            .ok_or_else(|| invalid("retained record skin missing"))?;
+                            .ok_or_else(|| invalid("record skin missing from cache"))?;
                         probe.record_skin_hit();
                         if let Some(record_skin) = record_skin {
                             skin::deform_record_skin_in_place(

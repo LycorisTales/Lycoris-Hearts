@@ -1156,7 +1156,7 @@ fn apply_particle_colour_rates(
     {
         if !build.draws.is_empty() {
             diagnostics.push(
-                "particles.colour-rate-ablated: LYCORIS_PARTICLE_COLOUR_RATE=off, so every element keeps the pool's own colour and particle colour scaling is not applied. A measurement switch, never an acceptance configuration"
+                "particles.colour-rate-ablated: LYCORIS_PARTICLE_COLOUR_RATE=off; particle colour scaling not applied"
                     .to_owned(),
             );
         }
@@ -1169,7 +1169,7 @@ fn apply_particle_colour_rates(
                 Ok(state) => state,
                 Err(error) => {
                     diagnostics.push(format!(
-                        "particles.colour-rate-refused: {} ({error}); its elements keep the actor programmable rate and omit only the light-manager factor",
+                        "particles.colour-rate-refused: {} ({error}); light-manager factor omitted",
                         draw.label
                     ));
                     return None;
@@ -1505,9 +1505,7 @@ fn expand_particle_corners(
     }
     out.extend_from_slice(&build.tail_vertex_bytes);
     if out.len() != build.positions.len() * VERTEX_STRIDE as usize {
-        return Err(other(
-            "the particle corner stream and its retained positions are different lengths",
-        ));
+        return Err(other("particle corner stream and position lengths differ"));
     }
     Ok(())
 }
@@ -1558,15 +1556,11 @@ fn resolve_particle_materials(
         return Ok(());
     }
     if sources.len() != build.digests.len() {
-        return Err(other(
-            "particle content was prepared from a different set of particle sources",
-        ));
+        return Err(other("particle source count differs from prepared content"));
     }
     for (pack, digest) in sources.iter().zip(&build.digests) {
         if pack.content_digest != *digest {
-            return Err(other(
-                "particle content was prepared from a different particle source",
-            ));
+            return Err(other("particle source differs from prepared content"));
         }
     }
     for (((item, image), owner), flags) in build
@@ -1576,9 +1570,9 @@ fn resolve_particle_materials(
         .zip(&build.item_sources)
         .zip(&build.flags)
     {
-        let pack = sources.get(*owner).ok_or_else(|| {
-            other("particle content names images but its source pack is not pinned")
-        })?;
+        let pack = sources
+            .get(*owner)
+            .ok_or_else(|| other("particle content names missing source pack"))?;
         item.material = match image {
             // The particle engine looks up the FilterTexture name
             // (0x4674404C) and binds the filter texture's capture, the frame
@@ -2974,7 +2968,7 @@ fn multipass_sources(packages: &[ScenePackage<'_>]) -> io::Result<MultipassDisco
             for context in tree.multipass_contexts()? {
                 if context.mode != 0 {
                     discovery.diagnostics.push(format!(
-                        "{} multipass context {} uses unsupported camera mode {}; its MlPs target remains explicitly unresolved",
+                        "{} multipass context {}: unsupported camera mode {}",
                         package.label, context.one_based_index, context.mode
                     ));
                     continue;
@@ -2983,7 +2977,7 @@ fn multipass_sources(packages: &[ScenePackage<'_>]) -> io::Result<MultipassDisco
                     source.one_based_index == context.one_based_index
                 }) {
                     discovery.diagnostics.push(format!(
-                        "multipass context {} is declared by more than one source table; the first supported declaration is retained",
+                        "multipass context {} declared by several tables; first used",
                         context.one_based_index
                     ));
                     continue;
@@ -4180,8 +4174,7 @@ impl ScenePass {
             lights.map_or_else(Vec::new, materials::LightBindings::lens_flare_sources);
         if packages.len() != self.builds.len() {
             return Err(other(
-                "a content rewrite was handed a different number of packages than the uploaded \
-                 scene holds; that is a layout change and must rebuild",
+                "content rewrite package count differs from uploaded scene",
             ));
         }
         let discovery = multipass_sources(packages)?;
@@ -4189,9 +4182,7 @@ impl ScenePass {
         let retained_multipass: Vec<_> =
             self.multipass.iter().map(|target| target.source).collect();
         if incoming_multipass != retained_multipass {
-            return Err(other(
-                "content rewrite changes the multipass target layout and must rebuild the scene",
-            ));
+            return Err(other("content rewrite changes multipass target layout"));
         }
         let multipass_cameras =
             multipass_cameras(&incoming_multipass, packages, live, self.options)?;
@@ -4229,7 +4220,7 @@ impl ScenePass {
             let retained = self
                 .keys
                 .get(index)
-                .ok_or_else(|| other("content rewrite names no retained key"))?;
+                .ok_or_else(|| other("content rewrite names no key"))?;
             if *retained == key {
                 rewrite.unchanged += 1;
                 continue;
@@ -4241,15 +4232,14 @@ impl ScenePass {
             // is a scene replacement, and the caller is told so.
             if !retained.same_slot(&key) {
                 return Err(other(format!(
-                    "placement {index} of the uploaded scene holds a different package than the \
-                     composition offers, so its content cannot be rewritten in place"
+                    "placement {index} package differs from uploaded scene"
                 )));
             }
             let before = {
                 let build = self
                     .builds
                     .get(index)
-                    .ok_or_else(|| other("content rewrite names no retained package"))?;
+                    .ok_or_else(|| other("content rewrite names no package"))?;
                 (
                     build.vertex_bytes.len(),
                     build.items.len(),
@@ -4277,7 +4267,7 @@ impl ScenePass {
                 let build = self
                     .builds
                     .get_mut(index)
-                    .ok_or_else(|| other("content rewrite names no retained package"))?;
+                    .ok_or_else(|| other("content rewrite names no package"))?;
                 if let Some(prepared) = prepared {
                     let source = prepared
                         .builds
@@ -4312,7 +4302,7 @@ impl ScenePass {
             let build = self
                 .builds
                 .get(index)
-                .ok_or_else(|| other("content rewrite names no retained package"))?;
+                .ok_or_else(|| other("content rewrite names no package"))?;
             if build.vertex_bytes.len() != before.0
                 || build.items.len() != before.1
                 || build.shadows.len() != before.2
@@ -4492,11 +4482,11 @@ impl ScenePass {
                 let offset = *self
                     .offsets
                     .get(index)
-                    .ok_or_else(|| other("content rewrite names no retained offset"))?;
+                    .ok_or_else(|| other("content rewrite names no offset"))?;
                 let build = self
                     .builds
                     .get(index)
-                    .ok_or_else(|| other("content rewrite names no retained package"))?;
+                    .ok_or_else(|| other("content rewrite names no package"))?;
                 // A colour-lane rewrite changed no position, no paint item and
                 // no shadow corner, so the flat buffers already hold this
                 // picture's values and are not written again.
@@ -4521,7 +4511,7 @@ impl ScenePass {
                     let flat = self
                         .shadows
                         .get_mut(offset.shadow_base..end)
-                        .ok_or_else(|| other("shadow rate range outside retained scene"))?;
+                        .ok_or_else(|| other("shadow rate range outside scene"))?;
                     for (target, source) in flat.iter_mut().zip(&build.shadows) {
                         target.programmable_colour_rate = source.programmable_colour_rate;
                     }
@@ -4892,9 +4882,7 @@ impl ScenePass {
             || offset.item_base > self.items.len()
             || offset.item_base > self.list.items.len()
         {
-            return Err(other(
-                "the uploaded scene's particle range is outside its retained content",
-            ));
+            return Err(other("particle range outside uploaded scene"));
         }
         self.positions.truncate(offset.vertex_base);
         self.items.truncate(offset.item_base);
@@ -4934,7 +4922,7 @@ impl ScenePass {
                 let package = self
                     .offsets
                     .get(index)
-                    .ok_or_else(|| other("retained package has no offset"))?;
+                    .ok_or_else(|| other("package has no offset"))?;
                 queue.write_buffer(
                     &self.vertices,
                     package.vertex_base as u64 * VERTEX_STRIDE,
@@ -5142,9 +5130,11 @@ impl ScenePass {
                 // A lit receiver may draw an override bind, whose scroll is its own.
                 let material = drawn_material(&self.items, &self.offsets, package, record.item)?;
                 let eye = if record.screen_locked && !bustup && multipass.is_none() {
-                    camera_eye(self.sub_camera.as_ref().ok_or_else(|| other(
-                        "ordinary specified-camera object has no InitializeDB SubCamera receipt"
-                    ))?)
+                    camera_eye(
+                        self.sub_camera
+                            .as_ref()
+                            .ok_or_else(|| other("specified-camera object has no SubCamera"))?,
+                    )
                 } else {
                     eye
                 };
@@ -5192,9 +5182,10 @@ impl ScenePass {
                 }
                 let (eye, view_rows) =
                     if record.screen_locked && !bustup && multipass_target.is_none() {
-                        let sub_camera = self.sub_camera.as_ref().ok_or_else(|| other(
-                        "ordinary specified-camera object has no InitializeDB SubCamera receipt"
-                    ))?;
+                        let sub_camera = self
+                            .sub_camera
+                            .as_ref()
+                            .ok_or_else(|| other("specified-camera object has no SubCamera"))?;
                         (camera_eye(sub_camera), sub_camera.view())
                     } else {
                         (eye, view_rows)
@@ -6576,9 +6567,7 @@ impl ScenePass {
                     .screen_locked;
             if camera_is_sub != use_sub {
                 if use_sub && self.sub_camera.is_none() {
-                    return Err(other(
-                        "specified-camera draw has no InitializeDB SubCamera receipt",
-                    ));
+                    return Err(other("specified-camera draw has no SubCamera"));
                 }
                 pass.set_bind_group(
                     0,
@@ -7065,9 +7054,11 @@ impl ScenePass {
                 .iter()
                 .any(|&index| self.list.items.get(index).is_some_and(|p| p.screen_locked))
         {
-            Some(self.sub_camera.as_ref().ok_or_else(|| {
-                other("ordinary specified-camera object has no InitializeDB SubCamera receipt")
-            })?)
+            Some(
+                self.sub_camera
+                    .as_ref()
+                    .ok_or_else(|| other("specified-camera object has no SubCamera"))?,
+            )
         } else {
             None
         };
@@ -7260,9 +7251,7 @@ impl ScenePass {
                 .checked_add(state.upload.len() as u64)
                 .ok_or_else(|| other("index upload range overflow"))?;
             if end > (self.index_capacity as u64) * 4 {
-                return Err(other(
-                    "the two prepared orders do not fit the uploaded index buffer",
-                ));
+                return Err(other("prepared orders exceed uploaded index buffer"));
             }
             queue.write_buffer(&self.indices, byte_base, &state.upload);
         }
@@ -9518,9 +9507,7 @@ fn append_particles(
         return Ok(());
     }
     if particles.paint.len() != particles.items.len() {
-        return Err(other(
-            "particle content has a different number of submissions and paint items",
-        ));
+        return Err(other("particle submission and paint item counts differ"));
     }
     positions
         .try_reserve(particles.positions.len())
@@ -9629,9 +9616,7 @@ fn append_projector_passes(
         return Ok(());
     }
     if projectors.paint.len() != projectors.items.len() {
-        return Err(other(
-            "projector content has a different number of submissions and paint items",
-        ));
+        return Err(other("projector submission and paint item counts differ"));
     }
     let base = positions.len();
     positions
@@ -9654,7 +9639,7 @@ fn append_projector_passes(
 fn report_projector_fault(message: &str) {
     crate::fault_log::report(
         "picture.projector-pass",
-        &format!("picture.projector-pass: {message}; the projection is left out of this picture"),
+        &format!("picture.projector-pass: {message}; projection left out"),
     );
 }
 
@@ -10207,7 +10192,7 @@ fn receiver_overrides(
             // Bind 0 is an image that did not resolve; the plan's texture stands.
             Ok(0) if item.material != 0 => {
                 report_receiver_address_fault(
-                    "a receiving record's texture has no bind under the projector's addressing",
+                    "receiver texture has no bind under projector addressing",
                 );
             }
             Ok(material) if material != item.material => {
@@ -10278,7 +10263,7 @@ fn splice_package(
         .ok_or_else(|| other("rewritten vertex range overflows"))?;
     positions
         .get_mut(offset.vertex_base..end)
-        .ok_or_else(|| other("rewritten positions do not fit their retained range"))?
+        .ok_or_else(|| other("rewritten positions do not fit their range"))?
         .copy_from_slice(&build.positions);
     if items_changed {
         let paint = build.paint();
@@ -10289,16 +10274,15 @@ fn splice_package(
                 .ok_or_else(|| other("rewritten item range overflows"))?;
             *items
                 .get_mut(at)
-                .ok_or_else(|| other("rewritten item does not fit its retained range"))? =
+                .ok_or_else(|| other("rewritten item does not fit its range"))? =
                 rebase_item(item, offset.vertex_base)?;
             *list
                 .items
                 .get_mut(at)
-                .ok_or_else(|| other("rewritten paint item does not fit its retained range"))? =
-                paint
-                    .get(index)
-                    .ok_or_else(|| other("rewritten package has no paint item for a submission"))?
-                    .clone();
+                .ok_or_else(|| other("rewritten paint item does not fit its range"))? = paint
+                .get(index)
+                .ok_or_else(|| other("rewritten package has no paint item for a submission"))?
+                .clone();
         }
     }
     if let Some(items) = list.items.get_mut(offset.item_base..) {
@@ -10318,14 +10302,13 @@ fn splice_package(
             .ok_or_else(|| other("rewritten shadow range overflows"))?;
         *shadows
             .get_mut(at)
-            .ok_or_else(|| other("rewritten shadow does not fit its retained range"))? = shadow;
+            .ok_or_else(|| other("rewritten shadow does not fit its range"))? = shadow;
         *centers
             .get_mut(at)
-            .ok_or_else(|| other("rewritten shadow centre does not fit its retained range"))? =
-            *build
-                .sphere_centers
-                .get(index)
-                .ok_or_else(|| other("rewritten package has no centre for a shadow"))?;
+            .ok_or_else(|| other("rewritten shadow centre does not fit its range"))? = *build
+            .sphere_centers
+            .get(index)
+            .ok_or_else(|| other("rewritten package has no centre for a shadow"))?;
     }
     Ok(())
 }
@@ -11313,9 +11296,7 @@ fn prepare_package_content_inner(
         .as_ref()
         .ok_or_else(|| other("package content has no plan"))?;
     if build.items.len() != plan.items.len() {
-        return Err(other(
-            "a package's submissions and its paint plan are different lengths",
-        ));
+        return Err(other("package submission and paint plan lengths differ"));
     }
     // The full write has now filled every retained shade input for this plan,
     // so a later picture whose geometry half is unchanged may patch the colour
@@ -11522,7 +11503,7 @@ fn shade_only_content(
     let plan = build
         .plan
         .take()
-        .ok_or_else(|| other("a colour-lane rewrite has no retained plan"))?;
+        .ok_or_else(|| other("colour-lane rewrite has no plan"))?;
     let mut colours = std::mem::take(&mut build.colours);
     let mut scratch = std::mem::take(&mut build.colour_scratch);
     let written = shade_only_rows(
@@ -11585,14 +11566,10 @@ fn shade_only_rows(
     // wrong offset here would paint one record's colours onto another's
     // vertices, which is worse than the cost this path exists to avoid.
     if !build.shade.complete {
-        return Err(other(
-            "a colour-lane rewrite was asked of a package no full write has finished",
-        ));
+        return Err(other("colour-lane rewrite before package's full write"));
     }
     if build.shade.lit_scene != lights.is_some() {
-        return Err(other(
-            "a colour-lane rewrite was asked across a scene that gained or lost its light manager",
-        ));
+        return Err(other("colour-lane rewrite across light manager change"));
     }
     let items = plan.items.len();
     if build.items.len() != items
@@ -11603,18 +11580,14 @@ fn shade_only_rows(
         || plan.sources.len() != items
         || plan.submissions.len() != items
     {
-        return Err(other(
-            "a colour-lane rewrite disagrees with the paint plan it was built for",
-        ));
+        return Err(other("colour-lane rewrite disagrees with paint plan"));
     }
     let vertices = build.positions.len();
     if build.shade.stored.len() != vertices
         || build.shade.normals.len() != vertices
         || build.vertex_bytes.len() != vertices * VERTEX_STRIDE as usize
     {
-        return Err(other(
-            "a colour-lane rewrite disagrees with the vertex bytes it was built for",
-        ));
+        return Err(other("colour-lane rewrite disagrees with vertex bytes"));
     }
     // One LIGHTSTATE per object, before any record is shaded, exactly where the
     // full write assembles it - from the same mask and the same world position,
@@ -11665,7 +11638,7 @@ fn shade_only_rows(
         let submitted = build
             .items
             .get(index)
-            .ok_or_else(|| other("a colour-lane rewrite names no retained submission"))?;
+            .ok_or_else(|| other("colour-lane rewrite names no submission"))?;
         let (base, count) = (submitted.vertex_base, submitted.vertex_count);
         let end = base
             .checked_add(count)
@@ -11713,7 +11686,7 @@ fn shade_only_rows(
             .ok_or_else(|| other("a colour-lane rewrite's stored colours do not fit"))?;
         let target = colours
             .get_mut(index)
-            .ok_or_else(|| other("a colour-lane rewrite has no retained colour buffer"))?;
+            .ok_or_else(|| other("colour-lane rewrite has no colour buffer"))?;
         target.clear();
         target.try_reserve_exact(count).map_err(other)?;
         match (scale, posed.is_some_and(|pose| pose.colour_rate_written)) {
@@ -12100,9 +12073,7 @@ fn write_posed_content(
         }
     }
     if build.uv_shift_pairs.len() != plan.items.len() {
-        return Err(other(
-            "a package's retained UV-shift slots and its paint plan are different lengths",
-        ));
+        return Err(other("package UV-shift slot and paint plan lengths differ"));
     }
     if build.fresnel_ops.len() != plan.items.len() {
         return Err(other(
@@ -12110,9 +12081,7 @@ fn write_posed_content(
         ));
     }
     if build.colours.len() != plan.items.len() {
-        return Err(other(
-            "a package's retained stored colours and its paint plan are different lengths",
-        ));
+        return Err(other("package stored colour and paint plan lengths differ"));
     }
     // Taken out of the build for the loop, which borrows the rest of it
     // mutably, and put back on every exit below.
@@ -12288,10 +12257,8 @@ fn write_item_rows<const PROBE: bool>(
         (Some(fog), None) if package_fogged && !fog.always => {
             if !context.reported_fog_gate {
                 context.reported_fog_gate = true;
-                diagnostics.push(
-                    "fog: the object's finite fog-sphere gate has no published game camera; affected objects remain unfogged rather than being classified from the inspection camera"
-                        .into(),
-                );
+                diagnostics
+                    .push("fog: fog-sphere gate has no game camera; objects left unfogged".into());
             }
             None
         }
@@ -12361,7 +12328,7 @@ fn write_item_rows<const PROBE: bool>(
         };
         let stored = stored_colours
             .get(index)
-            .ok_or_else(|| other("paint item has no retained stored colours"))?;
+            .ok_or_else(|| other("paint item has no stored colours"))?;
         let count = mesh.geometry.positions.len();
         if stored.len() != count {
             return Err(other("record colour count disagrees with its positions"));
@@ -12781,11 +12748,9 @@ fn write_item_rows<const PROBE: bool>(
             let retained = build
                 .items
                 .get(index)
-                .ok_or_else(|| other("a reused plan has no retained submission"))?;
+                .ok_or_else(|| other("reused plan has no submission"))?;
             if retained.vertex_base != vertex_base || retained.vertex_count != count {
-                return Err(other(
-                    "a reused paint plan disagrees with the geometry it was built for",
-                ));
+                return Err(other("reused paint plan disagrees with geometry"));
             }
         }
         let submitted = build
@@ -12899,7 +12864,7 @@ fn write_item_rows<const PROBE: bool>(
                         != 0,
                     native: shadow_key
                         .and_then(|key| shadow_admissions.get(&key).copied())
-                        .ok_or_else(|| other("shadow record has no admitted native object"))?,
+                        .ok_or_else(|| other("shadow record has no native object"))?,
                     model_index: package.model_index,
                     registration: placement
                         .and_then(|live| live.pose.shadow_publication())
@@ -14205,10 +14170,7 @@ fn standalone_items(
     diagnostics: &mut Vec<String>,
     model_index: u32,
 ) -> io::Result<Vec<(usize, usize)>> {
-    diagnostics.push(
-        "package has no FSS tree: records are submitted in FPS file order, with no create tree registration order, node visibility, screen lock or bounding sphere"
-            .to_owned(),
-    );
+    diagnostics.push("package has no FSS tree; records submitted in FPS file order".to_owned());
     let mut output = Vec::new();
     for (index, instance) in instances.iter().enumerate() {
         let segment = segments

@@ -119,7 +119,7 @@ impl CampMenuPage {
             }
             if menu.personal_facts.is_none() || menu.status_personal.is_none() {
                 return Err(io::Error::other(
-                    "active PersonalStatus requires its live facts and retained child",
+                    "active PersonalStatus has no facts or child",
                 ));
             }
         }
@@ -133,7 +133,7 @@ impl CampMenuPage {
         });
         if draws_party_card && (self.dynamic.is_none() || self.page(11).is_none()) {
             return Err(io::Error::other(format!(
-                "retained Camp party cards require the source dynamic page and slot11: {}",
+                "Camp party cards need dynamic page and slot11: {}",
                 self.dynamic_error
                     .as_deref()
                     .unwrap_or("Camp slot11 absent")

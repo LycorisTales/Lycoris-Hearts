@@ -1504,9 +1504,7 @@ impl Journal {
         })();
         if let Err(error) = result {
             self.report.diagnostic_journal_dropped += 1;
-            self.note_error(format!(
-                "raw diagnostic context could not be retained: {error}"
-            ));
+            self.note_error(format!("diagnostic journal write failed: {error}"));
         }
     }
 
@@ -1565,7 +1563,7 @@ impl Journal {
             .saturating_add(next_bytes);
         if total > MARK_BUDGET {
             return Err(io::Error::other(
-                "durable manual mark journal byte budget exhausted; this update was not persisted",
+                "manual mark journal full; update not saved",
             ));
         }
         atomic_json(&path, &mark)?;
@@ -1629,9 +1627,7 @@ impl Journal {
         let durable_elapsed_ms = self.shared.elapsed_ms();
         mark.durable_elapsed_ms = Some(durable_elapsed_ms);
         if let Err(error) = self.save_mark(mark) {
-            let error = format!(
-                "manual mark durability receipt could not be persisted: {error}; original pending record remains"
-            );
+            let error = format!("manual mark save failed: {error}; pending record kept");
             self.note_error(error.clone());
             self.event(RecorderEvent::ManualMarkFailed {
                 mark_id: id,
@@ -1694,7 +1690,7 @@ impl Journal {
         };
         if let Err(error) = self.save_mark(mark) {
             receipt = Err(format!(
-                "PNG result could not be persisted in its mark: {error}; original mark remains"
+                "PNG result not saved in mark: {error}; original mark kept"
             ));
             self.note_error(receipt.as_ref().unwrap_err().clone());
         }
@@ -1814,7 +1810,7 @@ impl Journal {
             .values_mut()
             .filter(|issue| issue.needs_capture && issue.pending.is_none() && !compatible(issue))
         {
-            let reason = "last diagnostic belongs to a different runtime epoch; awaiting an observation in the current runtime before capturing evidence";
+            let reason = "last diagnostic from another playback epoch; awaiting new observation";
             if issue.report.capture_error.as_deref() != Some(reason) {
                 issue.report.capture_error = Some(reason.into());
                 self.dirty = true;
@@ -1947,13 +1943,11 @@ impl Journal {
         {
             Some("state capture queue is full for this capacity pool")
         } else if kind == CaptureKind::Issue && pool >= MAX_AUTOMATIC_CAPTURES {
-            Some(
-                "automatic issue state capacity exhausted; manual and checkpoint capacity remains reserved",
-            )
+            Some("automatic issue state capacity exhausted")
         } else if kind == CaptureKind::Manual && pool >= MAX_MANUAL_CAPTURES {
-            Some("manual state capacity exhausted; the durable mark and its image request remain")
+            Some("manual state capacity exhausted; mark and image request kept")
         } else if kind == CaptureKind::Initial && pool >= 1 {
-            Some("initial checkpoint is already retained or pending")
+            Some("initial checkpoint already saved or pending")
         } else if kind == CaptureKind::Periodic
             && self
                 .report
@@ -2034,12 +2028,12 @@ impl Journal {
             mark.state_admitted_elapsed_ms = Some(admitted_elapsed_ms);
             if let Err(error) = self.save_mark(mark) {
                 self.note_error(format!(
-                    "manual state admission was not persisted: {error}; no state was admitted"
+                    "manual state capture not recorded: {error}; no state captured"
                 ));
                 self.event(RecorderEvent::CaptureRefused {
                     manual_mark_id,
                     kind,
-                    error: format!("manual admission receipt write failed: {error}"),
+                    error: format!("manual capture record write failed: {error}"),
                     requested_elapsed_ms,
                     completed_elapsed_ms: self.shared.elapsed_ms(),
                 });
@@ -2128,7 +2122,7 @@ impl Journal {
             && (boundary.runtime_epoch != capture.requested_context.runtime_epoch
                 || boundary.playback_epoch != capture.requested_context.playback_epoch)
         {
-            Err("runtime changed before the requested state boundary; no state is linked to the original moment".into())
+            Err("runtime changed before requested state boundary; no state linked".into())
         } else {
             result.and_then(|()| {
                 self.validate_capture(&capture, &boundary)
@@ -2198,8 +2192,9 @@ impl Journal {
                 // destination already existed, so preserve every failed path.
                 match retained_bytes(&self.root, false) {
                     Ok(bytes) => self.report.retained_state_bytes = bytes,
-                    Err(error) => self
-                        .note_error(format!("playtest retained byte accounting failed: {error}")),
+                    Err(error) => {
+                        self.note_error(format!("playtest saved byte count failed: {error}"))
+                    }
                 }
             }
         }
@@ -2212,9 +2207,7 @@ impl Journal {
             mark.state_boundary = self.report.captures[index].boundary.clone();
             mark.state_completed_elapsed_ms = Some(completion);
             if let Err(error) = self.save_mark(mark) {
-                receipt = Err(format!(
-                    "state completion receipt could not be persisted in its durable mark: {error}"
-                ));
+                receipt = Err(format!("state completion not saved in mark: {error}"));
                 self.note_error(receipt.as_ref().unwrap_err().clone());
             }
         }
@@ -2299,7 +2292,7 @@ impl Journal {
                 != actual_boundary.playback_epoch
         {
             return Err(io::Error::other(
-                "state capture boundary, epoch, generation or digest metadata disagrees with the saved state or completion",
+                "state capture boundary, epoch, generation or digest mismatch",
             ));
         }
         Ok(Evidence {
@@ -2787,7 +2780,7 @@ fn archive_executable(root: &Path) -> ExecutableInfo {
             if retained_bytes(root, true)?.saturating_add(source_metadata.len()) > EXECUTABLE_BUDGET
             {
                 return Err(io::Error::other(
-                    "executable archive budget exhausted; this build cannot be replayed after its original executable is replaced",
+                    "executable archive budget exhausted; build not archived",
                 ));
             }
             let mut output = OpenOptions::new()
@@ -2994,9 +2987,7 @@ fn reparse(metadata: &Metadata) -> bool {
 fn atomic_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
     let bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
     if bytes.len() as u64 > MAX_JSON_BYTES {
-        return Err(io::Error::other(
-            "playtest JSON exceeds its retained byte budget",
-        ));
+        return Err(io::Error::other("playtest JSON exceeds byte budget"));
     }
     let parent = path
         .parent()

@@ -1138,9 +1138,7 @@ impl SessionCamera {
             }
             CameraRequest::MoveRail { restart, duration } => {
                 if self.system.move_camera_rail(duration).is_err() {
-                    return CameraOutcome::Unowned(
-                        "native rail start has an unqualified nonfinite duration",
-                    );
+                    return CameraOutcome::Unowned("camera rail start: nonfinite duration");
                 }
                 self.rail_current = None;
                 self.rail_solve = None;
@@ -1166,9 +1164,9 @@ impl SessionCamera {
                     self.parent_node = None;
                     CameraOutcome::Applied
                 }
-                Err(_) => CameraOutcome::Unowned(
-                    "opcode 0x51 mode 14 needs the selected target's qualified local rotation/scale basis",
-                ),
+                Err(_) => {
+                    CameraOutcome::Unowned("opcode 0x51 mode 14: selected target basis unavailable")
+                }
             },
             CameraRequest::SetCameraPosition(position) => {
                 self.system.set_camera_position(position);

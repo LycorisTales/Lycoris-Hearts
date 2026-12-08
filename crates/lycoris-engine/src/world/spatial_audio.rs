@@ -817,7 +817,7 @@ impl World {
         } else if native {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "native bound sound has no qualified listener pose",
+                "bound sound has no listener pose",
             ));
         }
         Ok(true)
@@ -1123,7 +1123,7 @@ impl World {
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::Unsupported,
-                    "native bound sound has no qualified listener pose",
+                    "bound sound has no listener pose",
                 )
             })?;
         let slot = existing.or_else(|| self.audio.spatial.sources.iter().position(Option::is_none));

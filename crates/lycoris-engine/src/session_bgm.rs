@@ -19,9 +19,9 @@ impl PlaybackSession {
         }
         let control = port
             .committed_control()?
-            .ok_or_else(|| io::Error::other("retained title native control is unavailable"))?;
+            .ok_or_else(|| io::Error::other("title sound: no state"))?;
         let observation = crate::world::audio::TitleSoundObservation::from_control(&control)
-            .ok_or_else(|| io::Error::other("retained title native sound owner is unavailable"))?;
+            .ok_or_else(|| io::Error::other("title sound: no sound effects"))?;
         self.pending_title_sound_observation = Some(observation);
         Ok(())
     }
@@ -38,9 +38,7 @@ impl PlaybackSession {
             || self.bgm_service.is_some()
             || self.world.audio.native_bgm.is_some()
         {
-            return Err(io::Error::other(
-                "retained sound observation requires the standalone title",
-            ));
+            return Err(io::Error::other("title sound read off the title screen"));
         }
         Ok(())
     }
@@ -65,15 +63,15 @@ impl PlaybackSession {
             || self.bgm_service.is_some()
         {
             return Err(io::Error::other(
-                "retained sound requires the standalone title",
+                "title music prepared off the title screen",
             ));
         }
         port.prepared_demands()?
             .into_iter()
             .map(|music| {
-                self.assets.prepare_bgm_source(music)?.ok_or_else(|| {
-                    io::Error::other(format!("retained title music {music} is unprepared"))
-                })
+                self.assets
+                    .prepare_bgm_source(music)?
+                    .ok_or_else(|| io::Error::other(format!("title music {music} not prepared")))
             })
             .collect()
     }
@@ -88,9 +86,7 @@ impl PlaybackSession {
         selected_clock_word: u32,
     ) -> io::Result<crate::bgm_service::BgmRunCommitted> {
         if !matches!(audio.bgm_dispatch, BgmDispatch::LegacyRequests) {
-            return Err(io::Error::other(
-                "retained title sound received an already committed Run",
-            ));
+            return Err(io::Error::other("title sound frame already applied"));
         }
         let base = port.freeze(BgmBarrierKind::Run)?;
         let result = (|| {
@@ -104,7 +100,7 @@ impl PlaybackSession {
                 .cut
                 .ee_tick
                 .checked_add(1)
-                .ok_or_else(|| io::Error::other("retained title Sound tick overflow"))?;
+                .ok_or_else(|| io::Error::other("title sound frame counter overflow"))?;
             let credit = base.clock().next(BgmCreditKind::BeforeRun, tick)?;
             let staged = port.stage_before_run(credit)?;
             let mut owner =
@@ -120,11 +116,11 @@ impl PlaybackSession {
                 let order = u32::try_from(record.order)
                     .ok()
                     .filter(|order| *order < u32::MAX)
-                    .ok_or_else(|| io::Error::other("retained sound order overflow"))?;
+                    .ok_or_else(|| io::Error::other("title sound request order overflow"))?;
                 let serial = tick
                     .checked_mul(1u64 << 32)
                     .and_then(|value| value.checked_add(u64::from(order) + 1))
-                    .ok_or_else(|| io::Error::other("retained sound producer serial overflow"))?;
+                    .ok_or_else(|| io::Error::other("title sound request number overflow"))?;
                 // Title and menu sounds are bank sounds; none is read from disc.
                 owner
                     .request_audio(
@@ -189,7 +185,7 @@ impl PlaybackSession {
         if self.tick().0 != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "entry picture requires tick zero",
+                "first picture needs frame zero",
             ));
         }
         self.history.retire();
@@ -217,9 +213,9 @@ impl PlaybackSession {
                 .interpreter
                 .signal_digest(self.world.seeded_digest(snapshot.digest()));
             self.world.audio_requests = pending_audio;
-            self.history.append(snapshot).map_err(|error| {
-                io::Error::other(format!("initial picture publication refused: {error:?}"))
-            })?;
+            self.history
+                .append(snapshot)
+                .map_err(|error| io::Error::other(format!("first picture refused: {error:?}")))?;
             self.last_digest = digest;
             self.bgm_last_run_credit = 0;
             Ok(())
@@ -245,7 +241,7 @@ impl PlaybackSession {
         let attachment = self
             .bgm_attachment
             .checked_add(1)
-            .ok_or_else(|| io::Error::other("BGM attachment epoch overflow"))?;
+            .ok_or_else(|| io::Error::other("music connection counter overflow"))?;
         let Some(cut) = port.rebind_delivery(attachment)? else {
             return Ok(None);
         };
@@ -270,9 +266,10 @@ impl PlaybackSession {
         // service still owns its last accepted head during this entire scope.
         let mut prepared = Vec::new();
         for music in port.prepared_demands()? {
-            let admission = self.assets.prepare_bgm_source(music)?.ok_or_else(|| {
-                self.bgm_dependency(format!("BGM source {music} has no qualified preparation"))
-            })?;
+            let admission = self
+                .assets
+                .prepare_bgm_source(music)?
+                .ok_or_else(|| self.bgm_dependency(format!("music {music} not prepared")))?;
             prepared.push(admission);
         }
         let mut sound_keys = std::collections::BTreeSet::new();
@@ -313,7 +310,7 @@ impl PlaybackSession {
                             [(request.bank - 1) as usize]
                             .ok_or_else(|| {
                                 self.bgm_dependency(format!(
-                                    "physical sound bank {} has no completed source admission",
+                                    "sound bank {} not loaded",
                                     request.bank
                                 ))
                             })?;
@@ -321,17 +318,14 @@ impl PlaybackSession {
                     }
                     8 => {
                         let source = self.world.audio.prepared_map_bank.ok_or_else(|| {
-                            self.bgm_dependency(
-                                "map sound bank has no completed native source".into(),
-                            )
+                            self.bgm_dependency("map sound bank not loaded".into())
                         })?;
                         (8, source.request.kind(), source.request.alias)
                     }
                     _ => {
-                        return Err(self.bgm_dependency(format!(
-                            "native sound bank {} has no source-domain owner",
-                            request.bank
-                        )));
+                        return Err(
+                            self.bgm_dependency(format!("sound bank {} unknown", request.bank))
+                        );
                     }
                 };
                 sound_keys.insert(key);
@@ -345,13 +339,12 @@ impl PlaybackSession {
                     continue;
                 }
                 Ok(None) if !self.preview_skips_sound_banks() => {
-                    return Err(self.bgm_dependency(format!(
-                        "native sound source {slot}/{kind}/{alias} has no qualified preparation"
-                    )));
+                    return Err(self
+                        .bgm_dependency(format!("sound bank {slot}/{kind}/{alias} not prepared")));
                 }
                 Err(error) if !self.preview_skips_sound_banks() => return Err(error),
-                Ok(None) => "has no qualified preparation".to_owned(),
-                Err(error) => format!("preparation failed: {error}"),
+                Ok(None) => "not prepared".to_owned(),
+                Err(error) => format!("prepare failed: {error}"),
             };
             self.skip_native_sound_bank(slot, kind, alias, &reason)?;
             if matches!(slot, -3..=-1) {
@@ -390,7 +383,7 @@ impl PlaybackSession {
             .tick()
             .0
             .checked_add(1)
-            .ok_or_else(|| io::Error::other("BGM Run tick overflow"))?;
+            .ok_or_else(|| io::Error::other("music frame counter overflow"))?;
         let credit = base.clock().next(BgmCreditKind::BeforeRun, tick)?;
         if let Some(recorded) = &self.bgm_replay_credits
             && self.replaying_bgm_history()
@@ -398,7 +391,7 @@ impl PlaybackSession {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "BGM replay lacks the exact next ordinary clock credit",
+                "music replay: next clock step missing",
             ));
         }
         if let Some(cost) = &mut cost {
@@ -407,9 +400,7 @@ impl PlaybackSession {
         let staged = port
             .stage_before_run(credit)
             .map_err(|error| match port.failure() {
-                Some(reason) => {
-                    self.bgm_dependency(format!("native music source service: {reason}"))
-                }
+                Some(reason) => self.bgm_dependency(format!("music service: {reason}")),
                 None => error,
             })?;
         if let Some(cost) = &mut cost {
@@ -424,7 +415,7 @@ impl PlaybackSession {
             crate::bgm_control::BgmReceiptKind::Unsupported { reason } => Some(reason.clone()),
             _ => None,
         }) {
-            return Err(self.bgm_dependency(format!("native music source: {reason}")));
+            return Err(self.bgm_dependency(format!("music: {reason}")));
         }
         for row in callbacks.iter() {
             if let crate::bgm_control::BgmReceiptKind::Sound(
@@ -475,9 +466,7 @@ impl PlaybackSession {
             self.bgm_control_step = Some(
                 controller
                     .run_sound_with_clock(sync, boundary, selected_clock_word)
-                    .map_err(|error| {
-                        self.bgm_dependency(format!("native Sound dependency: {error}"))
-                    })?,
+                    .map_err(|error| self.bgm_dependency(format!("sound: {error}")))?,
             );
             self.world.mirror_native_bgm_control();
         }
@@ -503,7 +492,7 @@ impl PlaybackSession {
         let staged = self
             .bgm_staged_run
             .as_ref()
-            .ok_or_else(|| io::Error::other("native BGM Run has no staged credit"))?;
+            .ok_or_else(|| io::Error::other("music frame not staged"))?;
         // FieldControl and character tails can emit after Sound. Drain that
         // same-Run suffix before Publication instead of carrying its original
         // producer boundary into the next Run. Source work still executes only
@@ -513,7 +502,7 @@ impl PlaybackSession {
             .audio
             .native_bgm
             .as_mut()
-            .ok_or_else(|| io::Error::other("native BGM control owner is absent"))?
+            .ok_or_else(|| io::Error::other("music controller missing"))?
             .take_step();
         let step = match self.bgm_control_step.take() {
             Some(mut step) => {
@@ -564,7 +553,7 @@ impl PlaybackSession {
             self.bgm_host_error = Some(reason.clone());
             self.halt_for_accuracy(crate::accuracy::UnsupportedBehavior::new(
                 "SC17",
-                format!("BGM service resume after committed Run: {reason}"),
+                format!("music resume failed: {reason}"),
                 self.tick().0,
             ));
         }
@@ -610,7 +599,7 @@ impl PlaybackSession {
         self.world.accuracy_limitation(
             crate::accuracy::UnsupportedBehavior::new(
                 "RC04",
-                format!("native sound source {slot}/{kind}/{alias} {reason}"),
+                format!("sound bank {slot}/{kind}/{alias} {reason}"),
                 tick,
             ),
             "sound bank skipped",
@@ -626,7 +615,7 @@ impl PlaybackSession {
         if self.bgm_service.is_none() && !spans.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "saved native BGM has no qualified local provider",
+                "saved music has no music service",
             ));
         }
         self.bgm_replay_credits = self.bgm_service.as_ref().map(|_| journal);
@@ -644,7 +633,7 @@ impl PlaybackSession {
             if !spans.is_empty() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "saved native BGM has no qualified local provider",
+                    "saved music has no music service",
                 ));
             }
             self.bgm_replay_credits = None;
@@ -740,9 +729,7 @@ impl PlaybackSession {
 
     pub(super) fn check_bgm_replay_delivery(&mut self) -> io::Result<()> {
         match self.bgm_replay_delivery_error.take() {
-            Some(error) => Err(io::Error::other(format!(
-                "native BGM reconstruction delivery: {error}"
-            ))),
+            Some(error) => Err(io::Error::other(format!("rebuilt music delivery: {error}"))),
             None => Ok(()),
         }
     }

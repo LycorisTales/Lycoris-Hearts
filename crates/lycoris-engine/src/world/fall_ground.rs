@@ -121,7 +121,7 @@ impl BackgroundQueryState {
     pub fn selector(&self) -> io::Result<u8> {
         self.payload
             .map(BackgroundPayload::selector)
-            .ok_or_else(|| gap("Fall background1433 was read before a qualified native writer"))
+            .ok_or_else(|| gap("Fall background1433 read before any write"))
     }
     pub fn apply(&mut self, write: BackgroundWrite, source: Option<GroundSourceIdentity>) {
         if let BackgroundWrite::Replace(payload) = write {
@@ -299,16 +299,12 @@ impl PreparedFallGround {
                             || identity.geometry_digest != Some(geometry_digest)
                     })
                 {
-                    return Err(gap(
-                        "Fall prepared geometry/resource identity is unqualified",
-                    ));
+                    return Err(gap("Fall prepared geometry/resource identity mismatch"));
                 }
                 if let Some(runtime) = runtime
                     && (runtime.resource != resource || runtime.ground_source != source.identity())
                 {
-                    return Err(gap(
-                        "Fall retained terrain has no matching prepared content identity",
-                    ));
+                    return Err(gap("Fall terrain does not match prepared ground"));
                 }
             }
             GroundAdmission::Absent
@@ -380,7 +376,7 @@ impl PreparedFallGround {
             return Err(gap("Fall ground transaction contains a refused query"));
         }
         if world.actors.get(actor).is_none() {
-            return Err(gap("Fall actor incarnation changed before ground commit"));
+            return Err(gap("Fall actor removed before ground commit"));
         }
         let runtime = self
             .binding
@@ -390,9 +386,7 @@ impl PreparedFallGround {
             || world.background_query != self.base_query
             || runtime_digest(runtime) != self.base_runtime
         {
-            return Err(gap(
-                "Fall background/query incarnation changed before ground commit",
-            ));
+            return Err(gap("Fall background/query changed before ground commit"));
         }
         Ok(())
     }
@@ -436,9 +430,7 @@ impl PreparedFallGround {
         if matches!(answer.cache_write, BackgroundWrite::Replace(_))
             && answer.source != self.source.identity()
         {
-            return Err(gap(
-                "Fall height cache write changed its qualified source identity",
-            ));
+            return Err(gap("Fall height cache write changed its source"));
         }
         self.query.apply(answer.cache_write, answer.source);
         Ok(answer.height)

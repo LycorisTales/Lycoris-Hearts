@@ -174,7 +174,7 @@ fn reserve_bgm_delivery(
     let bytes = batch.pcm_bytes();
     let mut counted = budget
         .lock()
-        .map_err(|_| io::Error::other("native BGM delivery budget poisoned"))?;
+        .map_err(|_| io::Error::other("music delivery budget lock poisoned"))?;
     if counted.batches >= MAX_BGM_DELIVERY_SPANS
         || counted
             .spans
@@ -187,7 +187,7 @@ fn reserve_bgm_delivery(
     {
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,
-            "bounded native BGM service lane is full",
+            "music delivery budget full",
         ));
     }
     counted.batches += 1;
@@ -778,7 +778,7 @@ impl PublicationLink {
             .bgm_manager
             .lock()
             .map(|manager| manager.snapshot())
-            .map_err(|_| io::Error::other("published BGM manager lock poisoned"))
+            .map_err(|_| io::Error::other("published music manager lock poisoned"))
     }
     /// Producer watermark, independent of the consumer's queued-audio lag.
     pub fn last_submitted_tick(&self) -> Option<u64> {
@@ -888,12 +888,12 @@ fn translate_publication(
     translated.tick = translated
         .tick
         .checked_add(origin)
-        .ok_or_else(|| io::Error::other("retained audio tick overflow"))?;
+        .ok_or_else(|| io::Error::other("audio tick overflow"))?;
     for request in &mut translated.requests {
         request.tick = request
             .tick
             .checked_add(origin)
-            .ok_or_else(|| io::Error::other("retained audio request tick overflow"))?;
+            .ok_or_else(|| io::Error::other("audio request tick overflow"))?;
     }
     if let BgmDispatch::NativeCommitted(batch) = &translated.bgm_dispatch {
         translated.bgm_dispatch = BgmDispatch::NativeCommitted(translate_bgm_batch_for_delivery(
@@ -915,7 +915,7 @@ pub fn translate_bgm_batch_for_delivery(
     let tick = |value: u64| {
         value
             .checked_add(origin)
-            .ok_or_else(|| io::Error::other("retained native BGM EE tick overflow"))
+            .ok_or_else(|| io::Error::other("music EE tick overflow"))
     };
     let mut translated = batch.clone();
     translated.session_generation = attachment;
@@ -962,7 +962,7 @@ impl SessionPublicationSender {
         cut.ee_tick = cut
             .ee_tick
             .checked_add(self.tick_origin)
-            .ok_or_else(|| io::Error::other("retained native BGM consumer cut overflow"))?;
+            .ok_or_else(|| io::Error::other("music consumer tick overflow"))?;
         Ok(cut)
     }
     /// Continue a retained sound owner from a new producer's local tick zero.
@@ -1097,19 +1097,17 @@ impl SessionPublicationSender {
             Err(TrySendError::Full(_)) => {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
-                    "bounded native BGM fixed-EE lane is full",
+                    "music delivery channel full",
                 ));
             }
             Err(TrySendError::Disconnected(_)) => {
-                return Err(io::Error::other(
-                    "native BGM delivery service is no longer receiving",
-                ));
+                return Err(io::Error::other("music delivery receiver closed"));
             }
         }
         self.cell
             .bgm_manager
             .lock()
-            .map_err(|_| io::Error::other("published BGM manager lock poisoned"))?
+            .map_err(|_| io::Error::other("published music manager lock poisoned"))?
             .apply_native(&observer);
         Ok(receiver)
     }
@@ -1126,7 +1124,7 @@ impl SessionPublicationSender {
             .cell
             .bgm_manager
             .lock()
-            .map_err(|_| io::Error::other("published BGM manager lock poisoned"))?;
+            .map_err(|_| io::Error::other("published music manager lock poisoned"))?;
         let observer_batch = batch.clone();
         self.sender
             .send(batch)
@@ -3028,7 +3026,7 @@ impl ServiceControl {
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 count.checked_add(1)
             })
-            .map_err(|_| io::Error::other("retained audio host-work lease count overflow"))?;
+            .map_err(|_| io::Error::other("audio host-work hold counter overflow"))?;
         Ok(RetainedHostWork {
             host: Arc::clone(&self.host),
         })
@@ -3327,8 +3325,10 @@ fn apply_committed_bgm(
         if sticky.is_none() {
             *sticky = overrun;
             if notes.len() < 4096 {
-                notes.push(Diagnostic { code: "audio.bgm.delivery_overrun",
-                    detail: format!("native BGM delivery detached at service {}: bounded physical spans cannot be retained; logical BGM, SE and voice continue", batch.service_serial) });
+                notes.push(Diagnostic {
+                    code: "audio.bgm.delivery_overrun",
+                    detail: format!("music output detached at service {}", batch.service_serial),
+                });
             }
         }
     }
@@ -5098,7 +5098,7 @@ where
                     let result = if bgm_attachment.is_some_and(|previous| attachment <= previous) {
                         Err(io::Error::new(
                             io::ErrorKind::InvalidInput,
-                            "native BGM rebind carries a stale attachment",
+                            "music reattach: stale connection",
                         ))
                     } else {
                         timeline.rebind_bgm_delivery(attachment, cut, iop_frame)
@@ -5114,7 +5114,7 @@ where
                             notes.push(Diagnostic {
                                 code: "audio.bgm.delivery_rebound",
                                 detail: format!(
-                                    "native BGM delivery reattached as epoch {attachment} at service {}",
+                                    "music output reattached as connection {attachment} at service {}",
                                     cut.service_serial
                                 ),
                             });
@@ -5251,11 +5251,11 @@ where
                         detail: format!(
                             "re-primed at tick {tick} (left at tick {left_tick}, {gap_frames} \
                              gap frames, {micros} us) under generation {to} with no history; \
-                             native BGM {}",
+                             music {}",
                             native_bgm.map_or_else(
                                 || "absent (legacy requests)".to_owned(),
                                 |(attachment, cut)| format!(
-                                    "attachment {attachment} after service {} span {}",
+                                    "connection {attachment} after service {} span {}",
                                     cut.service_serial, cut.span_serial
                                 ),
                             ),
@@ -5336,7 +5336,7 @@ where
                 return Err(io::Error::new(
                     io::ErrorKind::ConnectionAborted,
                     format!(
-                        "qualified source sound delivery stopped: {:?} at service {} ({} spans, {} PCM bytes), not rebound within {:.1} s",
+                        "sound output stopped: {:?} at service {} ({} spans, {} PCM bytes), not reattached within {:.1} s",
                         overrun.reason,
                         overrun.service_serial,
                         overrun.attempted_spans,
@@ -5463,8 +5463,7 @@ where
                         notes.push(Diagnostic {
                             code: "audio.asset-late",
                             detail: format!(
-                                "the request tick {} made of {} was admitted for tick {admitted_tick}, {displaced} \
-                                 Run(s) late: the request arrived after its own tick",
+                                "request at tick {} for {} ran at tick {admitted_tick}, {displaced} frame(s) late",
                                 entry.request.tick,
                                 entry
                                     .key
@@ -5539,7 +5538,7 @@ where
                         if notes.len() < 4096 {
                             notes.push(Diagnostic {
                                 code: "audio.bgm.delivery_overrun",
-                                detail: format!("native BGM delivery detached before ordinary tick {}: the {ASSET_HOLD_LIMIT}-item future SE/voice admission budget is full; its envelope and producer order remain retained", batch.tick),
+                                detail: format!("music output detached before tick {}: {ASSET_HOLD_LIMIT}-item SE/voice hold queue full", batch.tick),
                             });
                         }
                     }
@@ -5595,7 +5594,7 @@ where
                         BgmDispatch::LegacyRequests if timeline.native_bgm_delivery() => {
                             return Err(io::Error::new(
                                 io::ErrorKind::InvalidData,
-                                "ordinary publication downgraded an owned native BGM lifecycle",
+                                "legacy music requests while music service active",
                             ));
                         }
                         BgmDispatch::LegacyRequests => {}
@@ -5679,7 +5678,10 @@ where
                             if notes.len() < 4096 {
                                 notes.push(Diagnostic {
                                     code: "audio.asset-hold.capacity",
-                                    detail: format!("request at producer tick {} order {} was refused: the bounded hold queue is full", producer.tick, producer.order),
+                                    detail: format!(
+                                        "request at tick {} order {} refused: hold queue full",
+                                        producer.tick, producer.order
+                                    ),
                                 });
                             }
                             continue;
@@ -5891,7 +5893,7 @@ where
                     return Err(io::Error::new(
                         io::ErrorKind::TimedOut,
                         format!(
-                            "audio asset {} was still pending at committed tick {tick} after {} ms",
+                            "audio asset {} still pending at tick {tick} after {} ms",
                             waiting,
                             asset_wait_limit.as_millis(),
                         ),
@@ -5970,7 +5972,7 @@ where
                     return Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
                         format!(
-                            "source sound history ended before a complete credited block at EE tick {tick} (ordinary watermark {published_through:?})",
+                            "sound ended mid-block at EE tick {tick} (published through {published_through:?})",
                         ),
                     ));
                 }
@@ -6274,7 +6276,7 @@ where
         notes.push(Diagnostic {
             code: "audio.asset-late",
             detail: format!(
-                "{} request(s) were still waiting for an asset when the run ended and never ran",
+                "{} request(s) still waiting for an asset at worker exit",
                 held.len()
             ),
         });
@@ -6494,9 +6496,7 @@ fn replay_silently(
             break;
         }
         if replayed >= MAX_RECOVERY_TICKS {
-            return Err(io::Error::other(
-                "a device-loss recovery would render more ticks than the service permits",
-            ));
+            return Err(io::Error::other("device-loss recovery exceeds tick limit"));
         }
         bank_history.apply(generation, tick, banks, Some(timeline))?;
         let report = timeline.render_tick(banks, scratch)?;

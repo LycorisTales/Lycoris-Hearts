@@ -36,7 +36,7 @@ impl PreparedVibMember {
                 bytes: bytes.into(),
                 retention: VibRetention::DecodedOwned,
             },
-            Err(error) => Self::Unsupported(format!("vibration attachment preparation: {error}")),
+            Err(error) => Self::Unsupported(format!("vibration decode: {error}")),
         }
     }
     fn bind(&self, owner: VibSourceOwner, member: u32) -> QualifiedVibSource {
@@ -374,10 +374,7 @@ impl World {
                 );
                 fault.opcode = Some(command.opcode);
                 fault.offset = Some(command.offset);
-                self.accuracy_limitation(
-                    fault,
-                    "retain prior vibration state and omit unqualified source work",
-                )
+                self.accuracy_limitation(fault, "prior vibration state kept; command skipped")
             }
             Err(error) => Err(error),
         }
@@ -417,7 +414,7 @@ impl World {
                                     .ok_or_else(|| {
                                         io::Error::new(
                                             io::ErrorKind::Unsupported,
-                                            "vibration caller attachment reference unqualified",
+                                            "vibration caller attachment reference unavailable",
                                         )
                                     })
                             }
@@ -504,8 +501,7 @@ impl World {
                             7,
                         ),
                         None => QualifiedVibSource::Unsupported(
-                            "background vibration root member7 has no retained preparation answer"
-                                .into(),
+                            "background vibration member7 not prepared".into(),
                         ),
                     }
                 } else if self.map.data_map().is_none() {
@@ -530,8 +526,7 @@ impl World {
                     })
                     .unwrap_or_else(|| {
                         QualifiedVibSource::Unsupported(
-                            "Command81 kind3 requires the actual retained per-script Kods archive"
-                                .into(),
+                            "Command81 kind3: script Kods archive missing".into(),
                         )
                     })
             }
@@ -542,7 +537,7 @@ impl World {
                 QualifiedVibSource::Absent
             }
             4 => QualifiedVibSource::Unsupported(
-                "Command81 kind4 global file bytes have no retained file-object owner".into(),
+                "Command81 kind4 global file source unsupported".into(),
             ),
             _ => QualifiedVibSource::Absent,
         };
@@ -617,7 +612,7 @@ impl World {
             .vibration_sources
             .next_script_incarnation
             .checked_add(1)
-            .ok_or_else(|| io::Error::other("vibration script incarnation overflow"))?;
+            .ok_or_else(|| io::Error::other("vibration script counter overflow"))?;
         self.vibration_sources.next_script_incarnation = incarnation;
         // Raw member2 needs no decompression. A compressed child waits for preparation.
         let mut member = member_from_archive_raw(
@@ -626,9 +621,8 @@ impl World {
             2,
         );
         if matches!(&member,PreparedVibMember::Ready {bytes,..} if bytes.get(..3)==Some(b"SLZ")) {
-            member = PreparedVibMember::Unsupported(
-                "retained script vibration child awaits outside-Run decode".into(),
-            );
+            member =
+                PreparedVibMember::Unsupported("script vibration child not decoded yet".into());
         }
         self.vibration_sources.scripts.insert(
             script,

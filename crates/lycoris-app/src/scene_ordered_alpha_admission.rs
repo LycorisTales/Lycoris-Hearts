@@ -387,9 +387,7 @@ impl Capabilities {
             || l.max_compute_workgroups_per_dimension < 16
             || l.max_texture_dimension_2d < 128
         {
-            return Err(
-                "created-device limits do not support the bounded ordered Alpha layout".into(),
-            );
+            return Err("device limits too low for ordered Alpha layout".into());
         }
         if !self.formats[0]
             .allowed_usages

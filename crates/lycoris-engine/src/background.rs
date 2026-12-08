@@ -1770,7 +1770,7 @@ pub fn command_4d_with_event_value(
         event_value.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::Unsupported,
-                "opcode 0x4d takes its rate from get event value for script, which was not resolved",
+                "opcode 0x4d rate: get event value for script unresolved",
             )
         })?
     } else {

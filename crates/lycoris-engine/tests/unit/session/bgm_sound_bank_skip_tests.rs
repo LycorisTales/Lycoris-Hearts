@@ -164,7 +164,7 @@ fn preview_logs_an_unpreparable_sound_bank_and_stages_the_run() -> io::Result<()
     assert_eq!(*count, 1);
     // The form names the source and carries no tick, so later Runs count
     // against this one entry instead of opening a new one each time.
-    assert!(key.contains("native sound source 1/0/515010 preparation failed"));
+    assert!(key.contains("sound bank 1/0/515010 prepare failed"));
     assert!(!key.contains("tick"));
     assert!(key.ends_with("sound bank skipped"));
     Ok(())

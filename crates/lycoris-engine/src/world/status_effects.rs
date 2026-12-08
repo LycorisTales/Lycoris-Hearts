@@ -39,9 +39,7 @@ impl SpecialEffectCollection {
     ) -> io::Result<()> {
         // The category table sends categories 0 and 0xB through battle admission.
         if matches!(id >> 12, 0 | 11) {
-            return Err(io::Error::other(
-                "P24 status category requires native battle admission",
-            ));
+            return Err(io::Error::other("P24 status category is battle-only"));
         }
         let (character, variant) = target;
         let low = id & 0xfff;

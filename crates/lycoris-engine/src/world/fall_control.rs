@@ -34,7 +34,7 @@ impl<'a> QueryLease<'a> {
         }
         self.shadow
             .as_mut()
-            .ok_or_else(|| gap("prepared Fall query lease is absent"))
+            .ok_or_else(|| gap("prepared Fall ground query missing"))
     }
 }
 impl FallQueries for QueryLease<'_> {
@@ -360,7 +360,7 @@ impl World {
         *self
             .actors
             .get_mut(id)
-            .ok_or_else(|| gap("Fly actor incarnation changed before commit"))? = candidate;
+            .ok_or_else(|| gap("Fly actor removed before commit"))? = candidate;
         Ok(())
     }
     pub fn apply_fall_control(
@@ -463,7 +463,7 @@ impl World {
         *self
             .actors
             .get_mut(id)
-            .ok_or_else(|| gap("Fall actor incarnation changed before commit"))? = candidate;
+            .ok_or_else(|| gap("Fall actor removed before commit"))? = candidate;
         if let Some(plugin) = tail {
             // An actor outside the battle has no battle character (command
             // 0xA0 ends); a locked plugin is skipped, else the plugin is
@@ -487,7 +487,7 @@ impl World {
         }
         self.accuracy_limitation(
             crate::accuracy::UnsupportedBehavior::new("AM02", error.to_string(), self.tick),
-            "retain the prior actor/fall/query state; omit the unqualified branch",
+            "prior actor/fall/query state kept; branch skipped",
         )?;
         Ok(T::default())
     }
@@ -524,7 +524,7 @@ impl World {
                 let mut fall = actor
                     .fall
                     .clone()
-                    .ok_or_else(|| gap("admitted Move/Fall disappeared"))?;
+                    .ok_or_else(|| gap("Move/Fall state disappeared"))?;
                 let mut context = actor_context(actor);
                 let mut queries = QueryLease::new(self, assets, id);
                 let request = fall.check_start_with_motion(

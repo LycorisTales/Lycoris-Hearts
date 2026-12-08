@@ -138,7 +138,7 @@ impl Cache {
             let bytes = self
                 .algorithm_decoded_bytes
                 .checked_add(prepared.decoded_bytes())
-                .ok_or_else(|| invalid("combat algorithm retained byte count overflow"))?;
+                .ok_or_else(|| invalid("combat algorithm byte count overflow"))?;
             self.revision = Some(prepared.revision().clone());
             self.algorithms.extend(prepared.programs());
             self.prepared_characters.extend(missing);
@@ -360,7 +360,7 @@ impl AssetSource for ReadProof<'_> {
         if bytes.len() as u64 != length {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
-                "combat provenance source short read",
+                "combat source short read",
             ));
         }
         let mut hash = self.hash.borrow_mut();
@@ -437,7 +437,7 @@ impl crate::SourceAssets {
                 != Some(true)
             {
                 return Err(invalid(format!(
-                    "combat character {character} model {selector} has no prepared model chain"
+                    "combat character {character} model {selector} not prepared"
                 )));
             }
         }

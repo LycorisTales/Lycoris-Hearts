@@ -953,7 +953,7 @@ impl RetainedVolumes {
         self.leave_arena();
         let Some(clip) = self.clip else {
             return Err(io::Error::other(
-                "retained shadow volumes need begin() before retain()",
+                "shadow volumes need begin() before retain()",
             ));
         };
         let (count, size) = ShadowVolume::validate(device, vertices, &clip, max_vertices)?;
@@ -1039,9 +1039,9 @@ impl RetainedVolumes {
         queue: &wgpu::Queue,
         inputs: &[VolumeInput<'_>],
     ) -> io::Result<()> {
-        let clip = self.clip.ok_or_else(|| {
-            io::Error::other("retained shadow volumes need begin() before retain_many()")
-        })?;
+        let clip = self
+            .clip
+            .ok_or_else(|| io::Error::other("shadow volumes need begin() before retain_many()"))?;
         let mut layout = Vec::new();
         layout
             .try_reserve_exact(inputs.len())

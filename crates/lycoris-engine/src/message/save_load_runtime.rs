@@ -120,7 +120,7 @@ impl SaveLoadRuntime {
         }
         if self.model.state() != &State::Reading {
             return Err(io::Error::other(
-                "memory-card mode changed after catalog admission",
+                "memory-card mode changed after catalog loaded",
             ));
         }
         self.model = SaveLoadWindow::new(mode, 1)?;

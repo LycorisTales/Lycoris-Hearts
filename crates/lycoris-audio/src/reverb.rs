@@ -103,7 +103,7 @@ impl QualifiedReverbProfile {
                 .map_err(|_| invalid("libsd workspace count cannot be represented"))?
                 .checked_mul(4)
                 .filter(|count| *count > 0 && *count <= MAX_WORK_HALFWORDS)
-                .ok_or_else(|| invalid("libsd workspace exceeds qualified SPU2 effect memory"))?;
+                .ok_or_else(|| invalid("libsd workspace exceeds SPU2 effect memory"))?;
             let at = PRESETS_OFFSET + mode * PRESET_BYTES;
             preset.update_mask = word(at)?;
             preset.work_halfwords = halfwords;
@@ -508,9 +508,7 @@ impl ReverbCore {
             || usize::from(self.history_position) >= HISTORY
             || self.memory.len() != MAX_WORK_HALFWORDS
         {
-            return Err(invalid(
-                "restored SPU2 effect core is outside its qualified extent",
-            ));
+            return Err(invalid("restored SPU2 effect core out of range"));
         }
         Ok(())
     }

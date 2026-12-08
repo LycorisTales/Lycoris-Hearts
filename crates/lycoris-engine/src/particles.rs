@@ -527,7 +527,7 @@ impl ParticleWorld {
                 && (emitter.engine >= self.engines.len() || engines.contains(&emitter.engine))
             {
                 return Err(invalid(
-                    "create tree teardown refuses a pool shared across tree owners (attach engine)"
+                    "create tree teardown: pool shared with another tree (attach engine)"
                         .to_owned(),
                 ));
             }
@@ -541,19 +541,19 @@ impl ParticleWorld {
                 .iter()
                 .any(|emitter| *emitter >= self.emitters.len() || removed.contains(emitter))
             {
-                return Err(invalid("retained engine lost emitter".to_owned()));
+                return Err(invalid("kept engine lost emitter".to_owned()));
             }
             for binding in [&engine.inherit, &engine.repeat].into_iter().flatten() {
                 if binding.emitter >= self.emitters.len() {
                     return Err(invalid(
-                        "retained engine has an invalid inherited emitter".to_owned(),
+                        "kept engine has an invalid inherited emitter".to_owned(),
                     ));
                 }
             }
             for slot in engine.pool.live_slots() {
                 let owner = usize::from(engine.pool.owner[slot]);
                 if owner >= self.emitters.len() || removed.contains(&owner) {
-                    return Err(invalid("retained particle lost emitter".to_owned()));
+                    return Err(invalid("kept particle lost emitter".to_owned()));
                 }
             }
         }
@@ -582,8 +582,7 @@ impl ParticleWorld {
             .any(|(index, emitter)| !removed.contains(&index) && engines.contains(&emitter.engine))
         {
             return Err(invalid(
-                "create tree teardown refuses a pool shared across tree owners (attach engine)"
-                    .to_owned(),
+                "create tree teardown: pool shared with another tree (attach engine)".to_owned(),
             ));
         }
         let mut next = 0usize;
@@ -628,12 +627,12 @@ impl ParticleWorld {
             .filter(|emitter| emitter.engine != NO_ENGINE)
         {
             emitter.engine = engine_mapping[emitter.engine]
-                .ok_or_else(|| invalid("retained emitter lost engine".to_owned()))?;
+                .ok_or_else(|| invalid("kept emitter lost engine".to_owned()))?;
         }
         for engine in &mut self.engines {
             for emitter in &mut engine.emitters {
                 *emitter = mapping[*emitter]
-                    .ok_or_else(|| invalid("retained engine lost emitter".to_owned()))?;
+                    .ok_or_else(|| invalid("kept engine lost emitter".to_owned()))?;
             }
 
             for binding in [&mut engine.inherit, &mut engine.repeat] {
@@ -646,7 +645,7 @@ impl ParticleWorld {
             }
             for slot in engine.pool.live_slots().collect::<Vec<_>>() {
                 let owner = mapping[usize::from(engine.pool.owner[slot])]
-                    .ok_or_else(|| invalid("retained particle lost emitter".to_owned()))?;
+                    .ok_or_else(|| invalid("kept particle lost emitter".to_owned()))?;
                 engine.pool.owner[slot] = u16::try_from(owner).map_err(io::Error::other)?;
             }
         }
@@ -904,9 +903,7 @@ impl ParticleWorld {
             .map(|owner| owner.engine)
             .ok_or_else(|| invalid(format!("no emitter {owner} to attach to")))?;
         if engine >= self.engines.len() {
-            return Err(invalid(format!(
-                "emitter {owner} owns no engine; a together emitter cannot host one"
-            )));
+            return Err(invalid(format!("emitter {owner} owns no engine")));
         }
         let target = self
             .emitters

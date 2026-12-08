@@ -111,7 +111,7 @@ pub fn transparent_override(mode: u8, slot_blends_already: bool) -> io::Result<O
         .copied()
         .ok_or_else(|| {
             unsupported(format!(
-                "set extend transparent mode {mode} is outside m ul transparent alpha table's eleven entries"
+                "extend transparent mode {mode} outside 11-entry alpha table"
             ))
         })?;
     Ok(Some(BlendMode::classify(GsAlpha::from_raw(entry))))
@@ -414,7 +414,7 @@ fn material_tex1_1(raw: &[u8], slot_b: bool) -> io::Result<Option<u64>> {
             // interpreted as a raw unrelocated TEX1 write without its
             // corresponding producer.
             return Err(unsupported(format!(
-                "GS material slot{} +{offset:X} address{address:X} has no qualified TEX1 producer",
+                "GS material slot{} +{offset:X} address{address:X} unexpected",
                 if slot_b { "B" } else { "A" },
             )));
         }

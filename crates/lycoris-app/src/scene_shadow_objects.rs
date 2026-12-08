@@ -50,9 +50,7 @@ pub(super) fn admissions(
             if let Some(object) = object {
                 objects.insert((tree_segment, index), object);
             } else if node.shadow_flags()? != 0 && node.node_type() == 1 {
-                return Err(io::Error::other(
-                    "live shadow mesh has no retained CreateTree class",
-                ));
+                return Err(io::Error::other("live shadow mesh has no CreateTree class"));
             }
         }
     }

@@ -331,9 +331,7 @@ impl GlobalVisualState {
     /// restarts the persistence stores.
     pub fn initialize_db(&mut self, progressive: bool) -> io::Result<()> {
         if self.native_dimensions().is_none() {
-            return Err(unsupported(
-                "draw-buffer initialization has no source-qualified owner",
-            ));
+            return Err(unsupported("draw-buffer initialization has no dimensions"));
         }
         let config = CopyConfig::ordinary(progressive);
         let generation = self

@@ -306,7 +306,7 @@ impl EventFiles {
             {
                 return Err(io::Error::new(
                     io::ErrorKind::OutOfMemory,
-                    "retained event archives exceed vibration source admission budget",
+                    "event archive cache full (64 MiB or 4096 archives)",
                 ));
             }
             self.retained_archives.insert(key, Arc::from(inner));
@@ -1627,7 +1627,7 @@ impl SourceAssets {
         let revision = self
             .source_revision
             .as_deref()
-            .ok_or_else(|| io::Error::other("preparation requires a qualified source"))?;
+            .ok_or_else(|| io::Error::other("preparation needs a source revision"))?;
         let client = service.client(revision);
         self.preparation_client = Some(client);
         Ok(())
@@ -1725,9 +1725,7 @@ impl SourceAssets {
             .transpose()?
             .flatten();
         if pack.retained_bytes() > 64 * 1024 * 1024 {
-            return Err(io::Error::other(
-                "map particle scene/SAF retention exceeds 64 MiB",
-            ));
+            return Err(io::Error::other("map particle scene and SAF exceed 64 MiB"));
         }
         Ok(Some(Arc::new(pack)))
     }
@@ -2124,7 +2122,7 @@ impl SourceAssets {
         let revision = self.source_revision.clone().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::Unsupported,
-                "source provider has no captured revision for a session initializer",
+                "source revision missing for session initializer",
             )
         })?;
         let validate = || -> io::Result<()> {
@@ -2879,7 +2877,7 @@ impl SourceAssets {
                 if pass && matches!(channel.type_id, 25 | 26) {
                     let Some(object) = object else {
                         return Err(refuse(format!(
-                            "camera animation SAF type {} on an objectless entry: setting the value reads and writes the parent of a null object",
+                            "camera animation SAF type {} on an objectless entry",
                             channel.type_id
                         )));
                     };
@@ -2887,7 +2885,7 @@ impl SourceAssets {
                         match try_sample_channel(channel, frame, &mut scratch) {
                             Ok(Sample::Name(node)) => Ok(node_key(node)),
                             Ok(_) => Err(refuse(format!(
-                                "camera animation SAF type {} has no name controller, whose GetValue returns the object its case stores",
+                                "camera animation SAF type {} has no name controller",
                                 channel.type_id
                             ))),
                             Err(_) => Ok(None),
@@ -2977,7 +2975,7 @@ impl SourceAssets {
                         }
                         Ok(Sample::Name(_) | Sample::LookAt(_)) => {
                             return Err(refuse(format!(
-                                "camera animation SAF type {} has a name or look-at controller, whose GetValue writes no value this case reads",
+                                "camera animation SAF type {} has a name or look-at controller",
                                 channel.type_id
                             )));
                         }
@@ -2993,7 +2991,7 @@ impl SourceAssets {
                 })?;
                 if !values.store(store, sample, channel.axis) {
                     return Err(refuse(format!(
-                        "camera animation SAF type {} sampled {sample:?}, a shape its set-value case does not read; the rest is stack the sampler never wrote",
+                        "camera animation SAF type {} sampled unreadable shape {sample:?}",
                         channel.type_id
                     )));
                 }
@@ -3416,7 +3414,7 @@ impl SourceAssets {
         let answer = match read_basic_font(self.source.as_ref(), self.build) {
             Ok(font) => FontMetrics::Attached(Arc::new(font)),
             Err(error) => FontMetrics::Unavailable(format!(
-                "disc file {} did not answer load basic font data's load file(0x1A, 0, 0, 0x40) on this {:?} source: {error}",
+                "disc file {} font data unreadable on {:?} source: {error}",
                 lycoris_formats::font::FONT_FILE.0,
                 self.build
             )),
@@ -4608,9 +4606,7 @@ impl EventAssets for SourceAssets {
         let started = std::time::Instant::now();
         bundle.as_ref().clone().install(self)?;
         if !self.map_bundle_ready(resource.map) {
-            return Err(io::Error::other(
-                "map installation did not publish a complete provider bundle",
-            ));
+            return Err(io::Error::other("map bundle incomplete after install"));
         }
         self.preparation_client.as_ref().unwrap().service.trace(
             "install-us",
@@ -5115,8 +5111,12 @@ impl EventAssets for SourceAssets {
     ) -> io::Result<Option<Arc<lycoris_engine::world::world_wind::MapWindPack>>> {
         // prepare_map shares discovery's archive read and owns this answer.
         // A Run never opens VFS or reparses the archive to repair a missing cache.
-        self.map_winds.get(&map).cloned().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,
-            format!("map {map} WorldWind data not prepared; map loading must prepare its force owner")))
+        self.map_winds.get(&map).cloned().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                format!("map {map} WorldWind data not prepared"),
+            )
+        })
     }
     fn sample_map_wind(
         &mut self,
@@ -6573,10 +6573,15 @@ impl EventAssets for SourceAssets {
     }
 
     fn map_environment_colour(&mut self, map: u32) -> io::Result<Option<u32>> {
-        self.scene_cameras.get(&map).map(|table| table.environment_colour).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::WouldBlock,
-                format!("map {map} environment colour not prepared; setting map requires its FSS handler"))
-        })
+        self.scene_cameras
+            .get(&map)
+            .map(|table| table.environment_colour)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    format!("map {map} environment colour not prepared"),
+                )
+            })
     }
 
     fn prepared_background_rbad(
@@ -6600,7 +6605,7 @@ impl EventAssets for SourceAssets {
         prepared.validate(phases, phase_changes).map_err(|error| {
             io::Error::new(
                 io::ErrorKind::Unsupported,
-                format!("map {map} background phase admission: {error}"),
+                format!("map {map} background phase: {error}"),
             )
         })
     }
@@ -6640,9 +6645,7 @@ impl EventAssets for SourceAssets {
         let prepared = self.map_fog_colours.get(&map).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::WouldBlock,
-                format!(
-                    "map {map} FogColor channel not prepared; map loading must prepare set wld fog's slot-4 input"
-                ),
+                format!("map {map} FogColor channel not prepared"),
             )
         })?;
         prepared

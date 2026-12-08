@@ -128,7 +128,7 @@ pub(crate) fn qualify(
     })();
     match outcome {
         Ok(modules) => {
-            eprintln!("Shadows: one fetched pass per scene qualified at {samples}x");
+            eprintln!("Shadows: one fetched pass per scene used at {samples}x");
             Some(modules)
         }
         Err(error) => {

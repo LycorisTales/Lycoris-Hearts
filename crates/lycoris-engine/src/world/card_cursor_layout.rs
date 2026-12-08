@@ -228,7 +228,7 @@ impl CardCursorLayout {
                 io::Error::new(
                     io::ErrorKind::Unsupported,
                     format!(
-                        "PAF8 cursor object {} in setup {base} has no qualified rectangle",
+                        "PAF8 cursor object {} in setup {base} has no rectangle",
                         index + 1
                     ),
                 )

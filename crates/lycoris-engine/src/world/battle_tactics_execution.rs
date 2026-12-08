@@ -503,9 +503,7 @@ impl World {
             return Err(invalid("tactics acceptance actor absent"));
         }
         if enabled && mask.is_none() {
-            return Err(invalid(
-                "enabled native tactics target has an unqualified acceptance mask",
-            ));
+            return Err(invalid("enabled tactics target has no acceptance mask"));
         }
         self.battle
             .progression

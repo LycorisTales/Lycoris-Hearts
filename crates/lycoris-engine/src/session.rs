@@ -3239,7 +3239,7 @@ impl ReplayTranscript {
         if tick < self.base_tick || tick > self.target_tick {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "a replay transcript can only be cut inside its own span",
+                "replay transcript cut tick out of range",
             ));
         }
         let mut cut = self.clone();
@@ -3284,7 +3284,7 @@ impl ReplayTranscript {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "replay transcript segments must follow each other in one session",
+                "replay transcript segments not contiguous",
             ));
         }
         self.boundaries.extend(next.boundaries);
@@ -3503,7 +3503,7 @@ impl PlaybackSession {
                 || prepared.entry.script != crate::world::map_change::MAP_SCRIPT_NUMBER
             {
                 return Err(io::Error::other(
-                    "field entry requires map initializer when no startup script is saved",
+                    "field entry: no startup script and not map initializer",
                 ));
             }
             Some(
@@ -3732,9 +3732,7 @@ impl PlaybackSession {
                 .into_error()
             })?;
             if !world.install_field_application_task(field) {
-                return Err(io::Error::other(
-                    "field task source was prepared but its runtime start was refused",
-                ));
+                return Err(io::Error::other("field task start refused"));
             }
             world.install_native_persistence_main_loop(assets.as_ref())?;
             // enter_native_field left the field step in state 4. Its ordinary
@@ -3846,7 +3844,7 @@ impl PlaybackSession {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
-                    "the entry script {}/{} could not be installed in a script state slot",
+                    "entry script {}/{} not installed in a script slot",
                     entry.file, entry.script
                 ),
             ));
@@ -4061,7 +4059,7 @@ impl PlaybackSession {
                     if mode != 3 {
                         return Err(io::Error::new(
                             io::ErrorKind::Unsupported,
-                            "entry BGM scan resolves selected-map mode-3 scripts only",
+                            "entry music scan resolves selected-map mode-3 scripts only",
                         ));
                     }
                     assets.map_script(map, script)
@@ -4276,7 +4274,7 @@ impl PlaybackSession {
                     .any(|start| start.mode == 1)
             {
                 return Ok(EntryVisibilityReconstruction::Refused(
-                    "clearing the positive launch gates still reached or queued an event script",
+                    "event script still started with launch gates cleared",
                 ));
             }
             if !interpreter
@@ -4310,7 +4308,7 @@ impl PlaybackSession {
             world.run_vibration(sync, interpreter.tick())?;
         }
         Ok(EntryVisibilityReconstruction::Refused(
-            "map script 0 did not finish inside the 64-Run reconstruction policy bound",
+            "map script 0 unfinished after 64 frames",
         ))
     }
 
@@ -4498,7 +4496,7 @@ impl PlaybackSession {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "title resume flags require unrun mode3/map990/script256 and two-bit flag pairs",
+                "title resume flags require unrun mode3/map990/script256, values 0..3",
             ));
         }
         self.set_config_event_flag(928, flags.selection & 1 != 0);
@@ -4621,7 +4619,7 @@ impl PlaybackSession {
         if self.pending_movie_feedback.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "movie feedback is already latched for the next Run",
+                "movie feedback already pending",
             ));
         }
         self.pending_movie_feedback = Some(feedback);
@@ -4789,7 +4787,7 @@ impl PlaybackSession {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "entry sound output requires a native option and a fresh playback session",
+                "entry sound output requires mode 0..3 and a fresh session",
             ));
         }
         // A seeded session's Sound phase sends its saved choice each Run
@@ -4874,7 +4872,7 @@ impl PlaybackSession {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "normal save admission requires a live session",
+                "save request outside a live session",
             ));
         }
         self.pending_normal_save = true;
@@ -5034,16 +5032,14 @@ impl PlaybackSession {
             self.freeze_bgm_for_host()?;
             let fault = crate::accuracy::UnsupportedBehavior::new(
                 "SC17",
-                format!("native music source service: {reason}"),
+                format!("music service: {reason}"),
                 self.tick().0.saturating_add(1),
             );
             self.halt_for_accuracy(fault.clone());
             return Err(fault.into_error());
         }
         if let Some(error) = &self.bgm_host_error {
-            return Err(self.bgm_dependency(format!(
-                "BGM service is frozen after a committed Run: {error}"
-            )));
+            return Err(self.bgm_dependency(format!("music service stopped: {error}")));
         }
         if self.world.policy.accuracy == crate::accuracy::AccuracyPolicy::Preview {
             let native_bgm = self.world.audio.native_bgm.clone();
@@ -5485,14 +5481,14 @@ impl PlaybackSession {
         );
         self.world.release_failed_run_guards();
         self.world
-            .accuracy_limitation(fault, "rest of the phase skipped for this Run")
+            .accuracy_limitation(fault, "rest of the phase skipped for this frame")
     }
 
     fn run_once_inner(&mut self) -> io::Result<(RunOutcome, RunTimings)> {
         if matches!(self.state, SessionState::Closed | SessionState::Failed) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "a closed or failed session refuses further Runs",
+                "closed or failed session cannot run",
             ));
         }
         self.world.apply_confirm_layout();
@@ -5602,7 +5598,10 @@ impl PlaybackSession {
                     crate::world::camp_cursor_layout::CampCursorLayout::load(&archive)?,
                 ));
             } else {
-                self.world.refuse_accuracy("CB10c", "Camp cursor PAF5 geometry unavailable; preview retains the last admitted cursor position");
+                self.world.refuse_accuracy(
+                    "CB10c",
+                    "Camp cursor PAF5 geometry unavailable; cursor position kept",
+                );
             }
         }
         if self.world.game_mode.menu.active
@@ -5620,7 +5619,10 @@ impl PlaybackSession {
                     crate::world::card_cursor_layout::CardCursorLayout::load(&archive)?,
                 ));
             } else {
-                self.world.refuse_accuracy("CB10c", "field window cursor PAF8 geometry unavailable; preview retains the last admitted cursor position");
+                self.world.refuse_accuracy(
+                    "CB10c",
+                    "field window cursor PAF8 geometry unavailable; cursor position kept",
+                );
             }
         }
         if self
@@ -6334,7 +6336,7 @@ impl PlaybackSession {
                             Err(error) if recorded_normal_save => {
                                 return Err(io::Error::new(
                                     io::ErrorKind::InvalidData,
-                                    format!("recorded normal save admission failed: {error}"),
+                                    format!("recorded save failed: {error}"),
                                 ));
                             }
                             Err(error) => {
@@ -6657,9 +6659,7 @@ impl PlaybackSession {
             .iter()
             .any(|(resource, _, _)| !live.contains(resource))
         {
-            return Err(io::Error::other(
-                "map admission owner changed during host preparation",
-            ));
+            return Err(io::Error::other("map slot changed during map preparation"));
         }
         if replay {
             for record in &recorded {
@@ -6669,7 +6669,7 @@ impl PlaybackSession {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         format!(
-                            "map readiness at Run {tick} has no pending owner {}/{}",
+                            "map readiness at frame {tick}: map {}/{} not pending",
                             record.map, record.serial
                         ),
                     ));
@@ -6684,9 +6684,7 @@ impl PlaybackSession {
                     .any(|record| record.serial == resource.serial);
             match answer {
                 MapPreparation::Pending if already_ready || scheduled => {
-                    return Err(io::Error::other(
-                        "map preparation did not settle its required replay/restore boundary",
-                    ));
+                    return Err(io::Error::other("map not ready at replay or restore point"));
                 }
                 MapPreparation::Unowned if scheduled => {
                     return Err(io::Error::other("recorded map readiness has no provider"));
@@ -6965,7 +6963,7 @@ impl PlaybackSession {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "a session records inputs only while recording is on and no replay runs",
+                "input recording off or replay running",
             ));
         }
         let bgm_credits = match self.bgm_service.clone() {
@@ -7047,7 +7045,7 @@ impl PlaybackSession {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "a replay transcript installs only where its inputs begin, before any Run",
+                "replay transcript install: session not at transcript start",
             ));
         }
         if transcript.target_tick < base {
@@ -7062,7 +7060,7 @@ impl PlaybackSession {
             if boundary.tick <= previous || boundary.tick > transcript.target_tick {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "replay transcript boundaries must be strictly ordered inside the target",
+                    "replay transcript boundaries unordered or past target",
                 ));
             }
             if boundary.sound_output.is_some_and(|mode| mode > 3) {
@@ -7161,7 +7159,7 @@ impl PlaybackSession {
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "replay transcript digest does not match the session at its base",
+                    "replay transcript digest differs from session at base",
                 ));
             }
             self.finish_transcript();

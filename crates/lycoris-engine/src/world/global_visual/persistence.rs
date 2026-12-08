@@ -243,7 +243,7 @@ impl PersistenceState {
     /// records. Camera construction writes 0x61; the effect does not write it.
     pub fn compile(self, initialized: bool, tex1: u64) -> io::Result<PersistencePlan> {
         if usize::from(self.layer_count) > STORED_LAYERS || self.layer_count == 0 {
-            return Err(invalid("persistence has an invalid retained layer count"));
+            return Err(invalid("persistence has an invalid layer count"));
         }
         // Nothing is drawn while the effect is disabled.
         let sampling = if self.enabled {
@@ -371,7 +371,7 @@ impl PersistenceState {
             || words[..5].iter().any(|value| *value > 1)
             || !(1..=STORED_LAYERS as u32).contains(&words[5])
         {
-            return Err(invalid("persistence retained descriptor is malformed"));
+            return Err(invalid("persistence descriptor is malformed"));
         }
         let mut tail_rows = [None; TAIL_WORDS];
         for (row, pair) in tail_rows.iter_mut().zip(tail.chunks(2)) {

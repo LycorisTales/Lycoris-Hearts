@@ -436,7 +436,7 @@ impl World {
                     || (!owned && effect.id & 0xfff == 8)
                 {
                     return Err(std::io::Error::other(
-                        "P24 status Finish requires qualified ownership",
+                        "P24 status Finish: unsupported effect",
                     ));
                 }
                 if let Some(seed) = self.session_seed.as_mut() {

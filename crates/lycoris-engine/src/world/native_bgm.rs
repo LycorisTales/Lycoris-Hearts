@@ -87,9 +87,7 @@ impl World {
             self.audio
                 .native_bgm
                 .as_mut()
-                .ok_or_else(|| {
-                    std::io::Error::other("native bank request lost its qualified sound manager")
-                })?
+                .ok_or_else(|| std::io::Error::other("sound bank request: sound manager missing"))?
                 .stop_se_bank(bank, 0, origin)
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
             let row = (bank - 1) as usize;
@@ -185,7 +183,7 @@ impl World {
             );
         }
         let Some(order) = u32::try_from(order).ok().filter(|order| *order < u32::MAX) else {
-            self.refuse_accuracy("SC17", "native BGM request caller order exceeds its bound");
+            self.refuse_accuracy("SC17", "music request order counter overflow");
             return;
         };
         let Some(serial) = self
@@ -193,7 +191,7 @@ impl World {
             .checked_mul(1u64 << 32)
             .and_then(|tick| tick.checked_add(u64::from(order) + 1))
         else {
-            self.refuse_accuracy("SC17", "native BGM producer identity exceeds its bound");
+            self.refuse_accuracy("SC17", "music request serial overflow");
             return;
         };
         let origin = BgmOrigin {
@@ -211,7 +209,7 @@ impl World {
                 .unwrap()
                 .request_audio(kind, origin, file_read_runs);
         if let Err(error) = result {
-            self.refuse_accuracy("SC17", &format!("native BGM command dependency: {error}"));
+            self.refuse_accuracy("SC17", &format!("music request: {error}"));
         }
     }
 

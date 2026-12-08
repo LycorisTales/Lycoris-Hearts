@@ -265,7 +265,7 @@ impl World {
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    format!("unqualified battle background camera byte {offset:#x}"),
+                    format!("unknown battle background camera byte {offset:#x}"),
                 ));
             }
         }
@@ -1038,7 +1038,7 @@ impl BattleHost<'_> {
             }
             E::PublishTaskStarted(number) => {
                 if !self.world.application.publish_started(*number as u8) {
-                    return Err(io::Error::other("battle task started before its source image was admitted"));
+                    return Err(io::Error::other("battle task started before its source loaded"));
                 }
                 // As with field/title startup, the admitted source and its
                 // running owner now qualify the application task table.
@@ -1157,7 +1157,7 @@ impl BattleHost<'_> {
             E::StopWindowsForTask(task) => self.world.battle_stop_windows_for_task_with_scripts(self.assets, Some(self.interpreter), *task)?,
             E::ClearFieldPlacementLifeFlag(flag) => if *flag >= 0 { self.flag(*flag as u32, false); },
             E::ClearInitiatingPlacementLifeFlag => self.world.battle_transition.preparation.decoded.settings.field_life_flag = -1,
-            other => return Err(io::Error::new(io::ErrorKind::Unsupported, format!("battle lifecycle effect needs its concrete owner: {other:?}"))),
+            other => return Err(io::Error::new(io::ErrorKind::Unsupported, format!("unsupported battle effect: {other:?}"))),
         }
         Ok(BattleReply::Done)
     }

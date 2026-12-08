@@ -842,7 +842,7 @@ fn a_failed_overlay_step_takes_its_own_quads_back_out() {
     assert_eq!(composed.images, [image(1)]);
     let notes = presenter.notes().to_vec();
     assert_eq!(notes.len(), 1);
-    assert!(notes[0].starts_with("overlay.test: left out at tick 7: bad page;"));
+    assert!(notes[0].starts_with("overlay.test: left out at tick 7: bad page"));
     // The same step failing on a later picture is counted by the log and
     // stays one line in the notes.
     presenter.leave_overlay_step_out(&mut composed, mark, "overlay.test", 8, "bad page");
@@ -862,5 +862,5 @@ fn a_missing_camp_source_is_noted_once_and_does_not_refuse_the_picture() {
     }
     let notes = presenter.notes().to_vec();
     assert_eq!(notes.len(), 1);
-    assert!(notes[0].starts_with("overlay.test-camp: omitted at tick 5: no page;"));
+    assert!(notes[0].starts_with("overlay.test-camp: omitted at tick 5: no page"));
 }

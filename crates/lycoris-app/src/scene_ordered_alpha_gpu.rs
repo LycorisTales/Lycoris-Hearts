@@ -614,7 +614,7 @@ impl Gpu {
             )
         {
             return Err(error(
-                "ordered Alpha prototype requires a qualified DX12/Vulkan/Metal 1x/2x/4x/8x device",
+                "ordered Alpha needs DX12/Vulkan/Metal at 1x/2x/4x/8x",
             ));
         }
         let limits = device.limits();

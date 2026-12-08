@@ -204,7 +204,7 @@ pub(super) fn qualify(
     })();
     match outcome {
         Ok(module) => {
-            eprintln!("GS Alpha: framebuffer fetch qualified at {samples}x");
+            eprintln!("GS Alpha: framebuffer fetch used at {samples}x");
             Some(module)
         }
         Err(error) => {

@@ -2913,7 +2913,7 @@ impl AnalysisWindowManager {
             && facts.is_some_and(|facts| facts.row.actor.is_some() && facts.row.hp != 0)
         {
             if self.native.len() != 0x10a8 {
-                return Err(invalid("Analyze native source was not admitted"));
+                return Err(invalid("Analyze battle UI data not loaded"));
             }
             self.hint = Some(MenuWindow::new(
                 TacticsPanel::Comment,
@@ -2948,7 +2948,7 @@ impl AnalysisWindowManager {
             return self.clear(host);
         };
         if self.native.len() != 0x10a8 {
-            return Err(invalid("Analyze native source was not admitted"));
+            return Err(invalid("Analyze battle UI data not loaded"));
         }
         if !self.paused {
             host.execute(TacticsWindowCommand::Pause(true))?;

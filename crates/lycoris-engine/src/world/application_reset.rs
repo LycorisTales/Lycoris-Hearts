@@ -415,7 +415,7 @@ impl World {
                             .tick
                             .checked_mul(1u64 << 32)
                             .and_then(|tick| tick.checked_add(u64::from(order) + 1))
-                            .ok_or_else(|| io::Error::other("reset BGM origin overflow"))?;
+                            .ok_or_else(|| io::Error::other("reset music origin overflow"))?;
                         sound_step = Some(
                             owner
                                 .reset(crate::bgm_control::BgmOrigin {
@@ -600,7 +600,7 @@ impl World {
         let message = match outcome {
             camera::CameraOutcome::Applied => return,
             camera::CameraOutcome::SceneUnresolved(name) => format!(
-                "{caller} select camera selector {} cut {} names a scene node the session could not place; the system's own camera was selected, as the camera lookup does when no node matches",
+                "{caller} select camera selector {} cut {}: scene node not found; system camera selected",
                 name.selector, name.cut
             ),
             camera::CameraOutcome::Reported(diagnostic) => format!(

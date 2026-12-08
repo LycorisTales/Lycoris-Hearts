@@ -267,7 +267,7 @@ pub(crate) fn prepare_animation_bytes(
     };
     if trees.next().is_some() {
         return Err(unsupported(
-            "attach controller multi-FSS map particle animation binding untranscribed",
+            "map particle animation has more than one FSS tree",
         ));
     }
     let tree = ssf::parse(segment, super::NODE_LIMIT, super::NODE_LIMIT)?;
@@ -420,7 +420,7 @@ fn sample_pose_with_camera<'a>(
             .is_some_and(|cache| cache.retained_bytes() > 64 * 1024 * 1024)
         {
             *cache = None;
-            return Err(unsupported("map particle sampler retention exceeds 64 MiB"));
+            return Err(unsupported("map particle sampler exceeds 64 MiB"));
         }
     }
     let Some(Sampler {
@@ -918,9 +918,11 @@ fn sample_static_camera(
         let parent = node
             .parent
             .map(|parent| {
-                matrices.get(parent).copied().flatten().ok_or_else(|| {
-                    unsupported("map camera hierarchy parent has no admitted matrix")
-                })
+                matrices
+                    .get(parent)
+                    .copied()
+                    .flatten()
+                    .ok_or_else(|| unsupported("map camera hierarchy parent has no matrix"))
             })
             .transpose()?;
         matrices[index] = Some(transform::compose_node(
@@ -1172,7 +1174,7 @@ pub(crate) fn decode(
                         };
 
                         diagnostics.push(format!(
-                            "map {map} node {index} create particles: renderer {} attaches no texture (only modes 3/4/6 reach attach texture); the emitter is created and simulated and this node alone has no material",
+                            "map {map} node {index}: renderer {} attaches no texture; node has no material",
                             refusal.renderer
                         ));
                         (None, Vec::new(), fisp::LoopMode::Restart)
@@ -1226,9 +1228,7 @@ pub(crate) fn decode(
         return Ok(None);
     }
     if emitters.len() > 256 {
-        return Err(unsupported(
-            "map particle trees exceed the 256-emitter budget for one map",
-        ));
+        return Err(unsupported("map particle trees exceed 256 emitters"));
     }
     let content_digest = lycoris_core::digest::Digest::digest_hex(&package);
     let camera_hierarchy = emitters
@@ -1251,7 +1251,7 @@ pub(crate) fn decode(
     };
     if pack.retained_bytes() > 64 * 1024 * 1024 {
         return Err(unsupported(
-            "create tree particle source/material retention exceeds 64 MiB",
+            "particle tree source and materials exceed 64 MiB",
         ));
     }
     Ok(Some(Arc::new(pack)))

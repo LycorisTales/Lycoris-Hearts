@@ -142,7 +142,7 @@ impl World {
                         if self.actors.get(id).is_some() {
                             return Err(io::Error::new(
                                 io::ErrorKind::Unsupported,
-                                "life controller stopped a surviving actor; later stage suppression is unowned",
+                                "life controller stopped a surviving actor: unsupported",
                             ));
                         }
                         continue;
@@ -991,9 +991,7 @@ impl World {
             self.note_once_dynamic(
                 format!("session.ground.admission:{map:?}"),
                 "session.ground.admission",
-                format!(
-                    "map {map:?}: {fault}. The height query has no admission step; the floor follows the provider's own landscape answer"
-                ),
+                format!("map {map:?}: {fault}; floor follows provider landscape"),
                 None,
             );
         }
@@ -1745,10 +1743,19 @@ impl World {
             return Ok(());
         }
         if let Some(pack) = pack {
-            self.note_once("session.particles.authored_map_frames",
-                format!("PlaybackPolicy::particle_authored_map_frames={} (default true): the particle tree supplies initial attachment matrices, updated by map SAF set values and the particle camera-posture update before hierarchy composition. {}",
+            self.note_once(
+                "session.particles.authored_map_frames",
+                format!(
+                    "PlaybackPolicy::particle_authored_map_frames={} (default true). {}",
                     self.policy.particle_authored_map_frames,
-                    if self.policy.particle_authored_map_frames { "Using the admitted live local hierarchy." } else { "Refusing map particle installation; no identity matrix is substituted." }), None);
+                    if self.policy.particle_authored_map_frames {
+                        "Using the live local hierarchy."
+                    } else {
+                        "Refusing map particle installation; no identity matrix is substituted."
+                    }
+                ),
+                None,
+            );
             let mut particles = self.particles.clone();
             if let Some(owner) = self.install_map_particle_tree(&mut particles, pack)? {
                 self.particles = particles;

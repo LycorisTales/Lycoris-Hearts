@@ -25,7 +25,7 @@ impl World {
         let member = assets.prepared_map_sound_bank(map)?.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::Unsupported,
-                format!("map {map} member9 has no prepared native sound answer"),
+                format!("map {map} member9 sound bank not prepared"),
             )
         })?;
         if member == MapSoundBank::Absent {
@@ -38,7 +38,7 @@ impl World {
         candidate
             .native_bgm
             .as_mut()
-            .ok_or_else(|| io::Error::other("map bank load lost its native sound manager"))?
+            .ok_or_else(|| io::Error::other("map bank load: sound manager missing"))?
             .stop_se_bank(
                 8,
                 0,
@@ -63,7 +63,7 @@ impl World {
         self.audio
             .native_bgm
             .as_mut()
-            .ok_or_else(|| io::Error::other("map bank load lost its native sound manager"))?
+            .ok_or_else(|| io::Error::other("map bank load: sound manager missing"))?
             .stage_sound_bank_load(NativeBankLoad {
                 request: source.request.serial,
                 slot: source.request.slot,

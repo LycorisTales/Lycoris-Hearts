@@ -104,9 +104,7 @@ impl SettingsAudio {
             Some(
                 assets
                     .prepare_bgm_source(INITIAL_SETTINGS_BGM)?
-                    .ok_or_else(|| {
-                        io::Error::other("native initial-settings music source is unavailable")
-                    })?,
+                    .ok_or_else(|| io::Error::other("Settings music not prepared"))?,
             )
         } else {
             None
@@ -294,7 +292,7 @@ impl SettingsAudio {
         self.tick = self
             .tick
             .checked_add(1)
-            .ok_or_else(|| io::Error::other("settings audio tick overflow"))?;
+            .ok_or_else(|| io::Error::other("Settings sound frame counter overflow"))?;
         if let Some(remaining) = &mut self.close_ticks {
             *remaining = remaining.saturating_sub(1);
             if *remaining == 0 {
@@ -344,7 +342,7 @@ impl SettingsAudio {
         let control = owner
             .port()?
             .committed_control()?
-            .ok_or_else(|| io::Error::other("retained settings sound has no committed control"))?;
+            .ok_or_else(|| io::Error::other("Settings sound: no state"))?;
         Ok(control.phase == lycoris_engine::bgm_control::BgmPhase::Idle)
     }
 
@@ -375,7 +373,7 @@ impl SettingsAudio {
             if self.effects_wait_ticks >= EFFECT_DRAIN_LIMIT_TICKS {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    "settings sound effects did not finish within five seconds of menu ticks",
+                    "Settings sounds not finished after 5 s",
                 ));
             }
         }

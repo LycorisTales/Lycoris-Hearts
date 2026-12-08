@@ -226,7 +226,7 @@ fn set_held(shared: &SharedControl, held: bool) {
         match control.revision.checked_add(1) {
             Some(revision) => control.revision = revision,
             None => {
-                control.error = Some(io::Error::other("native BGM host scope serial exhausted"));
+                control.error = Some(io::Error::other("music control revision counter overflow"));
                 control.shutdown = true;
             }
         }
@@ -589,14 +589,14 @@ impl BgmBridge {
                     // the caller can still enqueue its bounded normal batch.
                     return Err(io::Error::new(
                         io::ErrorKind::WouldBlock,
-                        "native BGM predecessor retention is paused; delivery remains attached",
+                        "earlier music held: audio paused",
                     ));
                 }
                 let mut delivery = self
                     .delivery
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
-                self.detach(&mut delivery, "native BGM predecessor retention timed out")?;
+                self.detach(&mut delivery, "earlier music delivery timed out")?;
                 drop(delivery);
                 self.pump_delivery()?;
                 // Keep the asynchronous detach receipt for reconciliation.
@@ -604,7 +604,7 @@ impl BgmBridge {
                 // source credits and subsequent EE publications continue.
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
-                    "native BGM predecessor/detach retention did not finish within its bounded fence",
+                    "music delivery did not catch up",
                 ));
             }
             std::thread::sleep(Duration::from_millis(1));
@@ -626,7 +626,7 @@ impl BgmBridge {
         if let Some(pending) = pending {
             self.ack(&pending.batch, BgmBatchDisposition::DeliveryOverrun)?;
         }
-        eprintln!("native BGM physical delivery detached: {reason}; logical IOP work continues");
+        eprintln!("music output detached: {reason}");
         Ok(())
     }
 
@@ -648,7 +648,7 @@ impl BgmBridge {
                 Err(TryRecvError::Empty) => {}
                 result => {
                     if !matches!(result, Ok(Ok(()))) {
-                        eprintln!("native BGM physical detach was not acknowledged: {result:?}");
+                        eprintln!("music detach unconfirmed: {result:?}");
                     }
                     delivery.detach_completion = None;
                 }
@@ -662,13 +662,13 @@ impl BgmBridge {
                     delivery.rebind_completion = None;
                     delivery.rebind_after = None;
                     if let Some(reason) = delivery.detached.take() {
-                        eprintln!("native BGM physical delivery reattached after: {reason}");
+                        eprintln!("music output reattached after: {reason}");
                     }
                 }
                 result => {
                     delivery.rebind_completion = None;
                     delivery.rebind_after = Some(Instant::now() + REBIND_RETRY);
-                    eprintln!("native BGM physical rebind was refused: {result:?}");
+                    eprintln!("music reattach refused: {result:?}");
                 }
             }
         }
@@ -682,10 +682,7 @@ impl BgmBridge {
                 .as_ref()
                 .is_some_and(|audio| audio.bgm_delivery_overrun().is_some())
         {
-            self.detach(
-                &mut delivery,
-                "bounded native BGM delivery capacity was exceeded",
-            )?;
+            self.detach(&mut delivery, "music queue full")?;
         }
         let receipt_paused = status.frozen
             || status.in_flight
@@ -711,10 +708,7 @@ impl BgmBridge {
                         }
                     };
                     if disposition == BgmBatchDisposition::DeliveryOverrun {
-                        self.detach(
-                            &mut delivery,
-                            "native BGM consumer refused physical retention",
-                        )?;
+                        self.detach(&mut delivery, "audio output refused music")?;
                     } else {
                         let pending = delivery.pending.take().unwrap();
                         self.ack(&pending.batch, disposition)?;
@@ -723,10 +717,9 @@ impl BgmBridge {
                 Err(TryRecvError::Empty) if !pending.wait.expired() => {
                     return Ok(());
                 }
-                result => self.detach(
-                    &mut delivery,
-                    &format!("native BGM retention receipt failed: {result:?}"),
-                )?,
+                result => {
+                    self.detach(&mut delivery, &format!("music receipt failed: {result:?}"))?
+                }
             }
         }
         // The engine queue is bounded to eight batches, including empty ones.
@@ -749,7 +742,7 @@ impl BgmBridge {
                 }
                 Err(error) => self.detach(
                     &mut delivery,
-                    &format!("native BGM delivery lane refused admission: {error}"),
+                    &format!("audio output refused music: {error}"),
                 )?,
             }
         }
@@ -782,7 +775,7 @@ impl HeldService for BgmBridge {
 
     fn poll_delivery(&self) {
         if let Err(error) = self.pump_delivery() {
-            eprintln!("native BGM delivery bookkeeping failed: {error}");
+            eprintln!("music delivery failed: {error}");
         }
     }
 }
@@ -842,12 +835,12 @@ impl RetainedTitleSound {
         let state = self
             .0
             .lock()
-            .map_err(|_| io::Error::other("retained sound lock poisoned"))?;
+            .map_err(|_| io::Error::other("title sound lock poisoned"))?;
         Ok(Arc::clone(
             &state
                 .native
                 .as_ref()
-                .ok_or_else(|| io::Error::other("retained sound has stopped"))?
+                .ok_or_else(|| io::Error::other("title sound stopped"))?
                 .bridge
                 .port,
         ))
@@ -864,14 +857,12 @@ impl RetainedTitleSound {
         let mut state = self
             .0
             .lock()
-            .map_err(|_| io::Error::other("retained sound lock poisoned"))?;
+            .map_err(|_| io::Error::other("title sound lock poisoned"))?;
         if let Some(error) = &state.failure {
             return Err(io::Error::other(error.clone()));
         }
         if state.paused {
-            return Err(io::Error::other(
-                "retained title Sound Run submitted during transport pause",
-            ));
+            return Err(io::Error::other("title sound sent while paused"));
         }
         if let Some(word) = selected_clock_word {
             state.selected_clock_word = word;
@@ -880,7 +871,7 @@ impl RetainedTitleSound {
             let native = state
                 .native
                 .as_ref()
-                .ok_or_else(|| io::Error::other("retained sound has stopped"))?;
+                .ok_or_else(|| io::Error::other("title sound stopped"))?;
             if let Some(error) = native.take_error() {
                 return Err(error);
             }
@@ -904,7 +895,7 @@ impl RetainedTitleSound {
                     }
                     // Match the ordinary worker: a paused predecessor keeps
                     // its receipt while this bounded normal batch is queued.
-                    eprintln!("retained title native BGM predecessor fence: {error}");
+                    eprintln!("title sound: {error}");
                 }
                 sender.publish_with_map(&audio, map)?;
             }
@@ -928,7 +919,7 @@ impl RetainedTitleSound {
         let mut state = self
             .0
             .lock()
-            .map_err(|_| io::Error::other("retained sound lock poisoned"))?;
+            .map_err(|_| io::Error::other("title sound lock poisoned"))?;
         state.driver_running = running;
         state.driver_held = held;
         if let Some(error) = &state.failure {
@@ -942,7 +933,7 @@ impl RetainedTitleSound {
         }
         let Some(native) = state.native.as_ref() else {
             return if running || held {
-                Err(io::Error::other("retained sound has stopped"))
+                Err(io::Error::other("title sound stopped"))
             } else {
                 Ok(())
             };
@@ -962,7 +953,7 @@ impl RetainedTitleSound {
         let mut state = self
             .0
             .lock()
-            .map_err(|_| io::Error::other("retained sound lock poisoned"))?;
+            .map_err(|_| io::Error::other("title sound lock poisoned"))?;
         if let Some(error) = &state.failure {
             return Err(io::Error::other(error.clone()));
         }
@@ -972,7 +963,7 @@ impl RetainedTitleSound {
         let native = state
             .native
             .as_ref()
-            .ok_or_else(|| io::Error::other("retained sound has stopped"))?;
+            .ok_or_else(|| io::Error::other("title sound stopped"))?;
         if paused {
             native.set_running(false);
             native.set_held(false);
@@ -992,7 +983,7 @@ impl RetainedTitleSound {
         let mut state = self
             .0
             .lock()
-            .map_err(|_| io::Error::other("retained sound lock poisoned"))?;
+            .map_err(|_| io::Error::other("title sound lock poisoned"))?;
         drop(state.native.take());
         drop(state.host_work.take());
         Ok(())

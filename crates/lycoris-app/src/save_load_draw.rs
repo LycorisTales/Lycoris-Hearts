@@ -1268,7 +1268,7 @@ fn compose_inner(
                 .into(),
         );
     } else {
-        diagnostics.push("[overlay.save-load-controllers-absent] use compose_with_state for retained cursor/scrollbar/scroll rows".into());
+        diagnostics.push("[overlay.save-load-controllers-absent] use compose_with_state for cursor/scrollbar/scroll rows".into());
     }
     Ok(items.len() - start)
 }

@@ -735,7 +735,7 @@ fn take_u64(bytes: &[u8], cursor: &mut usize) -> io::Result<u64> {
 }
 fn decode_sound_output(value: u8) -> io::Result<u8> {
     if value > 3 {
-        Err(invalid("native sound output is outside config bits2..3"))
+        Err(invalid("sound output outside config bits2..3"))
     } else {
         Ok(value)
     }

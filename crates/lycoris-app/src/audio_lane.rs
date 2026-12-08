@@ -421,8 +421,7 @@ fn open_track_devices(
             .is_some_and(|recording| recording.plans[lane].is_some())
         {
             notes.push(format!(
-                "recording track {track} stays closed: {name:?} is set as its device, but both \
-                 languages' voices are not available"
+                "recording track {track} closed: device {name:?} set but its voices are unavailable"
             ));
             return None;
         }
@@ -452,8 +451,7 @@ fn open_track_devices(
             }
             Err(error) => {
                 notes.push(format!(
-                    "recording track {track} could not open {name:?}: {error}. It is still \
-                     rendered and counted, but nothing is sent to an endpoint"
+                    "recording track {track} could not open {name:?}: {error}"
                 ));
                 None
             }
@@ -742,7 +740,7 @@ fn transition_tick_origin(last: Option<u64>, first_local: u64) -> io::Result<u64
         Some(tick) => tick
             .checked_add(1)
             .and_then(|next| next.checked_sub(first_local))
-            .ok_or_else(|| io::Error::other("retained audio clock origin overflow")),
+            .ok_or_else(|| io::Error::other("audio clock origin overflow")),
     }
 }
 
@@ -878,8 +876,7 @@ impl AudioLane {
             Ok(loader) => Some(loader),
             Err(error) => {
                 notes.push(format!(
-                    "the audio asset loader thread could not start: {error}; every request names \
-                     an asset that was never read"
+                    "audio asset loader thread could not start: {error}"
                 ));
                 None
             }
@@ -914,7 +911,7 @@ impl AudioLane {
         };
         if let Some(device) = options.device.as_deref() {
             notes.push(format!(
-                "the audio output endpoint was chosen explicitly: {device:?} (audio_device / --audio-device). Otherwise the system default output device is used"
+                "audio output device chosen: {device:?} (audio_device / --audio-device)"
             ));
         }
         if let Some(recording) = &options.recording {
@@ -992,8 +989,7 @@ impl AudioLane {
                     Ok(service) => (Some(service), describe, rate, master),
                     Err(error) => {
                         notes.push(format!(
-                            "the audio service could not start on the shared output: {error}; \
-                             picture selection stays on the wall clock"
+                            "audio service could not start on shared output: {error}"
                         ));
                         (None, "none".to_owned(), 0, false)
                     }
@@ -1001,8 +997,7 @@ impl AudioLane {
             }
             Err(error) => {
                 notes.push(format!(
-                    "the shared media output could not create an event route: {error}; picture \
-                     selection stays on the wall clock"
+                    "shared media output could not create event route: {error}"
                 ));
                 (None, "none".to_owned(), 0, false)
             }
@@ -1089,9 +1084,7 @@ impl AudioLane {
         if let Some(link) = &self.link {
             let stats = link.stats();
             if stats.closed {
-                return Err(io::Error::other(
-                    "retained audio publication stream is closed",
-                ));
+                return Err(io::Error::other("audio stream closed"));
             }
             self.tick_origin =
                 transition_tick_origin(link.last_submitted_tick(), first_local_tick)?;
@@ -1162,8 +1155,7 @@ impl AudioLane {
         if let Some(owner) = self.retained_title_sound.take()
             && let Err(error) = owner.stop()
         {
-            self.notes
-                .push(format!("retained native sound stop failed: {error}"));
+            self.notes.push(format!("title sound stop failed: {error}"));
         }
     }
 
@@ -1696,7 +1688,7 @@ impl AudioControl {
                 cut.ee_tick = cut
                     .ee_tick
                     .checked_add(self.tick_origin)
-                    .ok_or_else(|| io::Error::other("native BGM restored cut overflow"))?;
+                    .ok_or_else(|| io::Error::other("restored music tick overflow"))?;
                 Ok::<_, io::Error>((attachment, cut))
             })
             .transpose()?;
@@ -1738,7 +1730,7 @@ impl AudioControl {
         cut.ee_tick = cut
             .ee_tick
             .checked_add(self.tick_origin)
-            .ok_or_else(|| io::Error::other("native BGM delivery cut overflow"))?;
+            .ok_or_else(|| io::Error::other("music detach tick overflow"))?;
         self.control.detach_bgm_delivery(bgm_attachment, cut)
     }
 
@@ -1752,7 +1744,7 @@ impl AudioControl {
             ee_tick: rebind
                 .ee_tick
                 .checked_add(self.tick_origin)
-                .ok_or_else(|| io::Error::other("native BGM rebind cut overflow"))?,
+                .ok_or_else(|| io::Error::other("music reattach tick overflow"))?,
             service_serial: rebind.service_serial,
             span_serial: rebind.span_serial,
         };

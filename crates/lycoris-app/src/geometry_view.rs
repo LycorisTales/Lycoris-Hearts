@@ -1095,10 +1095,7 @@ impl GeometryView {
         };
         crate::fault_log::report(
             "picture.effect-skipped",
-            &format!(
-                "picture.effect-skipped: {picture}{effect}: {error}; this picture is drawn \
-                 without the effect"
-            ),
+            &format!("picture.effect-skipped: {picture}{effect}: {error}"),
         );
     }
     /// Make the persistence filter's target ready and find where it is drawn: its
@@ -2701,7 +2698,7 @@ impl GeometryView {
             let boundary = persistence_at.unwrap_or(after_end);
             if boundary < after_start || boundary > after_end {
                 return Err(io::Error::other(
-                    "native persistence boundary falls outside the post-shadow, pre-filter scene span",
+                    "persistence boundary outside post-shadow, pre-filter scene span",
                 ));
             }
             Some((
@@ -3903,12 +3900,12 @@ fn collect_batch_volumes<'a>(
         for index in group {
             let phase = retained
                 .get(*index)
-                .ok_or_else(|| io::Error::other("shadow phase index is outside retained plan"))?;
+                .ok_or_else(|| io::Error::other("shadow phase index outside plan"))?;
             if let Some(key) = phase.volume {
                 members.push(
                     volumes
                         .get(key)
-                        .ok_or_else(|| io::Error::other("retained shadow volume went missing"))?,
+                        .ok_or_else(|| io::Error::other("shadow volume missing"))?,
                 );
             }
         }
@@ -3932,7 +3929,7 @@ fn collect_batches<'a>(
         }
         let first = retained
             .get(group[0])
-            .ok_or_else(|| io::Error::other("native shadow phase has no retained state"))?;
+            .ok_or_else(|| io::Error::other("shadow phase has no state"))?;
         batches.push(crate::shadow_pass::SceneBatch {
             volumes: members.as_slice(),
             rgb: first.rgb,

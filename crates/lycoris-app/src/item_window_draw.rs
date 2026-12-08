@@ -543,7 +543,7 @@ pub fn lay_camp_card_for_display_pooled(
                     Some(parsed) => parsed.simple_page_dropping([0, 0], style, &metrics, &dropped),
                     None => {
                         notes.push(format!(
-                            "[overlay.camp-window-packet-unresolved] {} object {} wants camp                              message {} packet {}, which this session could not read",
+                            "[overlay.camp-window-packet-unresolved] {} object {}: camp message {} packet {} unreadable",
                             art.class,
                             object.object,
                             law::CAMP_MESSAGE_DATA,
@@ -1131,7 +1131,7 @@ pub fn draw_camp_card(
                 ));
             }
             None => diagnostics.push(format!(
-                "[overlay.camp-window-icon-unresolved] chara-parameter kind 5 has no record for item {}, so set item icon has no tile and none is invented",
+                "[overlay.camp-window-icon-unresolved] chara-parameter kind 5 has no record for item {}",
                 card.item
             )),
         }

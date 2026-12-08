@@ -186,7 +186,7 @@ impl<'a> BattleFormationHost<'a> {
     }
     fn query_actor(&self) -> io::Result<ActorId> {
         self.query_actor
-            .ok_or_else(|| invalid("formation terrain query has no live actor incarnation"))
+            .ok_or_else(|| invalid("formation terrain query has no actor"))
     }
     fn dispatch_action(
         &mut self,

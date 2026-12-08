@@ -2035,7 +2035,7 @@ fn draw_item_use(
         let facts = card
             .presentation
             .as_ref()
-            .ok_or_else(|| io::Error::other("Camp Use retained card facts are absent"))?;
+            .ok_or_else(|| io::Error::other("Camp Use card facts absent"))?;
         let plate = card.window.pose();
         let mut suppressed = vec![3, 5, 6, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 20];
         if !facts.leader {

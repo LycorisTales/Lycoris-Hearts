@@ -92,7 +92,7 @@ impl BattleInArtwork {
         ) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "battle-entry mask is only available for the USA and Japan releases",
+                "battle-entry mask needs USA or Japan release",
             ));
         }
         Ok(Self {

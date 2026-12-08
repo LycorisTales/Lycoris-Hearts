@@ -430,7 +430,7 @@ pub fn attach_owner(
             _ => false,
         };
         if !same {
-            return Err(invalid("restored/retained RBAD source identity differs"));
+            return Err(invalid("RBAD source differs from recorded owner"));
         }
         return Ok(());
     }
@@ -477,9 +477,7 @@ pub fn primary_owner_mut<'a>(
         return if slot.status & 0x2040 == 0 {
             Ok(None)
         } else {
-            Err(invalid(
-                "attached primary RBAD has no retained resource lineage",
-            ))
+            Err(invalid("attached primary background slot has no resource"))
         };
     };
     if let Some(owner) = owners.get(&resource.serial) {
@@ -721,9 +719,7 @@ impl super::World {
         };
         let prepared = assets
             .prepared_background_rbad(resource.map)?
-            .ok_or_else(|| {
-                unsupported("AttachData_Main requires prepared immutable member1 RBAD metadata")
-            })?;
+            .ok_or_else(|| unsupported("AttachData_Main: member1 RBAD not prepared"))?;
         attach_owner(&mut self.map.background_globals, resource, &prepared)?;
         if setting_map_reset {
             self.map
@@ -839,9 +835,7 @@ impl super::World {
             return Ok(());
         };
         let Some(phases) = self.map.environment_phases()? else {
-            return Err(unsupported(
-                "displayed background has no attached retained phase owner",
-            ));
+            return Err(unsupported("displayed background has no phase owner"));
         };
         let owner = self.map.primary_background_owner()?.unwrap();
         assets
