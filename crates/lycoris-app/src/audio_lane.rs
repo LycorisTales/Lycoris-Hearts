@@ -1123,6 +1123,21 @@ impl AudioLane {
         self.retained_title_sound = owner;
     }
 
+    /// Give a host menu's own lane the game sound service. False when the
+    /// source has none.
+    pub(crate) fn start_menu_sound(
+        &mut self,
+        assets: &mut dyn lycoris_engine::world::EventAssets,
+    ) -> io::Result<bool> {
+        let Some(port) = assets.bgm_service_port()? else {
+            return Ok(false);
+        };
+        let native =
+            crate::bgm_bridge::NativeBgm::attach(port, self.sender(), self.control_handle())?;
+        self.retained_title_sound = Some(crate::bgm_bridge::RetainedTitleSound::new(native, 0)?);
+        Ok(true)
+    }
+
     /// Title/menu records use the retained title owner when this lane came from Reset.
     pub(crate) fn publish_title_sound(
         &self,

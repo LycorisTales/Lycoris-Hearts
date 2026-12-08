@@ -172,7 +172,31 @@ impl SettingsAudio {
             // intact. Attaching another ordinary event lane would replace it.
             AudioLane::attach_menu_source_to_output(source, &menu_options, 0, media)
         };
-        Self::with_lane(lane, new_game, source)
+        let mut audio = Self::with_lane(lane, new_game, source);
+        if let Err(error) = audio.start_menu_sound() {
+            eprintln!("settings.audio stage=menu-sound error={error}");
+        }
+        audio
+    }
+
+    /// Run this menu's own lane on the game sound service, as the title's
+    /// lane does. A source without one keeps the lane as it is.
+    fn start_menu_sound(&mut self) -> io::Result<()> {
+        use lycoris_engine::world::EventAssets;
+        let (mut assets, _, _) = lycoris_session_assets::SourceAssets::open(&self.source)?;
+        let music = if self.new_game {
+            assets.prepare_bgm_source(INITIAL_SETTINGS_BGM)?
+        } else {
+            None
+        };
+        if self.new_game && music.is_none() {
+            return Ok(());
+        }
+        if self.lane.start_menu_sound(&mut assets)? {
+            self.prepared_title_music = music;
+            self.assets = Some(assets);
+        }
+        Ok(())
     }
 
     pub fn queue(&mut self, sound: MenuSound) {

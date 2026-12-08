@@ -111,9 +111,14 @@ impl TitleLoadMenu {
         options: &crate::audio_lane::AudioOptions,
         output: crate::media_output::MediaOutputClient,
     ) {
-        self.audio = Some(crate::audio_lane::AudioLane::attach_source_to_output(
-            path, options, 0, output,
-        ));
+        let mut lane =
+            crate::audio_lane::AudioLane::attach_source_to_output(path, options, 0, output);
+        let started = lycoris_session_assets::SourceAssets::open(path)
+            .and_then(|(mut assets, _, _)| lane.start_menu_sound(&mut assets));
+        if let Err(error) = started {
+            eprintln!("title-load.audio menu sound error={error}");
+        }
+        self.audio = Some(lane);
     }
     pub fn attach_retained_audio(
         &mut self,
