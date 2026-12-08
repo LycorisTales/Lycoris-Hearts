@@ -95,7 +95,7 @@ impl ResultsPresentationHost for Panels {
 
 fn framed(world: &mut World) -> io::Result<()> {
     // Every exit member aliases one bounded PAF in this in-memory archive.
-    // The adapter must resolve real admitted members rather than inventing a
+    // The adapter must resolve real loaded members rather than inventing a
     // fallback animation when FrameOut is dispatched without EventAssets.
     let mut archive = b"Kods".to_vec();
     archive.extend_from_slice(&0x110u32.to_le_bytes());
@@ -414,7 +414,7 @@ fn results_leave_an_empty_technique_slot_without_a_name() -> io::Result<()> {
     results_technique_text(&mut TechniqueSlots, 1, 0, &[1, 2], &mut text)?;
     assert!(text.contains_key(&(TECHNIQUE_TEXT_BASE + 1)));
     assert!(!text.contains_key(&(TECHNIQUE_TEXT_BASE + 2)));
-    // An archive that is not admitted yet stays a host error.
+    // An archive that is not loaded yet stays a host error.
     assert!(results_technique_text(&mut NoSources, 1, 0, &[1], &mut BTreeMap::new()).is_err());
     Ok(())
 }

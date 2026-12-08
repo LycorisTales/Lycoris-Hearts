@@ -1,6 +1,6 @@
 use super::{AiFault, AiFaultKind, AiResult, ComThinkEngine, ComThinkHost};
 
-/// Register type 3 means uninitialised. Bits are retained verbatim so
+/// Register type 3 means uninitialised. Bits are kept verbatim so
 /// clone/digest preserve signed zero, float bits, and bit-write arithmetic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AiRegister {

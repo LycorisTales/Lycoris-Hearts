@@ -81,7 +81,7 @@ impl ApcLimits {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ApcAddEffect {
     pub id: u32,
-    /// Retained as a word; the effect type determines its eventual interpretation.
+    /// Kept as a word; the effect type decides how it is read.
     pub value: u32,
 }
 
@@ -234,7 +234,7 @@ impl ApcGroup {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ApcRevengeData {
-    /// Authored bytes retained; init does not match these against a tag.
+    /// Authored bytes kept as stored; init does not match these against a tag.
     pub keys: [u8; 3],
     pub rates: [u8; 13],
 }

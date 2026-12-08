@@ -1482,7 +1482,7 @@ fn draw_details(
 
 /// Draw the source plates and the current eight-row viewport. Row names come
 /// from parameter kind 6, quantities from the live personal inventory, and a
-/// conditionally admitted detail child from other-data 3's item-description RMF.
+/// conditionally shown detail child from other-data 3's item-description RMF.
 #[allow(clippy::too_many_arguments)]
 pub fn draw(
     items: &mut Vec<OverlayItem>,
@@ -2841,7 +2841,7 @@ pub fn draw_book_pooled(
     let before = items.len();
     let mut sequence = 0x1B00;
     // The book is one picture, not a repeating texture, and only the book
-    // draws: in Fit to window the sides are black (decision 8), and so is
+    // draws: in Fit to window the sides are black, and so is
     // whatever of the frame the book leaves uncovered. 1000 is its panels'
     // depth; the backdrop goes behind them.
     camp_menu_draw::push_side_bars(items, 1000, &mut sequence);

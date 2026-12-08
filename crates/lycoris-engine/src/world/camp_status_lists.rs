@@ -464,11 +464,11 @@ impl World {
         let before = stats(&seed.state)?;
         // The displayed skill effect uses the flags' 3-bit rank, unclamped.
         let rank = bits(&interpreter.flags, 1800 + 3 * u32::from(skill - 1), 3);
-        // The stat delta is after - before with only the old/candidate effects
+        // The stat delta is after - before with only the old/previewed effects
         // exchanged, then HP is restored. Keep the state callbacks in an
         // isolated copy so browsing cannot clamp live HP or replace skill
         // bytes. The random stream is not restored, though: disarm, display
-        // the candidate, disarm and display the original skill all run on the
+        // the previewed skill, disarm and display the original skill all run on the
         // live stream, and the special effect draws random numbers in its
         // battle arms. Those draws advance the real stream.
         let after = if interpreter.flags.get(220) {

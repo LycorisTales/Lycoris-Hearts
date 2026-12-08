@@ -119,8 +119,8 @@ fn shared_attach_sub_tail_uses_retained_member_and_never_late_reinstalls() -> io
             );
         }
         assert_eq!(source.reads, usize::from(present));
-        // Even clearing the old edge marker must not reactivate legacy
-        // provider admission for a source-owned actor.
+        // Even clearing the old edge marker must not make the provider read
+        // again for an actor whose loaded source is already installed.
         world.actors.get_mut(id).unwrap().animation.sub_attached_for = None;
         world
             .animation

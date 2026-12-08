@@ -308,7 +308,7 @@ impl World {
                     );
                 }
                 if character != 0 {
-                    // The load's admission result is ignored, then the
+                    // The load's accept/refuse result is ignored, then the
                     // selector is stored. Preserve that refusal behavior.
                     self.model_resources.load_model(
                         Key {

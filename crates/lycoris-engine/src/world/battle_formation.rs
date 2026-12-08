@@ -1307,7 +1307,7 @@ impl World {
     }
     /// The manager's start: delete tactics, withdraw every matching source
     /// modifier, then set the action's formation bits. The immutable overlay
-    /// slice is already admitted for battle; this edge performs no source I/O.
+    /// slice is already loaded for battle; this edge performs no source I/O.
     fn battle_initialize_formation_member(
         &mut self,
         runtime: &mut BattleFormationRuntime<'_>,

@@ -157,7 +157,7 @@ fn feedback_tiles_grow_with_the_target_so_screen_wide_triangles_share_a_layer() 
     assert_eq!(feedback_tile_pixels([1920, 1080]), 128.0);
     assert_eq!(feedback_tile_pixels([3840, 2160]), 256.0);
     // The upper and lower halves of a 2160-line picture do not overlap: one
-    // layer, where 64-pixel tiles made each a barrier with its own layer.
+    // layer, where 64-pixel tiles would give each its own layer.
     let halves = [
         boxed_coverage([0.0, 0.0], [3840.0, 1080.0]),
         boxed_coverage([0.0, 1080.0], [3840.0, 2160.0]),

@@ -332,11 +332,11 @@ pub struct Presenter {
     persistence_draw: Option<crate::picture_media::PreparedStamp>,
     staged_persistence_draw: Option<crate::picture_media::PersistenceDrawMediaState>,
     /// Host AA advances only at accepted ordinary picture boundaries. A
-    /// speculative lookahead submit never changes these retained pixels.
+    /// speculative lookahead submit never changes these kept pixels.
     host_aa: Option<crate::host_aa_pass::HostAaPass>,
     host_aa_draw: Option<crate::picture_media::PreparedStamp>,
-    /// A due predecessor waiting for its asynchronous overlay inputs. Its
-    /// original set remains owned here; successors cannot overtake it.
+    /// An earlier due picture waiting for its asynchronous overlay inputs. Its
+    /// original set stays held here; later pictures cannot overtake it.
     native_waiting: Option<crate::playback::RetainedPicture>,
     sampler_reset_pending: bool,
     /// A game reset to the title retires scene/process owners, while the AA
@@ -356,7 +356,7 @@ pub struct Presenter {
     /// ([`Self::mark_unseen`]); never swaps.
     unseen: u64,
     uploaded_tick: Option<u64>,
-    /// Camera admission of the committed display image, not a staged packet.
+    /// Whether the committed display image uses the game camera, not a staged packet's.
     uploaded_native_camera: bool,
     /// The aspect the committed display image was drawn for (its packet's
     /// live wide-display bit), not a staged packet's.
@@ -369,10 +369,10 @@ pub struct Presenter {
     /// is drawn. Held rather than rebuilt per frame: only a new upload or a
     /// camera-dependent plane re-prepares it.
     shadows: Option<crate::map_view::MapShadows>,
-    /// The retained-volume statistics of the last shadowed picture.
+    /// The kept-volume statistics of the last shadowed picture.
     shadow_volume_stats: Option<crate::shadow_volume::VolumeCacheStats>,
     /// Inspector counts of the last canonically promoted shadow plan. The
-    /// retained `shadows` plan may already belong to one staged successor.
+    /// kept `shadows` plan may already belong to the next staged picture.
     reported_map_shadows: Option<(usize, usize, (usize, usize))>,
     /// The last map a picture was drawn on, for the report.
     map: Option<String>,
@@ -408,7 +408,7 @@ pub struct Presenter {
     uploaded_map_hidden: Vec<(usize, u32)>,
     /// The last picture's actor accounting, for the report.
     last_actors: (usize, usize),
-    /// Pictures observed, and how many kept their predecessor's layout.
+    /// Pictures observed, and how many kept the previous picture's layout.
     pictures: u64,
     layout_reuses: u64,
     /// A layout whose upload failed. Retrying it every frame would turn one
@@ -427,7 +427,7 @@ pub struct Presenter {
     /// rendered nothing. They are not swaps.
     unrendered: u64,
     epoch: u64,
-    /// New runtime selected without a GPU handle. Hide its predecessor now;
+    /// New runtime selected without a GPU handle. Hide the previous one now;
     /// the next presentation pass frees the native texture before collecting.
     runtime_reset_pending: bool,
     state: PresentationState,
@@ -480,12 +480,12 @@ struct RewriteTotals {
     /// placement inside one layout generation. Each becomes a full rebuild.
     refused: u64,
     /// Attachments whose pose-independent VIF unpack was served from the
-    /// retained one, and attachments a rewrite had to unpack. `model::prepare`'s
+    /// kept one, and attachments a rewrite had to unpack. `model::prepare`'s
     /// decode is not a function of the pose, so a hit here is one decode of a
     /// package's records that a picture did not repeat.
     unpack_hits: u64,
     unpack_misses: u64,
-    /// Bytes the retained unpacks held at the last rewrite, over every package
+    /// Bytes the kept unpacks held at the last rewrite, over every package
     /// of the uploaded scene. It is a level, not a total, so it is the last
     /// value rather than a sum.
     unpack_bytes: usize,
@@ -586,7 +586,7 @@ struct StagedEffects {
 impl DeferredPresentation {
     fn capture(presenter: &Presenter) -> Self {
         // These lists are hard-capped (MAX_NOTES/MAX_SPANS). Lookahead never
-        // clones the unbounded joined-window sample rows; only the bounded
+        // clones the unbounded per-tick window sample rows; only the bounded
         // report state that submit may change is hidden until promotion.
         Self {
             state: presenter.state.clone(),
@@ -644,9 +644,9 @@ impl DeferredPresentation {
     }
 }
 
-/// Retained joined-window rows.
+/// Per-tick window rows kept.
 const MAX_ROWS: usize = 32_768;
-/// Retained notes.
+/// Notes kept.
 const MAX_NOTES: usize = 64;
 
 const CDB_WIDTH: i16 = 640;
@@ -1176,8 +1176,8 @@ impl Presenter {
     }
 
     /// Begin reporting for a new runtime, preserving inspection settings.
-    /// Seeks deliberately do not call this: their earlier measurements remain
-    /// evidence for the same run. GPU ownership is retired at the next sync.
+    /// Seeks deliberately do not call this: their earlier measurements still
+    /// belong to the same run. GPU ownership is retired at the next sync.
     pub fn reset_measurements(&mut self) {
         self.runtime_reset_pending = true;
         self.sampler_reset_pending = false;
@@ -1413,7 +1413,7 @@ impl Presenter {
     }
     /// The prepared volumes, selected casters and attached `RLF2` groups of the
     /// uploaded scene's shadow pass, when a map is drawn.
-    /// What the retained shadow-volume set did for the last shadowed picture:
+    /// What the kept shadow-volume set did for the last shadowed picture:
     /// buffers reused, rewritten, grown, allocated, evicted, the batches the
     /// disjoint grouping produced and the vertex bytes held.
     #[must_use]
@@ -1560,7 +1560,7 @@ impl Presenter {
             .saturating_add(u64::from(stats.relaid_out));
         totals.unpack_hits = totals.unpack_hits.saturating_add(stats.unpack_hits);
         totals.unpack_misses = totals.unpack_misses.saturating_add(stats.unpack_misses);
-        // A level, not a total: what the retained unpacks hold right now.
+        // A level, not a total: what the kept unpacks hold right now.
         totals.unpack_bytes = stats.unpack_bytes;
         self.last_rewrite = Some(stats);
     }
@@ -1571,7 +1571,7 @@ impl Presenter {
     /// is on the GPU must still be allocated: a freed page's address could
     /// otherwise be handed to a different page and read as "unchanged". This is
     /// the reason the presenter holds them; it never reads a track. Package
-    /// allocation identity likewise keys retained materials across layouts.
+    /// allocation identity likewise keys kept materials across layouts.
     fn pin_pages(&mut self, resolved: &[&crate::playback::ScenePlacement]) {
         self.uploaded_pages.clear();
         self.uploaded_packages.clear();
@@ -1680,7 +1680,7 @@ impl Presenter {
     /// Retire the picture waiting for a paint when the window cannot be
     /// painted (hidden or minimised), so the next due picture can be taken.
     /// Returns its tick. It is counted apart from swaps, redraws and the
-    /// joined rows, and the next real swap starts a fresh interval rather
+    /// per-tick rows, and the next real swap starts a fresh interval rather
     /// than measuring the hidden span.
     pub fn mark_unseen(&mut self) -> Option<u64> {
         if self.texture().is_none() {
@@ -1719,7 +1719,7 @@ impl Presenter {
         }
     }
 
-    /// Compile title overlay and captured-image pipelines during host admission.
+    /// Compile title overlay and captured-image pipelines before the first picture.
     /// Call after the initial packet establishes this presenter's epoch; a
     /// later runtime retirement explicitly releases these resources.
     pub(crate) fn prepare_title_resources(&mut self, render: &RenderState) -> Result<(), String> {
@@ -2217,8 +2217,8 @@ impl Presenter {
                     }
                     let StagedPicture { ahead, history, .. } = staged;
                     self.rewind_effects(render, history.effects);
-                    // AheadPacket's guard returns the lease to its originating
-                    // runtime, which may differ from this current slot.
+                    // AheadPacket's guard returns the packet to the runtime
+                    // that produced it, which may differ from this current slot.
                     drop(ahead);
                 }
                 return false;
@@ -2393,8 +2393,8 @@ impl Presenter {
             reason: "Preparing map-name text for the exact picture".to_owned(),
         };
         if packet.ordered_presentation {
-            // Re-publishing appends behind an already queued successor. Keep
-            // the selected predecessor and its original recycling guard until
+            // Re-publishing appends behind an already queued later picture. Keep
+            // the selected earlier picture and its original recycling guard until
             // its inputs arrive, without adding a queue position or frame set.
             self.native_waiting = Some(crate::playback::RetainedPicture::new(
                 packet,
@@ -2563,8 +2563,8 @@ impl Presenter {
     ///
     /// The headless `--play` path has no swap chain, so "presentation" is the
     /// packet transition itself. Everything a report reads — the four tick-tagged
-    /// counters, the redraw counter, the interval samples and the joined window
-    /// — is produced by the **same** code as the windowed path, so the two
+    /// counters, the redraw counter, the interval samples and the per-tick window
+    /// — is produced by the same code as the windowed path, so the two
     /// cannot report different numbers for the same events. Only
     /// [`Stage::UploadSubmit`] is absent, and an unmeasured stage never passes
     /// a budget.
@@ -4497,8 +4497,8 @@ impl Presenter {
             )
             .map_err(|error| error.to_string())?;
             // DoF pipelines are expensive to compile cold. Build their
-            // target-bound pass while the first-picture admission hold still
-            // owns the clock, rather than on the first active camera after
+            // target-bound pass while the first-picture hold still
+            // stops the clock, rather than on the first active camera after
             // audio has started. The environment switch is process-wide; the
             // interactive toggle is deliberately not a construction gate, so
             // turning the filter on later cannot introduce a live
@@ -4620,7 +4620,7 @@ fn push_span(spans: &mut Vec<(u64, u64)>, tick: u64) {
     }
 }
 
-/// Retained window spans. A long event opens and closes its window hundreds of
+/// Window spans kept. A long event opens and closes its window hundreds of
 /// times and the presenter shows only some of the ticks in between, so the spans
 /// are many and short; the cap keeps the report bounded, and the four counters
 /// beside it — not the list — are the complete figures.
@@ -4648,8 +4648,8 @@ fn empty_picture_is_pending(packet: &FramePacket) -> bool {
             .any(|placement| placement.visible && placement.package.is_none())
 }
 
-/// Retain an uploaded field only when this picture needs no scene-owned
-/// passes. Disabled persistence is not painted; its retained history and
+/// Keep an uploaded field only when this picture needs no scene-owned
+/// passes. Disabled persistence is not painted; its kept history and
 /// accepted-picture stamp need no scene draw.
 fn clear_only_picture(packet: &FramePacket, no_visible_actors: bool, focus_filter: bool) -> bool {
     no_visible_actors

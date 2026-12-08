@@ -18,7 +18,7 @@ pub struct DeviceMetadata {
 }
 
 /// Listener processing applied to PCM after it leaves the queue. It changes
-/// neither source playback, completion fences nor the endpoint clock.
+/// neither source playback, drain deadlines nor the endpoint clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ListenerSettings {
     pub enabled: bool,
@@ -156,8 +156,8 @@ impl ListenerControl {
         self.mix.store(gains.encode(), Ordering::Release);
     }
 
-    /// Share listener preferences while retaining each physical queue's PCM
-    /// provenance (a paused movie and a menu SE lane can coexist).
+    /// Share listener preferences while keeping each queue's own PCM kind
+    /// (a paused movie and a menu SE lane can coexist).
     pub fn fork_pcm_stage(&self, streamed_pcm: bool) -> Self {
         Self {
             settings: Arc::clone(&self.settings),
@@ -788,11 +788,11 @@ impl OutputDevice {
     }
 
     /// Wait off callback until stream.now reaches the first EOF sample's
-    /// predicted playback fence. This does not measure physical speaker output.
+    /// predicted playback time. This does not measure physical speaker output.
     /// The stream must remain running; pause/drop only after success. Invalidation
     /// interrupts the wait, including before a callback observes the new session.
     /// An EOF marker exactly beyond a full callback can be observed in the next
-    /// callback; its fence conservatively includes that callback boundary.
+    /// callback; its deadline conservatively includes that callback boundary.
     pub fn wait_for_drain(&self, generation: Generation, timeout: Duration) -> io::Result<()> {
         let started = Instant::now();
         loop {
@@ -807,7 +807,7 @@ impl OutputDevice {
             }
             match self.stats.drain_fence.read(generation.value()) {
                 Some(Ok(deadline)) if self.stream.now().as_nanos() >= u128::from(deadline) => {
-                    // Fence reads and transport invalidation can race. Recheck
+                    // Deadline reads and transport invalidation can race. Recheck
                     // before the success linearization point.
                     if self.generation.current() == generation {
                         self.stats

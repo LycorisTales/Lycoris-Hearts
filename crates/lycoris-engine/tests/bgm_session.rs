@@ -1,5 +1,5 @@
-//! Session transaction regressions using an idle, explicitly qualified owner.
-//! Source decoding and readiness have separate actual-asset fixtures.
+//! Session transaction tests using an idle music service.
+//! Music decoding and readiness have separate tests on real game data.
 use crate::common;
 use lycoris_core::GameBuild;
 use lycoris_engine::{

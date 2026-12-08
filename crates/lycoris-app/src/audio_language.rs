@@ -34,7 +34,7 @@ pub enum AudioLanguage {
     Japanese,
 }
 
-/// Coverage for admitted game movie requests. The USA-exclusive attract
+/// Coverage for supported game movie requests. The USA-exclusive attract
 /// montage has an inseparable, unmapped foreground and no Japanese asset;
 /// omitting that optional request avoids inventing a translated soundtrack.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -476,7 +476,7 @@ pub fn policy_for_primary_source(
 }
 
 /// Validate metadata, every required alias, bounded SEQW containers and body
-/// extents. File names are never language evidence. Run this on a preparation
+/// extents. File names never decide the language. Run this on a preparation
 /// worker; source access is deliberately absent from draw/audio callbacks.
 pub fn validate_alternate_source(
     active: &Path,
@@ -564,7 +564,7 @@ pub fn validate_alternate_source(
         &alternate_index,
         &mut coverage,
     )?;
-    // The ending movies' SAC bodies are entirely authored BGM. The other admitted
+    // The ending movies' SAC bodies are entirely authored BGM. The other supported
     // movie soundtracks match across releases. The exclusive USA title
     // montage's unmapped foreground is handled by a declared request policy,
     // never by presenting its original soundtrack as Japanese speech.

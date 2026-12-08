@@ -1,5 +1,5 @@
-//! Pure BGM control of the sound and sound-manager owners. Source work is receipt-owned;
-//! neither an endpoint nor elapsed EE Runs can manufacture played readiness.
+//! BGM control of the sound and sound-manager state. Music counts as ready only once the
+//! sound service confirms it; neither an endpoint nor elapsed EE Runs can mark it ready.
 
 use crate::bgm_source::{BgmBoundary, BgmBoundaryKind, BgmToken};
 use crate::camera_runtime::r5900;
@@ -9,8 +9,8 @@ pub const MUSIC_COUNT: u32 = 134;
 pub const MUSIC_DISK_BASE: u32 = 41;
 pub const MUSIC_MASTER_VOLUME: i32 = 0x4000;
 /// Playing an in-memory buffer stores 30000 as the manager music word and
-/// queue entry. A push retains it, and a pop's task 7 would index the music
-/// list with it, so a pop of retained on-memory music stays refused.
+/// queue entry. A push keeps it, and a pop's task 7 would index the music
+/// list with it, so a pop of kept on-memory music stays refused.
 pub const ON_MEMORY_MUSIC_WORD: u32 = 30000;
 pub const PLAYBACK_RAMP_TARGET: i32 = 127;
 pub const PLAYBACK_RAMP_DIVISOR: i32 = 128;
@@ -82,8 +82,8 @@ pub enum OnMemoryFile {
 }
 
 impl OnMemoryFile {
-    /// The `--playtest` note for an on-memory music whose file the port cannot
-    /// play as a stream; None for a stream or for a load that fails in the game.
+    /// The `--playtest` note for an on-memory music whose file cannot be
+    /// played as a stream; None for a stream or for a load that fails in the game.
     pub fn playtest_note(&self, music: u32) -> Option<String> {
         match self {
             Self::Stream { .. } | Self::LoadFails { .. } => None,
@@ -139,8 +139,8 @@ pub fn music_volume_register(volume: i32, master: i32) -> i32 {
 
 /// The selected world clock counter is read as an unsigned word. The -1
 /// result outside both strict windows is a sentinel: idle leaves the register
-/// alone, while an accepted phase-6 play uses full volume. The sound owner
-/// retains no sampled clock/factor; the world clock owns it.
+/// alone, while an accepted phase-6 play uses full volume. The sound state
+/// keeps no sampled clock or factor; the world clock holds it.
 pub fn music_world_clock_factor(selected_clock_word: u32) -> f32 {
     let minute = (selected_clock_word % crate::world::clock::DAY_TICKS as u32)
         / crate::world::clock::MINUTE_TICKS as u32;
@@ -336,8 +336,8 @@ pub struct QualifiedBgmInit {
     pub prepared_capacity: u8,
 }
 impl QualifiedBgmInit {
-    /// Shape of the USA build's qualified sound-manager init payload; source/catalog
-    /// qualification is a separate provider admission, not implied here.
+    /// Shape of the USA build's sound-manager init payload. Whether the music source
+    /// and catalog are supported is checked separately, not implied here.
     pub fn usa_small_ring(manager_disabled: bool) -> Self {
         Self {
             version: 1,
@@ -367,7 +367,7 @@ pub enum BgmSourceCommand {
     Play {
         token: BgmToken,
         music: u32,
-        /// Legacy name for the play request's fade-in duration, not a byte seek.
+        /// The play request's fade-in duration despite its name, not a byte seek.
         start_offset: u32,
         resume: bool,
         /// Fade duration to target 127: zero reaches full level on the
@@ -517,8 +517,8 @@ pub struct BgmRetainedSelection {
     pub source: u32,
 }
 
-/// An immutable-source preparation completion, not an admitted IOP lifetime.
-/// A superseded pending selector still owns this exact callback until it arrives.
+/// Completion of preparing a music source; it does not mean the IOP is playing it.
+/// A superseded pending selector still waits for this exact callback.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmPreparationCallback {
     pub token: BgmToken,
@@ -1054,7 +1054,7 @@ impl BgmController {
         // The game repeatedly writes the one pending record before phase 6 can
         // accept it. Volume/fade/flag2 updates do not replace its source bytes.
         // Recreating this token on each equivalent Play loses the actual
-        // preparation callback before Sound can use it and starves admission.
+        // preparation callback before Sound can use it, so the music never starts.
         let same_source = self.state.pending.is_some_and(|current| {
             current.bank == pending.bank
                 && current.music == pending.music
@@ -1205,7 +1205,7 @@ impl BgmController {
         if !ramp.running() {
             return Ok(());
         }
-        // Preserve the established portable ramp arithmetic; endpoint at the
+        // Keep the existing ramp arithmetic; the endpoint at the
         // old elapsed value is emitted before its negative retirement marker.
         let value = if ramp.duration == 0.0 {
             ramp.to
@@ -1303,7 +1303,7 @@ impl BgmController {
                     // An on-memory pending replaces the bank's file object
                     // and loads the music's file id (41+music within the music
                     // list; past it, on_memory_file). For a stream the
-                    // source's prepared receipt is that load's completion.
+                    // source's prepared confirmation is that load's completion.
                     self.ensure_pending()?;
                     self.state.phase = BgmPhase::AwaitFile;
                 } else {
@@ -1472,7 +1472,7 @@ impl BgmController {
             .and_then(|index| self.state.manager.slots.get(index))
     }
     /// `on_memory` is the in-memory buffer play: it has no busy, music range
-    /// or queued-admission guard, queues task 8 (the in-memory play) under
+    /// or unanswered-play guard, queues task 8 (the in-memory play) under
     /// music word 30000, and leaves the played/query words untouched.
     fn manager_play(
         &mut self,
@@ -1547,8 +1547,8 @@ impl BgmController {
             pending.music
         };
         // The pending record's word reaches the IOP play request as the
-        // sound driver's fade-in duration. Preserve the legacy field
-        // name/word in checkpoints and journals.
+        // sound driver's fade-in duration. Checkpoints and journals keep the
+        // field's start_offset name and word.
         self.state.manager.start_offset = if resume { 60 } else { pending.field_0c };
         self.state.manager.task = if resume {
             7
@@ -1821,8 +1821,8 @@ impl BgmController {
         let mut candidate = self.clone();
         candidate.state.last_boundary = candidate.state.last_boundary.with_ee_tick(origin.tick);
         candidate.state.last_boundary.kind = BgmBoundaryKind::Command;
-        // The sound reset ignores the stop's result. With a queued play not
-        // yet admitted (unmatched counts) the stop only runs Main(0) and
+        // The sound reset ignores the stop's result. With a queued play the
+        // IOP has not answered yet (unmatched counts) the stop only runs Main(0) and
         // returns 0: the slot survives and the reset goes on. The next
         // replacing play or pop stops it (manager_play).
         candidate.manager_stop(-1, 0, origin)?;
@@ -1864,9 +1864,9 @@ impl BgmController {
     pub fn observe(&mut self, receipts: &[BgmReceipt]) -> Result<(), BgmReceiptError> {
         self.observe_with_scope(receipts, None)
     }
-    /// Consume source receipts at this Run's already-admitted joined cut.
-    /// Receipt lineage stays unchanged; only commands newly emitted by an EE
-    /// callback (such as a pending Stop after Play) belong to this consumer.
+    /// Read sound confirmations for this Run's frame, which the service has finished.
+    /// The confirmations keep their origin; only commands newly emitted by an EE
+    /// callback (such as a pending Stop after Play) belong to this frame.
     pub(crate) fn observe_in_run(
         &mut self,
         receipts: &[BgmReceipt],
@@ -2103,8 +2103,8 @@ impl BgmController {
                 slot.handle = Some(*handle);
                 self.state.manager.last_handle = *handle;
                 self.state.manager.admitted_count += 1;
-                // The admitted count increments even for a nonpositive
-                // reply. Liveness still needs the actual source disposition.
+                // `admitted_count` counts the IOP's play replies, even a
+                // nonpositive one. Whether the music plays still needs its own reply.
             }
             BgmReceiptKind::Liveness { playing } => {
                 if let Some(index) = slot_index {

@@ -73,8 +73,8 @@ pub fn registers_before_with_initial(
                 20
             }
             0x4a => 4 + (if num == 0 { 256 } else { num }) * 8,
-            // DIRECT length is IMM (quadwords), not NUM. Do not copy the legacy
-            // scanner's NUM-based skip, which can walk into GIF payload as VIF.
+            // DIRECT length is IMM (quadwords), not NUM. A NUM-based skip would
+            // walk into the GIF payload as VIF.
             0x50 | 0x51 => 4 + (if imm == 0 { 65536 } else { imm as usize }) * 16,
             0x01 => {
                 state.cycle = Some(imm);

@@ -158,7 +158,7 @@ impl World {
         owner: ActorId,
         effect: ActorId,
     ) -> io::Result<()> {
-        // The cure always removes the retained filter, even when the owner is
+        // The cure always removes the kept filter, even when the owner is
         // no longer the controlled hero at cure time.
         self.battle_myopia_clear(owner);
         let hero = self
@@ -189,7 +189,7 @@ impl World {
         };
         // The constructor edits only the particles its handler holds, and
         // finds P_mosaicbreak01 by name, skipping the box setup when it is
-        // absent. A handler with no tree (absent, or refused by this port's
+        // absent. A handler with no tree (absent, or refused by the
         // decoder/budget, already noted at install) finds nothing and edits
         // nothing; the task is still registered, so the cure never stops the
         // frame.

@@ -38,9 +38,9 @@ pub struct PredecodeLimits {
 
 /// The loader shares one budget across every package and map it holds,
 /// including the neighbouring maps it preloads (Jack's house alone names ~17,
-/// ~35 M pixels). At 16 M pixels the neighbours used it up at field entry, and
-/// the field's own textures, and maps entered later, were decoded on the
-/// presentation thread (37 ms on a GTX 970 PC, 55 ms on an M1). Retained bytes
+/// ~35 M pixels). A 16 M pixel budget is used up by the neighbours at field
+/// entry, leaving the field's own textures, and maps entered later, to decode
+/// on the presentation thread, which stalls it. Kept bytes
 /// count toward the 512 MiB package cache, which still bounds the whole.
 impl Default for PredecodeLimits {
     fn default() -> Self {
@@ -939,7 +939,7 @@ impl PreparedMaterials {
         }
     }
 
-    /// An empty source all of whose retained bytes count as upscaled
+    /// An empty source all of whose kept bytes count as upscaled
     /// pictures', for the loader's tests.
     #[cfg(test)]
     pub(crate) fn empty_upscaled(source: PreparedMaterialSource) -> Self {
@@ -953,7 +953,7 @@ impl PreparedMaterials {
     pub fn empty_retained_bytes() -> usize {
         size_of::<Self>() + 2 * size_of::<usize>()
     }
-    /// What this source holds against the loader's cache: its retained
+    /// What this source holds against the loader's cache: its kept
     /// bytes, and the second holding of each upscaled picture for the GPU.
     /// The same figure for as long as the source is prepared. (`follows`
     /// appears later and is in neither figure.)
@@ -1492,7 +1492,7 @@ impl PreparedMaterials {
     }
 
     /// Build each decoded image's mip chain in reference order while the
-    /// retained bytes stay within `max_bytes`; an image left without one
+    /// kept bytes stay within `max_bytes`; an image left without one
     /// builds it at upload.
     fn attach_mip_chains(
         &mut self,

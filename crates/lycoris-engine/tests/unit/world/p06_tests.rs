@@ -53,8 +53,8 @@ fn opcode41_admits_in_priority_then_number_order_before_next_command() -> io::Re
     ] {
         admit(&mut world, n, p, m);
     }
-    // Same function run: admit, then delete the newly admitted person 9. Deferred
-    // Actors-phase admission would miss this delete and leave person 9 alive.
+    // Same function run: 0x41 places the persons, then 0x21 deletes person 9. Placing
+    // them later in the Actors phase would miss this delete and leave person 9 alive.
     let payload = evd(&[
         header(0x41, 0, 0, true),
         header(0x21, 2, 1, false),

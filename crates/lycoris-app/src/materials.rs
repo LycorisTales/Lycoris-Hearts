@@ -14,7 +14,7 @@ mod decode;
 pub use decode::{PredecodeLimits, PreparedMaterialSource, PreparedMaterials};
 pub(crate) use decode::{bake_image, cached_upscale_pixels};
 
-/// The GS texture filter this path uses everywhere, frozen by D004.
+/// The GS texture filter this path uses everywhere.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum TextureFilter {
     #[default]
@@ -347,7 +347,7 @@ pub struct PackageIdentity {
 }
 
 impl PackageIdentity {
-    /// `address (package N, content 0x窶ｦ)`, the phrase every report uses.
+    /// `address (package N, content 0x…)`, the phrase every report uses.
     #[must_use]
     pub fn summary(&self) -> String {
         format!(
@@ -444,11 +444,11 @@ fn probe_cloud_material_upload(
 ///
 /// A neutral bind is used in its place, and the reference is named here so the
 /// reduced-effects report can say which one. Drawing neutral without this entry
-/// would be the silent reduction the M2 rule forbids.
+/// would hide the missing texture.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnresolvedReference {
-    /// The package that names it. Carrying the identity 窶・rather than an index
-    /// namespaced across packages 窶・is what lets a multi-package report say
+    /// The package that names it. Carrying the identity — rather than an index
+    /// namespaced across packages — is what lets a multi-package report say
     /// *which* package's segment 3 could not be resolved.
     pub package: PackageIdentity,
     /// Segment index of the FPS that names it, in that package's own chain.
@@ -920,7 +920,7 @@ pub struct MaterialLibrary {
     packages: BTreeMap<PackageId, PackageIdentity>,
     next_package: u32,
     /// `(package, segment, reference, address mode)` to bind index, so one FPS
-    /// decoding the same reference twice uploads it once 窶・and so two packages
+    /// decoding the same reference twice uploads it once — and so two packages
     /// whose local segment indices and stored references happen to agree do
     /// **not** share one image.
     cache: BTreeMap<SlotKey, usize>,
@@ -1174,7 +1174,7 @@ impl MaterialLibrary {
             return excluded("camera_scroll");
         }
         // palette_pixels also retains every ordinary static decode, so its
-        // presence is not evidence of an animated owner. Inspect cache keys.
+        // presence does not mean an animated texture uses it. Inspect cache keys.
         let animated = self.animated.values().any(|(_, bound)| *bound == index)
             || self
                 .cache
@@ -1557,9 +1557,9 @@ impl MaterialLibrary {
     ///
     /// [`Self::retain_packages`] cannot do this: a particle image belongs to a
     /// `MapParticlePack`, which has no [`PackageId`] and is addressed by the
-    /// source's own SHA-256. So the two run together 窶・packages first, then
+    /// source's own SHA-256. So the two run together — packages first, then
     /// this with the digests of the sources the replacement's particle content
-    /// pinned 窶・and between them every live slot is named exactly once. A slot
+    /// pinned — and between them every live slot is named exactly once. A slot
     /// freed here is refunded and reusable like any other; one still named by
     /// `particle_cache` is not.
     pub fn retain_particle_sources(&mut self, keep: &std::collections::BTreeSet<String>) {
@@ -1614,7 +1614,7 @@ impl MaterialLibrary {
 
     /// Bind index for one slot of one draw header.
     ///
-    /// Returns 0 窶・the neutral image 窶・when the reference does not resolve, and
+    /// Returns 0 — the neutral image — when the reference does not resolve, and
     /// records why in [`Self::unresolved`]. `Ok(0)` therefore means "drawn
     /// neutral and reported", never "drawn neutral and forgotten".
     pub fn resolve(
@@ -1791,7 +1791,7 @@ impl MaterialLibrary {
         Ok(index)
     }
 
-    /// A Tail material is an admitted FIS. Decode faults must retain
+    /// A Tail material is an accepted FIS. Decode faults must keep
     /// that failure instead of replacing the authored strip with a neutral
     /// texture (the inspection particle path's separate reporting policy).
     pub fn resolve_tail(
@@ -2624,7 +2624,7 @@ impl MaterialLibrary {
             .ok_or_else(|| "decoded texture pixel budget exceeded".to_owned())?;
         Ok(image)
     }
-    /// Upload one decoded image as `Rgba8Unorm`. Never an `窶ｦSrgb` format: the
+    /// Upload one decoded image as `Rgba8Unorm`. Never an `…Srgb` format: the
     /// framebuffer arithmetic is integer GS space and a transfer function
     /// would silently move every measured ratio.
     ///
@@ -3026,7 +3026,7 @@ pub fn record_colours_posed_into(
 }
 
 /// Rates precede the RGBA modifier, with the byte quantization of the posed
-/// unpack between them. Both full and retained shading start with raw bytes.
+/// unpack between them. Both full and kept shading start with raw bytes.
 pub fn quantise_posed_colour(
     stored: [u8; 4],
     scale: Option<[f32; 4]>,

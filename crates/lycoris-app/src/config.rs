@@ -15,7 +15,7 @@ use std::{
     sync::OnceLock,
 };
 
-/// Entries retained. The list is a convenience, not a session record.
+/// Entries kept. The list is a convenience, not a session record.
 pub const MAX_ENTRIES: usize = 8;
 /// Refuse an oversized or absurd config file rather than allocating for it.
 const MAX_FILE_BYTES: u64 = 64 * 1024;

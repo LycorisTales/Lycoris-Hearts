@@ -84,7 +84,7 @@ fn private_magic_and_pending_motion_are_owned_by_world_digest_and_checkpoint() -
     );
     checkpoint.restore(&mut world)?;
     assert_eq!(digest(&world, &interpreter)?, before);
-    // Exact automatic-fall request shape retained before Motion.Process.
+    // Exact automatic-fall request shape held pending before Motion.Process.
     world
         .battle
         .plugins

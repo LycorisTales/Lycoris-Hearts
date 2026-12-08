@@ -88,7 +88,7 @@ fn per_entry_targets_and_channel_order_survive_checkpoint() {
     pose.prepare(1).unwrap();
     pose.set_name(0, b"mesh");
     // The merged row has only the final RGB and alpha. Individual native
-    // calls still address different retained objects.
+    // calls still address different stored objects.
     let row = pose.row_mut(0).unwrap();
     row.colour_rate = [0.7, 0.8, 0.9, 0.5];
     row.colour_rate_written = true;

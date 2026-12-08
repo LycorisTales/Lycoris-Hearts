@@ -375,8 +375,8 @@ impl World {
             manager.resume_time = resume_time;
             self.battle.presentation.results = Some(manager);
             self.battle_request_results_sources();
-            // Window init requests the face archive. Admission remains at
-            // prepare_battle_sources, before the next frame.
+            // Window init requests the face archive. prepare_battle_sources
+            // loads it before the next frame.
             self.battle.sources.face_icons_requested = true;
             self.window_list_changed();
             return Ok(self.messages.obi_window_result);
@@ -494,7 +494,7 @@ impl World {
                 manager.admit_ailment_icons(tables.battle_window_native.clone())?;
                 manager.finish_loading(self.battle.acquisition.experience as i32)?;
                 self.battle.sources.loaded_parameter_kinds.insert(5);
-                // The face icons have retained the prepared pictures; the file
+                // The face icons have kept the prepared pictures; the file
                 // object is released here rather than at FrameIn.
                 self.battle.sources.face_icons_requested = false;
                 self.battle.sources.released_data_files.insert(0xb8);
@@ -569,7 +569,7 @@ impl World {
 /// The technique names the results page attaches, one per learned weapon. An
 /// empty slot (the lookup answers 0, or no record matches) gives the window no
 /// technique message and the results screen carries on; the name is left out.
-/// An archive that is not admitted yet stays a host error.
+/// An archive that is not loaded yet stays a host error.
 fn results_technique_text(
     assets: &mut dyn EventAssets,
     hero: u16,

@@ -90,7 +90,7 @@ fn rejected_main_admission_does_not_fetch_or_mutate_private_script() -> io::Resu
         assert_eq!(world.actors.get(id).unwrap().animation.script, before);
         assert_eq!(assets.0, 0);
     }
-    // An otherwise admitted character still needs animation's own handler.
+    // A character that passes every other gate still needs animation's own handler.
     run(&mut world, &mut assets, &mut interpreter, id, 1.0)?;
     assert_eq!(assets.0, 0);
     world.actors.get_mut(id).unwrap().anim.set_data_attached();

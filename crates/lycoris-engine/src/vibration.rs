@@ -1,5 +1,5 @@
-//! The vibration player's retained logic; host output is a separate selected-device owner.
-//! Qualified finite f32 inputs, decoded immutable attachments, pad port zero.
+//! The vibration player's game-side logic; host output goes to a separately selected device.
+//! Checked finite f32 inputs, decoded immutable attachments, pad port zero.
 use lycoris_core::digest::Digest;
 use std::{io, sync::Arc};
 
@@ -413,7 +413,7 @@ impl VibrationRuntime {
         Ok(true)
     }
 
-    /// Source resolution already occurred through actual retained owners.
+    /// The source was already resolved through the actual kept data.
     pub fn command81(
         &mut self,
         descriptor: VibDescriptor,
@@ -461,7 +461,7 @@ impl VibrationRuntime {
         }
     }
 
-    /// Finite work admission: failure publishes no partial motor or cursor state.
+    /// Runs on a copy: failure publishes no partial motor or cursor state.
     pub fn run(&mut self, sync: f32) -> io::Result<Vec<MotorWrite>> {
         let mut candidate = self.clone();
         let writes = candidate.run_inner(sync, MAX_RECORDS_PER_RUN)?;
@@ -555,7 +555,7 @@ impl VibrationRuntime {
             })
     }
 
-    /// Only retained game-state fields; host identity/errors/requests are excluded.
+    /// Only kept game-state fields; host identity/errors/requests are excluded.
     pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
         word(0x5649_4231);
         let p = &self.player;
@@ -651,7 +651,7 @@ impl VibrationRuntime {
 
 fn qualified_unsigned_clock(value: f32) -> io::Result<u32> {
     // The game's unsigned conversion has an additional large-value path.
-    // Until separately qualified, admit only finite nonnegative signed-range clocks.
+    // That path is not implemented; accept only finite nonnegative signed-range clocks.
     if value.is_finite() && (0.0..2_147_483_648.0).contains(&value) {
         Ok(value as u32)
     } else {

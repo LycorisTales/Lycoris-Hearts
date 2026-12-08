@@ -84,8 +84,8 @@ impl<'a> EncodedStream<'a> {
         })
     }
 
-    /// Rebind a qualified portable cursor. Full frame-boundary qualification is
-    /// performed by work::PreparedSource, without a hidden per-frame scan here.
+    /// Restore a portable cursor. Only the range is checked here; work::PreparedSource
+    /// checks that the cursor sits on a frame boundary.
     pub fn restore_cursor(&mut self, cursor: StreamCursor) -> io::Result<()> {
         let position = cursor.offset as usize;
         if position > self.input.len() {
@@ -151,7 +151,8 @@ impl<'a> EncodedStream<'a> {
     /// A callback error preserves the cursor and recovery state. `None` means
     /// a checksum-verified final frame was decoded or skipped previously.
     /// Incomplete files report NeedMore; this borrowed stream cannot refill itself.
-    /// Retained damage consumes zero bytes: callers must stop/retry explicitly.
+    /// Damage that consumes zero bytes leaves the cursor in place: callers must
+    /// stop or retry explicitly.
     pub fn process_next<T>(
         &mut self,
         recovery: &mut recovery::Recovery,

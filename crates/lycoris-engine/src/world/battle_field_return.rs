@@ -259,7 +259,7 @@ impl World {
                         // In this same update, the initiating placement's life
                         // flag goes through the life-flag setter after a list-1
                         // result, and resets unless the settings lock bit holds
-                        // it. A retained runtime holds the same word.
+                        // it. A stored runtime holds the same word.
                         let setup = &mut self.battle_transition.preparation.decoded;
                         let flag = setup.settings.field_life_flag;
                         if flag != -1 {

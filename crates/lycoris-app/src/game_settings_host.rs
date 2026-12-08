@@ -573,7 +573,7 @@ impl Game {
             .and_then(|runtime| runtime.game_status().native_vibration)
             .or(new_game.then_some(false));
         let vibration_available = self.native_vibration_available() || new_game;
-        // New Game edits the title's live config: a retained one after a
+        // New Game edits the title's live config: a kept one after a
         // reset, otherwise the zeroed boot config.
         let native_battle_camera_mode = self
             .runtime
@@ -612,7 +612,7 @@ impl Game {
         }
         self.settings_session = Some(session);
         self.settings_return_verified = false;
-        // Transfer before modal Pause can pause the retained title owner.
+        // Transfer before modal Pause can pause the kept title audio.
         let title_audio = (caller == SettingsCaller::NewGame)
             .then(|| self.retained_title_audio.take())
             .flatten()
@@ -1112,7 +1112,7 @@ impl Game {
         {
             // A session opened outside Camp (the verification entry) has no
             // Camp request. Queue the same config write as a replayable
-            // Sync input and wait for its epoch-qualified acceptance.
+            // Sync input and wait until it is accepted in the current epoch.
             if self.settings_completion.is_some() {
                 return;
             }

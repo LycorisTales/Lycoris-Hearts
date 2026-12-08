@@ -51,7 +51,7 @@ pub fn normalize3(vector: [f32; 3]) -> io::Result<[f32; 3]> {
 }
 
 /// The per-light fields the shading matrices read, beside the rate and
-/// eligibility `lycoris_assets::lights::PreparedLight` already owns.
+/// manager flags `lycoris_assets::lights::PreparedLight` already holds.
 ///
 /// A slice of these must be parallel to the `PreparedLight` slice passed to
 /// `lights::prepare_object`, because [`SelectedLight::index`] indexes the
@@ -367,7 +367,7 @@ impl LightState {
             // record answers once. A record that trips any of them is re-shaded
             // by `shade_block_reference`, so the error, its message and the
             // completed prefix are still the per-vertex walk's; a record that
-            // trips none — every record this port has ever shaded — is byte for
+            // trips none — every record shaded so far — is byte for
             // byte what the per-vertex form produced, because not one
             // arithmetic operand, operation or order changed.
             if finite(normals.iter().copied().flatten(), "nonfinite vertex normal").is_err() {
@@ -557,7 +557,7 @@ pub const LIGHT_COLOUR_CHANNEL_TYPES: [i16; 3] = [0x33, 0x34, 0x35];
 
 pub const LIGHT_COLOUR_LANE_CHANNEL_TYPES: [i16; 2] = [0x36, 0x37];
 
-/// Whether one file channel type id writes a light field this port models.
+/// Whether one file channel type id writes a light field modelled here.
 #[must_use]
 pub fn light_channel_type(type_id: i16) -> bool {
     LIGHT_INTENSITY_CHANNEL_TYPES.contains(&type_id)

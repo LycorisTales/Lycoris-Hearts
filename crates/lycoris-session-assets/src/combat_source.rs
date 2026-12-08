@@ -1,6 +1,6 @@
-//! Combat source admission belongs to the host preparation boundary. Cached
-//! tables/programs contain no source handle; Run and checkpoint restore retain
-//! immutable Arcs and mutable combat cursors remain in the engine.
+//! Combat source data is loaded during host preparation. Cached
+//! tables/programs contain no source handle; Run and checkpoint restore keep
+//! immutable Arcs, and mutable combat cursors stay in the engine.
 
 use crate::embedded;
 use lycoris_assets::{
@@ -210,8 +210,8 @@ fn decode_single_block(bytes: Vec<u8>, limit: usize) -> io::Result<Vec<u8>> {
     }
 }
 
-/// Exact OtherData4 member 2 admission. The existing OtherData field accessor
-/// performs fresh reads, so this boundary retains the decoded member once.
+/// Loads OtherData4 member 2. The OtherData field accessor reads afresh each
+/// time, so this keeps the decoded member once.
 fn results_skill_names(source: &dyn AssetSource) -> io::Result<Arc<[u8]>> {
     use lycoris_formats::kods::Kods;
     const LIMIT: usize = 16 * 1024 * 1024;
@@ -260,7 +260,7 @@ fn results_skill_names(source: &dyn AssetSource) -> io::Result<Arc<[u8]>> {
     Ok(Arc::from(names))
 }
 
-/// `Ok(None)`: the archive is not admitted yet (a host condition). An empty
+/// `Ok(None)`: the archive is not loaded yet (a host condition). An empty
 /// technique slot (`select_slot` answers `None`: no data, or no record
 /// matches) comes back as the error `camp_technique::is_empty_slot`
 /// recognises, so the results page can carry on without the name.
@@ -320,9 +320,10 @@ fn attack_slots(prepared: &PreparedAttackParameters) -> io::Result<Vec<Option<Ar
     Ok(slots)
 }
 
-/// Provenance hashes the exact successful source reads with their overlay
-/// addresses. It includes APC source bytes, holes and aliases in the original
-/// Kods table, avoiding a reconstruction from parsed floats or invented IDs.
+/// Hashes the exact successful source reads with their overlay addresses, to
+/// identify where the tables came from. It includes APC source bytes, holes and
+/// aliases in the original Kods table, avoiding a reconstruction from parsed
+/// floats or invented IDs.
 struct ReadProof<'a> {
     source: &'a dyn AssetSource,
     hash: RefCell<Digest>,
@@ -393,8 +394,8 @@ impl crate::SourceAssets {
         if let Some(archive) = technique_archive {
             self.technique_archive = Some(archive);
         }
-        // Existing field/script accessors now share the admitted immutable
-        // bytes and experience thresholds instead of issuing later reads.
+        // Field/script accessors share the loaded immutable bytes and
+        // experience thresholds instead of issuing later reads.
         self.item_parameters = Some(Some(tables.item_parameters.clone()));
         self.experience_growth = Some(tables.experience_growth.clone());
         self.party_experience_thresholds = Some(self.combat_source.experience_thresholds.clone());
@@ -446,7 +447,7 @@ impl crate::SourceAssets {
         Ok(())
     }
 
-    /// Pure inspection of an admitted snapshot; this never prepares or reads.
+    /// Pure inspection of a loaded snapshot; this never prepares or reads.
     pub fn cached_battle_tables(&self) -> Option<Arc<BattleSourceTables>> {
         self.combat_source.tables.clone()
     }

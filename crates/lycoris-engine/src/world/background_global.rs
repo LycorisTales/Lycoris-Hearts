@@ -1,5 +1,5 @@
-//! Primary raw-RBAD state, background command 0x4C results and source-qualified
-//! phases. This module never prepares sources or substitutes displayed-map identity.
+//! Primary raw-RBAD state, background command 0x4C results and phases read
+//! from the source. This module never prepares sources or substitutes displayed-map identity.
 
 #[cfg(test)]
 mod world_integration_tests {
@@ -36,7 +36,7 @@ mod world_integration_tests {
             _: bool,
         ) -> io::Result<()> {
             // Explicit synthetic no-flare/controller fixture. Actual SAF output
-            // qualification lives in the SourceAssets/render fixture gates.
+            // is checked in the SourceAssets/render fixture gates.
             self.seen.push(phases);
             Ok(())
         }
@@ -255,7 +255,7 @@ pub const MAX_BACKGROUND_GLOBAL_OWNERS: usize = 4;
 
 // Explicit facts for tests whose entire synthetic map catalog contains no
 // RBAD/SAF/environment sources. Unknown and production providers never invoke
-// this fixture macro and retain the EventAssets admission/refusal defaults.
+// this fixture macro and keep the EventAssets accept/refuse defaults.
 #[cfg(test)]
 macro_rules! empty_controller_fixture {
     () => {
@@ -414,7 +414,7 @@ impl BackgroundGlobalOwner {
 }
 
 /// Invoke only after a successful main map attachment.
-/// Existing serial state is retained, including raw scratch and detached phase.
+/// Existing serial state is kept, including raw scratch and detached phase.
 pub fn attach_owner(
     owners: &mut BTreeMap<u64, BackgroundGlobalOwner>,
     resource: MapResource,
@@ -500,8 +500,8 @@ pub struct GlobalWritePlan {
 }
 
 /// Runs background command 0x4C. Selected words are in 2/4/8 order, including
-/// unsigned low/high halves. Qualification runs against the entire plan before
-/// any selected mutation.
+/// unsigned low/high halves. The entire plan is checked before any selected
+/// word is written.
 pub fn command_4c(
     owner: Option<&mut BackgroundGlobalOwner>,
     command: &DecodedCommand,
@@ -584,7 +584,7 @@ impl EnvironmentPhases {
         ] {
             word(value.to_bits());
         }
-        // Qualified finite frames keep their existing digest words. A quiet
+        // Finite evaluated frames keep their existing digest words. A quiet
         // NaN bit pattern is an unambiguous tag, never an evaluated frame.
         word(self.fog_colour_controls.map_or(0x7fc0_0000, f32::to_bits));
     }

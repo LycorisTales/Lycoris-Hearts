@@ -213,7 +213,7 @@ impl IsoSource {
             .map_err(|e| invalid(format!("TOC index {index}: {e}")))?;
             entries.insert(DiskIndex(index as u32), extent);
         }
-        // Unlike legacy indices(), enumeration includes the readable synthesized TOC.
+        // Enumeration includes the readable synthesized TOC as index 0.
         entries.insert(DiskIndex(0), toc_extent);
         opened_revision.validate()?;
         Ok(Self {

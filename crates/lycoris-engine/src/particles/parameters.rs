@@ -469,7 +469,7 @@ impl Inherit {
 }
 
 /// Birth attenuation installed when the particles are created.
-/// Source flags are retained even when the channel gate skips both setters.
+/// Source flags are kept even when the channel gate skips both setters.
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ColourAttenuation {

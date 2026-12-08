@@ -1,8 +1,8 @@
-//! EE sound administration and the source-owned IOP sound-work boundary.
+//! EE sound administration and the IOP sound work handed to the sound service.
 //!
 //! The sound manager's sync checks sixty EE administration rows, independently
 //! of the sequence driver's forty-eight sequence slots. Completion comes from
-//! an admitted IOP query, never from a length estimate or an EE frame counter.
+//! an answered IOP query, never from a length estimate or an EE frame counter.
 use crate::{
     bgm_service::BgmClockCredit,
     world::audio::{SeParams, SpatialVolume},
@@ -114,7 +114,7 @@ pub struct NativeVocalBank {
     pub programs: Arc<[u16]>,
 }
 
-// Admission metadata is public and must be checked on every use. Only the
+// Sound bank metadata is public and must be checked on every use. Only the
 // actual SHA of one immutable allocation is reusable. A strong Arc pins both
 // its identity and bytes; Arc::make_mut must detach before changing them.
 // This process-local cache is not sound work and never enters a checkpoint.
@@ -195,7 +195,7 @@ impl BankContentHashCache {
             return sha256;
         }
         // A miss always reads the actual bytes, never the caller's claimed
-        // identity. Keep large first-admission hashing outside the mutex.
+        // identity. Keep hashing a large bank the first time outside the mutex.
         let sha256 = lycoris_formats::sac::work::hash(bytes);
         #[cfg(test)]
         self.computed
@@ -210,7 +210,7 @@ impl BankContentHashCache {
 static BANK_CONTENT_HASHES: BankContentHashCache = BankContentHashCache::new();
 
 /// Actual content SHA for one immutable bank allocation. This does not
-/// validate an admission's claimed identity, metadata, source or profile.
+/// validate a sound bank's claimed identity, metadata, source or profile.
 pub fn bank_content_sha256(bytes: &Arc<Vec<u8>>) -> [u8; 32] {
     BANK_CONTENT_HASHES.hash(bytes)
 }
@@ -220,7 +220,7 @@ impl NativeSoundBankAdmission {
     /// The sound-data lookup fails both when no slot has the alias and when
     /// the slot's size is zero, and the SE play then returns -1 before any
     /// sound-manager call: no driver RPC, no handle, nothing sounds. The
-    /// admission carries that answer so the queued Play can retire silently.
+    /// sound bank carries that answer so the queued Play can retire silently.
     pub fn absent(slot: i32, kind: u8, alias: u32) -> Self {
         let bytes: Arc<Vec<u8>> = Arc::new(Vec::new());
         Self {
@@ -301,7 +301,7 @@ pub struct NativeSePlay {
 }
 
 /// Exact immutable source for a sound-data load. Preparation alone does not
-/// retire the bank-readiness queue; an admitted source credit must select it.
+/// retire the bank-readiness queue; an accepted clock step must select it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeBankLoad {
     pub request: u64,
@@ -338,7 +338,7 @@ pub struct NativeBankTransfer {
     pub stage: u8,
 }
 
-/// Writes actually made to SPU2 by the sound driver and libsd, at an admitted
+/// Writes actually made to SPU2 by the sound driver and libsd, at an accepted
 /// IOP wake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum NativeReverbWrite {
@@ -385,7 +385,7 @@ pub enum NativeSoundCommand {
         fade: u16,
     },
     Spatial(SpatialVolume),
-    /// Source playing-state request: at most fifteen actual admitted rows.
+    /// Source playing-state request: at most fifteen actual rows.
     Query {
         request: u64,
         rows: Vec<(u64, i32)>,
@@ -429,7 +429,7 @@ pub enum NativeSoundReceipt {
         request: u64,
         ready: bool,
     },
-    /// Qualified body/selection completion, not an elapsed SIF DMA estimate.
+    /// Completion of the checked bank body and selection, not an elapsed SIF DMA estimate.
     LoadBank {
         request: u64,
         slot: i32,
@@ -557,20 +557,20 @@ pub struct NativeSoundBankRecovery {
 }
 
 /// Immutable checkpoint of the audio crate's sequence, sound and voice driver.
-/// Advancing clones its numeric state and consumes an existing clock credit;
+/// Advancing clones its state and consumes an existing clock credit;
 /// mutable provider caches and devices cannot influence this result.
 /// Folded words must never change after construction: the BGM service names a
-/// sealed owner by its Arc and does not re-hash it.
+/// sealed state by its Arc and does not re-hash it.
 pub trait NativeSoundWork: fmt::Debug + Send + Sync {
     fn profile(&self) -> &NativeSoundProfile;
     fn iop_frame(&self) -> u64;
     fn bank_prepared(&self, request: NativeSePlay) -> bool;
-    /// Bank-readiness commands can arrive on held credits before immutable bank
-    /// preparation. Their original identity remains a joined source demand.
+    /// Bank-readiness commands can arrive on held credits before the bank is
+    /// prepared. Each stays a pending bank demand with its original identity.
     fn pending_bank_load_demands(&self) -> Vec<NativeBankLoad> {
         Vec::new()
     }
-    /// Retained Play RPCs whose immutable source bank has not been admitted.
+    /// Kept Play RPCs whose immutable source bank has not been bound yet.
     /// Preparing a bank does not advance a voice, callback, or IOP clock.
     fn pending_bank_demands(&self) -> Vec<NativeSePlay> {
         Vec::new()
@@ -620,17 +620,17 @@ pub trait NativeSoundWork: fmt::Debug + Send + Sync {
 pub struct SeAdminRow {
     pub admin: u64,
     pub native_index: u32,
-    /// Actual physical bank byte the SE info returns, distinct from packed identity.
+    /// Actual bank byte the SE info returns, distinct from the packed identity.
     pub bank: i32,
-    /// Retained binding identity until the actual completion query retires this row.
+    /// Binding identity, kept until the actual completion query retires this row.
     pub spatial_token: Option<u64>,
     pub packed: u32,
     pub handle: Option<i32>,
     /// Stop requested before the asynchronous Play callback.
     pub stop_pending: bool,
     pub stop_fade: u16,
-    /// The administration row's push flag; Push/Pop are per started
-    /// incarnation.
+    /// The administration row's push flag; Push/Pop apply per started
+    /// instance.
     pub pushed: bool,
     /// The clip is still being read; nothing has been sent to the sound
     /// driver.
@@ -740,8 +740,8 @@ impl NativeSoundControl {
         Ok(true)
     }
     /// Task 4 clears only after the exact bank-readiness source retires.
-    /// The portable source service supplies that completion at a credited
-    /// binding boundary; this does not claim physical SIF transfer timing.
+    /// The sound service supplies that completion at a clock step that binds
+    /// banks; this does not model SIF transfer timing.
     pub fn sync_bank_load(&mut self, manager_task: &mut u8) -> Vec<NativeSoundCommand> {
         let Some(transfer) = self.bank_transfer.as_mut() else {
             return Vec::new();
@@ -760,7 +760,7 @@ impl NativeSoundControl {
         }
         if transfer.stage == 3 && *manager_task == 4 {
             *manager_task = 0;
-            // The run publishes count/DC before room admission. Keep that
+            // The run publishes count/DC before the room is set. Keep that
             // completion even if the following room set starts task 9.
             transfer.stage = 4;
         }

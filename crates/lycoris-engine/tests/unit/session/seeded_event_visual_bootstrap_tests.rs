@@ -1,4 +1,5 @@
-//! Source capability admission at the real seeded event entry boundary.
+//! Which display features a session enables from the game's main-loop
+//! identities, checked at the real seeded event entry.
 use super::*;
 use crate::world::global_visual::{ORDINARY_USA_HOST_AA, ORDINARY_USA_PERSISTENCE};
 

@@ -109,7 +109,7 @@ impl Stage {
 /// A bounded reservoir of millisecond samples for one stage.
 ///
 /// Samples past the cap are counted without allocating more storage. The
-/// running mean and maximum stay exact; percentiles describe the retained
+/// running mean and maximum stay exact; percentiles describe the kept
 /// window, as stated in the report.
 #[derive(Debug, Clone)]
 pub struct StageSamples {
@@ -180,7 +180,7 @@ impl Default for StageSamples {
     }
 }
 
-/// Retained samples per stage. 32,768 covers nine minutes of 60 Hz playback,
+/// Samples kept per stage. 32,768 covers nine minutes of 60 Hz playback,
 /// which is longer than 757/2, at roughly 256 KiB per stage.
 pub const DEFAULT_SAMPLE_CAP: usize = 32_768;
 
@@ -316,7 +316,7 @@ impl RunStageRow {
 /// would fire if a later change moved work inside the window, not a comment.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SimulationCalibration {
-    /// Runs whose stage timings were retained.
+    /// Runs whose stage timings were kept.
     pub runs_measured: u64,
     /// Runs during whose measurement window the worker did something else.
     /// Zero by construction; counted so the construction is checkable.
@@ -596,7 +596,7 @@ impl PictureCounters {
     }
 }
 
-/// One accepted tick-joined row: tick, Run ms, picture ms, GUI ms, total.
+/// One accepted row, matched by tick: tick, Run ms, picture ms, GUI ms, total.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CpuRow {
     pub tick: i64,
@@ -606,7 +606,7 @@ pub struct CpuRow {
     pub total_ms: f64,
 }
 
-/// Why a candidate interval was refused. Invalid or missing samples are
+/// Why a measured interval was refused. Invalid or missing samples are
 /// reported explicitly instead of silently reducing the measured population.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Rejection {
@@ -1628,11 +1628,11 @@ pub fn report_lines(
 // The cadence probe
 // ---------------------------------------------------------------------------
 
-/// A per-frame trace of the eligibility → selection → swap chain.
+/// A per-frame trace of the due tick → selection → swap chain.
 ///
-/// Percentiles cannot distinguish a frame with no eligible picture from one
-/// whose prepared picture was superseded. This trace records the eligible
-/// tick and its selection basis, newest available lease, selected lease,
+/// Percentiles cannot distinguish a frame with no due picture from one
+/// whose prepared picture was superseded. This trace records the due
+/// tick and what decided it, the newest published tick, the selected tick,
 /// audio position and source, and presentation outcome for each frame.
 ///
 /// It is **off unless `LYCORIS_CADENCE_PROBE` names a file**, it never feeds a
@@ -1659,9 +1659,8 @@ pub mod cadence_probe {
     }
 
     /// Rows go to a writer thread: a disk write that stalls must not stall the
-    /// frame that recorded the row. Flushing on the recording thread put the
-    /// Archdemon battle's slowest pictures at the same row count, and so the
-    /// same ticks, in every probed run.
+    /// frame that recorded the row; flushing on the recording thread makes the
+    /// flush itself show up as slow pictures at fixed row counts.
     struct Probe {
         origin: Instant,
         sender: Mutex<mpsc::Sender<Message>>,

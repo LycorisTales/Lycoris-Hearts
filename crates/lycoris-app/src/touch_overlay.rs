@@ -46,7 +46,7 @@ pub(crate) fn active() -> bool {
 
 /// The finger the desktop preview's mouse is.
 const MOUSE: u64 = u64::MAX;
-/// The warm gold accent (decision 2).
+/// The warm gold accent.
 const ACCENT: Color32 = Color32::from_rgb(0xF0, 0xC4, 0x6E);
 const PRESSED: Color32 = Color32::from_rgb(0xF4, 0xA4, 0x9E);
 const SHADOW: Color32 = Color32::from_rgb(16, 20, 36);

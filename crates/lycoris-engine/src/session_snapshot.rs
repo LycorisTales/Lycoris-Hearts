@@ -1,7 +1,7 @@
 //! Emulator-style session snapshots.
 //!
 //! A snapshot is a [`SessionCheckpoint`] captured at the current tick, after
-//! a Save barrier has joined the music service, plus the few session and
+//! a Save freeze has stopped the music service, plus the few session and
 //! world fields outside it that a later Run reads. Installing it on a freshly
 //! started session replaces that session's state with no input replay;
 //! providers are re-synced and the music service restarts at the saved cut.
@@ -161,7 +161,7 @@ fn state_digest(interpreter: &Interpreter, world: &World) -> String {
 }
 
 /// A credit journal starting at `base` with the credits of `spans` after it.
-/// `spans` may or may not still hold the prefix the port released before
+/// `spans` may or may not still hold the prefix already released before
 /// `base`; either way only later credits are kept. A zero base is the
 /// ordinary journal from the session's first credit.
 pub(super) fn journal_after(
@@ -197,7 +197,7 @@ pub(super) fn journal_after(
 }
 
 impl PlaybackSession {
-    /// Join music at a Save barrier and encode the whole session at the
+    /// Freeze music for a Save and encode the whole session at the
     /// current tick. The caller resumes music with
     /// [`Self::resume_bgm_after_export`], whether or not the export succeeded.
     pub fn export_snapshot(&mut self, codec: SnapshotCodec) -> io::Result<SessionSnapshotExport> {

@@ -1,4 +1,4 @@
-//! Native slot mode2 construction from retained FAS and selected model owners.
+//! Native slot mode2 construction from the stored FAS and the selected models.
 use super::{EventAssets, World};
 use crate::animation_precreate::collision::CollisionControllerLayout;
 use crate::animation_texture_modifier::TextureModifierLayout;

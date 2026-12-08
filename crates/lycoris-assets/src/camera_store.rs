@@ -208,7 +208,7 @@ impl CameraStore {
 
     /// Rebuild a camera after selection detached its parent. Owned local channels
     /// are current runtime values (converted at FSS load); target position
-    /// must be resolved/validated by its owner. Uses retained pivot/current roll.
+    /// must be resolved and validated by the caller. Uses the stored pivot and current roll.
     pub fn rebuild_detached(
         &mut self,
         id: CameraId,

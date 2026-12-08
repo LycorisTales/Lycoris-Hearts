@@ -1,5 +1,5 @@
 //! The battle Results objects over their published PAF primitive pools.
-//! Every message and icon page is admitted before Run; composition performs
+//! Every message and icon page is loaded before Run; composition performs
 //! only bounded, in-memory reads of those source snapshots.
 use crate::{
     battle_window_draw, camp_dynamic_draw, item_window_draw,
@@ -647,7 +647,7 @@ fn text_atlas_key(menu_index: usize, object: u16) -> io::Result<u64> {
         ));
     }
     // A text object may span several page/bank atlases. Reserve 256 IDs for
-    // each object, and keep simultaneous retained exits separate from the
+    // each object, and keep exits still on screen separate from the
     // new child even when both have the same ResultsPanel identity.
     Ok(FIRST_KEY | 0x0100_0000_0000 | ((menu_index as u64) << 24) | (u64::from(object) << 8))
 }

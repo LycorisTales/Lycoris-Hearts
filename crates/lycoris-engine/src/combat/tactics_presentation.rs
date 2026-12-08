@@ -1,5 +1,5 @@
 //! The battle tactics window.
-//! Requests, subwindow results and pause ownership are retained independently.
+//! Requests, subwindow results and pause state are kept independently.
 //! Art comes from prepared PAF24; no menu Run performs source I/O.
 use super::presentation::{BattlePafWindow, BattlePrimitiveFrame};
 use crate::{actors::ActorId, cursor_orbit::CampCursor, pad};
@@ -535,7 +535,7 @@ impl MenuWindow {
             TacticsPanel::Characters => (0x3e, Some(0x40)),
             TacticsPanel::Announce => (0x1e, Some(0x20)),
             // The info window plays C0 after attaching its message data. The
-            // prepared page has already admitted that data here.
+            // prepared page already holds that data here.
             TacticsPanel::ItemInfo | TacticsPanel::TacticsInfo => (0xbe, Some(0xc0)),
             TacticsPanel::Analysis => (0xd6, Some(0xd8)),
             TacticsPanel::Cursor => (2, None),
@@ -1782,8 +1782,8 @@ impl TacticsWindowManager {
         sync: f32,
         host: &mut impl TacticsPresentationHost,
     ) -> io::Result<()> {
-        // The pause-item/pause-tactics modes allocate this owner once. Its
-        // authored layout is retained when unpausing hides both parts.
+        // The pause-item/pause-tactics modes allocate this window once. Its
+        // authored layout is kept when unpausing hides both parts.
         if self.cursor_window.is_none() {
             self.cursor_window = Some(MenuWindow::new(
                 TacticsPanel::Cursor,
@@ -1856,7 +1856,7 @@ impl TacticsWindowManager {
         };
         let mut window = MenuWindow::new(panel, rows, character_mode, sync, host)?;
         if character_mode == 1 && facts.hero_target.is_some() {
-            // The appended target's row is retained; init captures object
+            // The appended target's row is kept; init captures object
             // 13's colour after layout/entry sampling.
             let colour = window
                 .window

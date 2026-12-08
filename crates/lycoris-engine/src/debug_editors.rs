@@ -255,7 +255,7 @@ impl Editor {
 pub struct DebugEditorState {
     pub(crate) source: Option<DebugEditorSource>,
     pub(crate) active: Option<Editor>,
-    /// The yoko editor saves only debug flag bits 8/16; retained through the
+    /// The yoko editor saves only debug flag bits 8/16; kept through the
     /// closing Run.
     pub(crate) yoko_saved_flags: Option<u32>,
 }

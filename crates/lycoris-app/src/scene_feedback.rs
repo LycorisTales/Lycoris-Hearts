@@ -44,7 +44,7 @@ pub(crate) fn sample_frequency_source(source: &str, samples: u32) -> String {
 }
 
 /// One full-size scratch texture, reused for ordered captures without resolving
-/// or averaging stored samples. Bind groups may be retained with their source
+/// or averaging stored samples. Bind groups may be kept with their source
 /// views; no mutable uniform or queue write can change an earlier capture.
 pub(crate) struct GsBlendSnapshot {
     scratch: wgpu::Texture,

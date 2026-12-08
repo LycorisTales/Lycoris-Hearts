@@ -1,4 +1,4 @@
-//! Opt-in, bounded receipts for keep-SE requests and actual output blocks.
+//! Opt-in, bounded log rows for keep-SE requests and actual output blocks.
 //! This observes the service; it does not inject, suppress or reschedule audio.
 use super::{AudioRequestKind, TickAudioRequest};
 use crate::{se_schedule::AudioRequest, timeline::BlockReport};

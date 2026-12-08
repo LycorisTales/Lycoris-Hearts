@@ -464,8 +464,8 @@ pub struct DrawElement {
     /// stage and the record RGBA. `None` for a one-vertex sprite.
     pub tail_colour: Option<[f32; 4]>,
     /// The pool's own element colour, before the sprite record modulates it:
-    /// the value the colour-rate stage scales in place. Retained because the
-    /// clamp sits **between** the two multiplies, so the product cannot be
+    /// the value the colour-rate stage scales in place. Kept because the
+    /// clamp sits between the two multiplies, so the product cannot be
     /// rescaled after the fact.
     pub element_colour: [f32; 4],
 

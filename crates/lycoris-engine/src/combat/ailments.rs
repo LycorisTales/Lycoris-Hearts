@@ -62,8 +62,8 @@ pub struct AilmentObservation {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AilmentControl {
-    /// Portable identity of the allocated controller pointer. Zero is
-    /// an unowned pure constructor; World assigns a fresh identity on admission.
+    /// Portable identity of the allocated controller pointer. Zero means it came
+    /// from the plain constructor; World assigns a fresh identity when it adds it.
     pub incarnation: u64,
     pub ailment: u8,
     pub stage: u8,

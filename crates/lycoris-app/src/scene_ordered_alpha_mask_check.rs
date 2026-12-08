@@ -1,5 +1,5 @@
-//! Fixed finite qualification for the RGBA16Float acceptance mask.
-//! The arithmetic workload is the centrally qualified 11,264-transition oracle;
+//! Fixed finite self-test for the RGBA16Float acceptance mask.
+//! The arithmetic workload covers all 11,264 absent-bit transitions;
 //! startup uses a bounded map wait and never reads back gameplay targets.
 use crate::pass_timing::TimedPasses;
 use egui_wgpu::wgpu::{self, util::DeviceExt};
@@ -281,8 +281,8 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
             let _ = send.send(result);
         });
     // Exactly one outstanding map, with nonblocking polls and a deadline.
-    // Parent admission also has its own bounded wait and cannot be promoted by
-    // a late worker result. Unmap cancels a still-pending callback on timeout.
+    // The calling self-test also has its own bounded wait, and a late worker
+    // result cannot turn it into a pass. Unmap cancels a still-pending callback on timeout.
     loop {
         match receive.try_recv() {
             Ok(result) => {

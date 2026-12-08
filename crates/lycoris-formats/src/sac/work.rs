@@ -80,8 +80,8 @@ impl SourceIdentity {
     }
 }
 
-/// Parsed, identity-checked VU tables. This is shared by legacy and staged
-/// reconstruction; the payloads are built in ([`super::builtin`]).
+/// Parsed, identity-checked VU tables, shared by every reconstruction path; the
+/// payloads are built in ([`super::builtin`]).
 #[derive(Clone)]
 pub struct QualifiedTables {
     pub tables: Arc<decoder::Tables>,
@@ -107,7 +107,7 @@ impl std::fmt::Debug for QualifiedTables {
     }
 }
 impl QualifiedTables {
-    /// The built-in tables, qualified once per process and then shared.
+    /// The built-in tables, checked once per process and then shared.
     pub fn builtin() -> io::Result<Self> {
         static BUILTIN: OnceLock<QualifiedTables> = OnceLock::new();
         if let Some(tables) = BUILTIN.get() {
@@ -233,7 +233,8 @@ impl PreparedSource {
         }
         Ok(())
     }
-    /// Candidate execution is transactional, including Portable arithmetic.
+    /// Work runs on a copy of the checkpoint, so a failure, including one in
+    /// Portable arithmetic, leaves `saved` unchanged.
     pub fn apply(&self, saved: &Checkpoint, request: WorkRequest) -> io::Result<WorkStep> {
         self.validate_checkpoint(saved)?;
         let mut next = saved.clone();
@@ -324,15 +325,15 @@ impl PreparedSource {
         if next.producer.cursor.finished {
             if self.identity.loop_sequence == 0 {
                 // The driver stops the producer and raises its end flag after
-                // preparing the final frame. It leaves that admitted cell
-                // and any short reconstruction tail owned by the driver.
+                // preparing the final frame. That queued cell and any short
+                // reconstruction tail stay with the driver.
                 // Management imports the flag separately; EOF is not decoder
                 // failure, an immediate not-playing answer, or a padded block.
                 return Ok(());
             }
             let loop_cursor = self.loop_cursor()?;
             next.producer.cursor = loop_cursor;
-            // Resident bytes do not bypass the actual bounded input admission.
+            // Bytes already in memory are still fed again through the bounded input.
             next.producer.input_end = loop_cursor.offset;
             next.producer.loop_cycle = next
                 .producer
@@ -690,11 +691,11 @@ impl Checkpoint {
             next_frame: 1,
         })
     }
-    /// Restore the IOP producer while the sole EE synthesis/ring owner lives.
-    /// The driver matches the requested source to the saved Push;
-    /// an intervening source does not change that admission. Table/arithmetic
-    /// qualification must still agree, and the caller must bind the resulting
-    /// checkpoint to the matching PreparedSource before executing lower work.
+    /// Restore the IOP producer while this EE synthesis and ring state stays in place.
+    /// The driver matches the requested source to the saved Push; a source
+    /// switched in between does not change that. Tables and arithmetic must
+    /// still agree, and the caller must pair the resulting checkpoint with the
+    /// matching PreparedSource before running lower work.
     pub fn restore_producer(&mut self, saved: &ProducerCheckpoint) -> io::Result<()> {
         self.validate()?;
         saved.validate()?;
@@ -713,8 +714,8 @@ impl Checkpoint {
         next.ring_write = 0;
         next.ring_read = 0x800;
         // A driver Play clears ring flags and resets cursors without
-        // clearing PCM. Keep its bytes and
-        // provenance until an actual return overwrites them.
+        // clearing PCM. Keep its bytes and their source records until an
+        // actual return overwrites them.
         next.validate()?;
         *self = next;
         Ok(())

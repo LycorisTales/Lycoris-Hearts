@@ -156,7 +156,7 @@ impl FrameSurface {
             crate::scene_pass::ordered_alpha_admission::configure(setup);
         }
         // Record the applied policy, not an inference from environment absence.
-        // Auto may select DXC; qualification runs on this actual device.
+        // Auto may select DXC; the capability checks run on this actual device.
         let compiler_policy = match &config.wgpu_setup {
             egui_wgpu::WgpuSetup::CreateNew(setup) => {
                 format!(
@@ -310,7 +310,7 @@ impl FrameSurface {
         self.last_acquire
     }
 
-    /// DWM's desktop-composition refresh counter. This is evidence about the
+    /// DWM's desktop-composition refresh counter. This describes the
     /// compositor's cadence, not a direct observation that this surface was
     /// scanned out on that refresh.
     pub fn composition_timing(&self) -> Result<Option<(u64, u64)>, String> {
@@ -430,7 +430,7 @@ impl FrameSurface {
     }
 
     /// One bounded readback lane, separate from exact-tick verification holds.
-    /// Admission never acknowledges either a presented image or a saved PNG.
+    /// Queuing never confirms either a presented image or a saved PNG.
     pub(crate) fn queue_manual_readback(&mut self, mark_id: u64) -> Result<(), String> {
         if self.manual_readback.is_some() || self.manual_readback_result.is_some() {
             return Err("The manual screenshot readback lane is occupied.".into());
@@ -454,8 +454,8 @@ impl FrameSurface {
         self.manual_readback_result.take()
     }
 
-    /// A readback failure is not evidence that a surface was presented.
-    /// This receipt is produced only after submit/present pass the fault checks.
+    /// A readback failure does not mean a surface was presented.
+    /// This time is set only after submit/present pass the fault checks.
     pub(crate) fn take_presentation(&mut self) -> Option<Instant> {
         self.last_presentation.take()
     }

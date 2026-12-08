@@ -1,4 +1,4 @@
-//! What the game is doing, for the touch controls (plan §7): the facts the
+//! What the game is doing, for the touch controls: the facts the
 //! simulation worker publishes after each Run, and the one pure function that
 //! turns them into the layout shown.
 //!
@@ -47,7 +47,7 @@ pub struct VoltyTouch {
     pub blast_learned: bool,
 }
 
-/// A battle's gates (§4 notes), each as the engine computes it.
+/// A battle's gates, each as the engine computes it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct BattleTouch {
     pub stage: BattleStage,
@@ -110,7 +110,7 @@ pub(crate) struct HostFacts {
     pub input_context: InputContext,
 }
 
-/// The layouts (§4).
+/// The layouts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TouchContext {
     Field,
@@ -128,7 +128,7 @@ pub(crate) enum TouchContext {
 }
 
 impl TouchContext {
-    /// Contexts that take over at once (§7 debounce).
+    /// Contexts that take over at once, without the debounce.
     pub(crate) fn immediate(self) -> bool {
         matches!(
             self,
@@ -141,7 +141,7 @@ impl TouchContext {
     }
 }
 
-/// The first rule that matches wins (§7).
+/// The first rule that matches wins.
 pub(crate) fn context(facts: &TouchFacts, host: HostFacts) -> TouchContext {
     use lycoris_engine::world::game_mode::CampPage;
     if host.host_menu {

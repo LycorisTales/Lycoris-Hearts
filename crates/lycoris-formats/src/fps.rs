@@ -9,11 +9,11 @@ fn invalid(message: impl ToString) -> io::Error {
 /// V3-32/V4-32 values are already IEEE floats and do not use this divisor.
 pub const POSITION_DIVISOR: f32 = 16.0;
 /// Normal divisor applied by the same microcode, which converts the normal
-/// quadword with a constant `ITOF12` (2^12). Same evidence files.
+/// quadword with a constant `ITOF12` (2^12).
 pub const NORMAL_DIVISOR: f32 = 4096.0;
 /// UV divisor applied by the emit loop's constant `ITOF12` (2^12). The masked
 /// V2-16 UNPACK takes Z from STROW 4096, so this divisor is what turns that row
-/// constant into the 1.0 the GS `Q` lane needs. Same evidence files.
+/// constant into the 1.0 the GS `Q` lane needs.
 pub const UV_DIVISOR: f32 = 4096.0;
 
 pub fn texture_name(
@@ -613,7 +613,7 @@ impl Record {
                 }
             }
         } else {
-            // Legacy equivalence: absent strips imply one consecutive strip.
+            // Absent strips mean one consecutive strip.
             lengths.push(packet.count as u32);
         }
         let triangles = crate::topology::triangles(&lengths, packet.count as u32, max_triangles)?;

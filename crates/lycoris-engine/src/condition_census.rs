@@ -5,7 +5,7 @@
 //! RMF jump callback. This module finds those operands with the interpreter's
 //! own decoders ([`crate::commands::flow`],
 //! [`crate::message::packet::MessagePacket`]) and command 0x02's own reads,
-//! and names the handler path each one selects. Which paths the port answers
+//! and names the handler path each one selects. Which paths are implemented
 //! is [`ownership`]; the checked-in gaps are [`EXCEPTIONS`].
 use crate::commands::{DecodedCommand, flow};
 use lycoris_formats::evd::{ENTRY_OFFSET, Instruction, Script};
@@ -428,7 +428,7 @@ impl ConditionForm {
     }
 }
 
-/// Whether the port has a handler arm for this path. `Err` names what the
+/// Whether a handler arm exists for this path. `Err` names what the
 /// arm would need. This is a static reading of `world::conditions` (and, for
 /// base 0x07, `WorldHost::character_parameter`): a path the engine answers
 /// only with world state present is still owned.
@@ -505,7 +505,7 @@ pub fn reference_class(number: u32) -> &'static str {
     }
 }
 
-/// A used form the port does not answer yet, and why.
+/// A used form that is not implemented yet, and why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ConditionException {
     pub form: ConditionForm,

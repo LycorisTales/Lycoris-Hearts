@@ -94,7 +94,7 @@ fn placement(model_index: u32, disk: u32, position: [f32; 3]) -> ScenePlacement 
     }
 }
 
-/// Plan section 3's reuse rule: a picture whose actors only moved keeps its
+/// Reuse rule: a picture whose actors only moved keeps its
 /// layout generation, because a generation is topology and a placement is
 /// not.
 #[test]
@@ -479,7 +479,7 @@ fn collection_reads_the_current_clock_after_pause_and_defers_on_contention() -> 
         let mut packet = sets.acquire().ok_or("missing collection fixture set")?;
         packet.epoch = 7;
         packet.tick = Tick(tick);
-        // Both predictions have expired. Actual eligibility must prevail.
+        // Both predictions have expired. Whether the tick is actually due must decide.
         assert!(slot.publish(packet, Instant::now()).is_none());
     }
     assert_eq!(slot.newest_due_tick(), Some((7, Tick(1))));
@@ -740,7 +740,7 @@ fn only_the_current_explicit_capture_hold_bypasses_audio_collection() -> Result<
     );
 
     // Two older prepared packets can occupy the whole pending queue. The
-    // exact target has no buffer until capture admission retires them.
+    // exact target has no buffer until the capture hold retires them.
     for tick in [3, 4] {
         let mut old = sets.acquire().ok_or("missing full-queue predecessor")?;
         old.epoch = 7;
@@ -911,7 +911,7 @@ fn only_a_first_picture_from_the_current_republished_boundary_bypasses_audio() -
 }
 
 // -----------------------------------------------------------------------
-// The eligibility rule under a staircase device position
+// The due-tick rule under a staircase device position
 // -----------------------------------------------------------------------
 
 /// Synthetic 48 kHz endpoint with 480-frame (10 ms) callbacks.
@@ -925,8 +925,8 @@ fn staircase(elapsed: Duration) -> u64 {
     frames / CALLBACK_FRAMES * CALLBACK_FRAMES
 }
 
-/// The fix: the same staircase through [`DevicePositionFilter`] advances
-/// the eligible tick exactly once per vsync. This is the whole cadence
+/// The staircase through [`DevicePositionFilter`] advances
+/// the due tick exactly once per vsync. This is the whole cadence
 /// gate — a frame that finds no new tick is a redraw, and a frame that
 /// finds two due pictures supersedes the older one at collection.
 #[test]
@@ -1037,7 +1037,7 @@ fn a_granted_lead_runs_through_a_held_tail_and_eases_back() {
 }
 
 /// `until_next_tick` is what the picture worker sleeps for. It must be the
-/// time to the next boundary on whichever clock decided the eligible tick,
+/// time to the next boundary on whichever clock decided the due tick,
 /// and never longer than one tick.
 #[test]
 fn the_wait_is_the_time_to_the_next_tick_boundary() {

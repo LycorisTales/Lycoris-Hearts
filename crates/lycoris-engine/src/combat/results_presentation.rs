@@ -1,6 +1,6 @@
 //! The battle-results manager.
-//! Settlement is complete before admission. This owner animates the retained
-//! reflection records and performs only explicit inventory swaps.
+//! Settlement is complete before the results open. This manager animates the
+//! stored reflection records and performs only explicit inventory swaps.
 use super::{
     presentation::BattlePafWindow,
     reward_results::{ReflectionRecord, ResultInventoryRow},
@@ -934,7 +934,7 @@ impl ResultsWindowManager {
         mut source: impl FnMut(u16) -> io::Result<Arc<Paf>>,
     ) -> io::Result<()> {
         let panels = self.windows.keys().copied().collect::<Vec<_>>();
-        // Resolve every source before changing any retained child.
+        // Resolve every source before changing any stored child.
         let sources = panels
             .iter()
             .map(|panel| panel.exit_member().map(&mut source).transpose())
@@ -952,7 +952,7 @@ impl ResultsWindowManager {
     }
     /// Detaching a texture releases the source file but leaves the GS texture
     /// page and each child sprite's page word intact, and every results exit
-    /// PAF keeps its cached page words. Retain those admitted images until the
+    /// PAF keeps its cached page words. Keep those images until the
     /// last deleting child is removed, without a source read.
     pub fn retain_exit_textures(&mut self, textures: Vec<BattleWindowTexture>) {
         if self.closing.is_empty() {

@@ -1,6 +1,6 @@
 use super::*;
 
-/// `admission` binds nothing on `work`: the check says so, and a full bind
+/// Loading this sound bank changes nothing on `work`: the check says so, and a full bind
 /// keeps every folded and saved bit and the next step.
 fn assert_unchanged(
     work: &Arc<dyn NativeSoundWork>,
@@ -62,7 +62,7 @@ fn unchanged_rebind_matches_a_full_bind_and_its_next_step() -> io::Result<()> {
 #[test]
 fn rebind_that_changes_the_driver_is_not_unchanged() -> io::Result<()> {
     // A replaced resident bank: the first re-bind loads the new body and only
-    // the next one collects the old incarnation. The collectable clause is
+    // the next one collects the old bank. The collectable clause is
     // required for exactness; never drop it to make this pass.
     let first = bank(1, 0, [0x77, 0x25, 0xb3]);
     let second = bank(1, 0, [0x13, 0x57, 0x79]);

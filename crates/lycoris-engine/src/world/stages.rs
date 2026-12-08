@@ -96,7 +96,7 @@ pub(super) struct CollisionFrame {
     candidates: Vec<crate::movement::CollisionCandidate>,
     previous: Option<ActorId>,
     /// Live config event flag 0 or 99 for the hero's door test.
-    /// `None` reads the admitted save flags, as flag 220 below.
+    /// `None` reads the saved flags, as flag 220 below.
     pub(super) door_event: Option<bool>,
     /// The selectable landscape groups the walk's casts open.
     pub(super) enable: super::landscape_enable::WalkEnable,
@@ -118,7 +118,7 @@ impl World {
                 let equipment_admitted =
                     actor.data_attached && !actor.render.no_render && actor.halt_mask == 0;
                 // The load check at priority 0x00001000 requires none of the
-                // admission bits.
+                // attached/render/halt conditions above.
                 self.shared_model_load_check_actor_with_scripts(
                     assets,
                     interpreter.as_deref_mut(),
@@ -768,10 +768,10 @@ impl World {
 
     /// `NodeOverrides::apply_head_look` before hierarchy evaluation.
     ///
-    /// **D007**: `HeadLookOutput` carries rotations only, so a per-axis position
-    /// lane the animation sampled cannot be reached from here — the property
-    /// `a_head_look_tick_preserves_every_per_axis_position_lane` pins bit for
-    /// bit.
+    /// `HeadLookOutput` carries rotations only, so a per-axis position lane the
+    /// animation sampled cannot be reached from here; the test
+    /// `a_head_look_tick_preserves_every_per_axis_position_lane` checks this bit
+    /// for bit.
     pub(super) fn head_look_apply_stage(&mut self) {
         self.head_look_apply_stage_selected(None);
     }
@@ -857,7 +857,7 @@ impl World {
     }
 
     /// Selects the battle floor stage using live configuration flag 220. Standalone
-    /// callers above use the admitted save flag; the manager passes live flags.
+    /// callers above use the saved flag; the manager passes live flags.
     pub(super) fn floor_stage_selected_mode(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -904,7 +904,7 @@ impl World {
             }
             // The height query refreshes attached terrain in battle as well as
             // field, and restoring the map display clears the temporary hidden
-            // group bit. Rebind the retained runtime before evaluating the
+            // group bit. Rebind the stored runtime before evaluating the
             // current map state, so hidden cinematic/fall queries cannot pin
             // the battle stage to its last floor position after display
             // restoration. Only attached terrain is refreshed: a map whose
@@ -957,7 +957,7 @@ impl World {
                 .get(id)
                 .is_some_and(|actor| actor.collision_present)
         {
-            // The first-setting pass still belongs to this admitted manager invocation;
+            // The first-setting pass still belongs to this manager run;
             // only the absent class's landscape/collider work is skipped.
             return Ok(());
         }

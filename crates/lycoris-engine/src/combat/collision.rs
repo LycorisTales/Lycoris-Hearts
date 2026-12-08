@@ -710,7 +710,7 @@ fn resolve_hit_inner(
                 // The owner's ailment request (ailment, 3.0) drops its answer:
                 // a state the SE manager does not take, or no manager at all,
                 // carries on with the hit. Only the result flags are dropped
-                // here; an Err is a port-owned invariant of the effect host and
+                // here; an Err is an invariant of this code of the effect host and
                 // is returned.
                 let _flags = effects.execute(
                     HitEffectRequest {
@@ -760,7 +760,7 @@ fn resolve_hit_inner(
                         victim: request.victim,
                     });
                     // Ailment state 0 (rate -1.0) on the victim runs SE 0x13,
-                    // answer dropped as above; an Err is a port-owned
+                    // answer dropped as above; an Err is an invariant of this code
                     // invariant. Each ailment effect's finish clears the
                     // ailment; an ailment with no effect behind it stays. The
                     // world deletes the ailment control.
@@ -1366,7 +1366,7 @@ fn hit_volty_gain(damage: i32, divisor: i32, bias: f32) -> io::Result<f32> {
     let whole = if divisor == 0 {
         // DIV.S returns the signed EE maximum for /0; ADD.S of the
         // small bias keeps its magnitude above the CVT.W.S integer limit.
-        // Collapse only that source-qualified chain, avoiding an IEEE Inf
+        // Collapse only that instruction chain, avoiding an IEEE Inf
         // intermediate. Defence 0 is authored behavior, not a missing stat.
         if twice_damage < 0 { i32::MIN } else { i32::MAX }
     } else {

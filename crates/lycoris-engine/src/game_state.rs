@@ -45,7 +45,7 @@ pub struct SeedProvenance {
 }
 
 impl SeedProvenance {
-    /// Stable content identity for the immutable source qualification carried
+    /// Stable content identity for the immutable source description carried
     /// by a seeded Play. Folder sources can make `source_revision` hundreds of
     /// kilobytes long, so the live world caches this digest behind an equality
     /// guard rather than re-running safe-Rust SHA compression every Run.
@@ -171,7 +171,7 @@ pub const DEFAULT_SPEAKER_ANGLES: [f32; 4] = [
     f32::from_bits(0x40b2_b8c2),
 ];
 
-/// The complete config allocation, retained byte-for-byte. Typed accessors
+/// The complete config allocation, kept byte-for-byte. Typed accessors
 /// name only fields whose debug writers/readers have been recovered.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ConfigState {
@@ -220,7 +220,7 @@ impl ConfigState {
         Ok(())
     }
 
-    /// Config byte 0 bit 0; every other configuration bit is retained.
+    /// Config byte 0 bit 0; every other configuration bit is kept.
     pub fn vibration_enabled(&self) -> bool {
         self.bytes[0] & 1 != 0
     }
@@ -803,8 +803,8 @@ impl ReadySessionSeed {
         self.fold_digest_with_provenance_digest(hasher, &provenance_digest);
     }
 
-    /// Fold a caller-validated provenance content digest. The marker records
-    /// the intentional seeded-digest version change; all mutable entry and
+    /// Fold a caller-validated seed source content digest. The marker word
+    /// names the seeded-digest version; all mutable entry and
     /// persistent state stays live below this cached immutable prefix.
     pub(crate) fn fold_digest_with_provenance_digest(
         &self,

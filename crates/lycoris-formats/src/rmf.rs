@@ -1,4 +1,4 @@
-//! Bounded RMF1 message-container reading. Bytes outside packet ranges are retained in Header::raw,
+//! Bounded RMF1 message-container reading. Bytes outside packet ranges are kept in Header::raw,
 //! Gap and Rmf::trailing for exact reconstruction.
 //!
 //! The glyph table is an explicit input. The bundled English table is generated from the game's
@@ -27,8 +27,8 @@ fn read_error(error: crate::reader::ReadError) -> io::Error {
 
 // ---------------------------------------------------------------- dispatch --
 
-/// `ms_pCommandFuncTable` labels as the legacy inspector records them. These are
-/// regression labels, not proven engine semantics.
+/// One name per command opcode, for inspection output and tests. The names do not
+/// define what the engine does with a command.
 const COMMAND_DISPATCH: [&str; 0x30] = [
     "End",
     "Nop",
@@ -138,7 +138,7 @@ pub fn glyph_source(word: u16) -> u8 {
 /// Callers still pass a parsed [`GlyphTable`] explicitly.
 pub const EN_GLYPH_TABLE_JSON: &str = include_str!("../data/text-glyph-table-en.json");
 
-/// Glyph id to character. See `provenance` for the recorded source and review.
+/// Glyph id to character. The `provenance` field says where the table came from.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct GlyphTable {
     provenance: String,
@@ -174,8 +174,8 @@ impl GlyphTable {
     }
 
     /// Parse the generated `text-glyph-table-*.json` shape. The
-    /// document must carry a `provenance` string; a table without recorded
-    /// provenance is refused rather than used silently.
+    /// document must carry a `provenance` string; a table without one is
+    /// refused rather than used silently.
     pub fn from_inventory_json(text: &str) -> io::Result<Self> {
         let mut json = Json::new(text.as_bytes());
         let mut table = Self::default();
@@ -213,7 +213,7 @@ impl GlyphTable {
     }
 
     /// Glyph id 0 is never a character; it is the terminating record's first
-    /// word, and the legacy decoder relies on that.
+    /// word, and decoding relies on that.
     pub fn get(&self, word: u16) -> Option<&str> {
         if word == 0 {
             return None;
@@ -480,8 +480,8 @@ pub enum FieldValue<'a> {
     Tokens(Vec<Token<'a>>),
 }
 
-/// Decoded record fields in declaration order, serialised as a JSON object so
-/// the key names match the legacy inspection output.
+/// Decoded record fields in declaration order, serialised as a JSON object with
+/// the field names as keys.
 #[derive(Debug, Clone, Default)]
 pub struct FieldMap<'a>(pub Vec<(&'static str, FieldValue<'a>)>);
 
@@ -627,8 +627,8 @@ impl<'a> Token<'a> {
         }
     }
     /// Concatenated glyph text of this token and, for a sentence record, of its
-    /// payload. Inspection output: it is the legacy tool's notion of text, not
-    /// the engine's page layout.
+    /// payload. Inspection output only: plain glyph text, not the engine's page
+    /// layout.
     pub fn text(&self) -> String {
         match self {
             Token::Glyph(glyph) => glyph.text.clone(),
@@ -688,7 +688,7 @@ impl TableBase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PacketEnd {
-    /// End of the payload, as the legacy structural decoder does.
+    /// End of the payload.
     PayloadEnd,
 
     LocalGlyphBlock,
@@ -748,8 +748,7 @@ pub struct Body<'a> {
     pub word_00: u32,
     pub table_count: u32,
     pub table: Vec<u32>,
-    /// False when the declared table does not fit in the packet; the legacy
-    /// decoder silently reported an empty table in that case.
+    /// False when the declared table does not fit in the packet.
     pub table_complete: bool,
     /// `8 + (table_count << 2)` in the engine's 32-bit arithmetic, relative
     /// to the packet. When the table does not fit, this is wherever that sum
@@ -1132,10 +1131,10 @@ fn parse_body<'a>(
 
 /// Walk one command stream.
 ///
-/// The glyph table is consulted first, exactly as the legacy inspector does;
-/// otherwise a low byte below `RECORD_LOW_BYTE_MAX` starts a record of
-/// `2 + 2 * (second_byte >> 4)` bytes, and anything else is a raw word. A record
-/// cut short by the end of the stream is retained with `truncated` set and its
+/// The glyph table is consulted first; otherwise a low byte below
+/// `RECORD_LOW_BYTE_MAX` starts a record of `2 + 2 * (second_byte >> 4)` bytes,
+/// and anything else is a raw word. A record cut short by the end of the stream
+/// is kept with `truncated` set and its
 /// `declared_size` reported, and the walk stops there.
 pub fn decode_tokens<'a>(
     stream: &'a [u8],
@@ -1434,11 +1433,11 @@ pub struct TextRun {
     pub words: Vec<u16>,
 }
 
-/// Heuristic text-run discovery, ported from the legacy decoder unchanged: scan
-/// both byte alignments, keep runs of at least `min_chars` recognised glyphs,
-/// sort by offset then descending length and drop overlapping guesses.
+/// Heuristic text-run discovery: scan both byte alignments, keep runs of at
+/// least `min_chars` recognised glyphs, sort by offset then descending length
+/// and drop overlapping guesses.
 ///
-/// This is an inspection aid. It is **not** message semantics: the engine reads
+/// This is an inspection aid, not message semantics: the engine reads
 /// the command stream, which says exactly where text is, and a run found here
 /// may be any other structure that happens to look like glyph ids.
 pub fn inspect_text_runs(data: &[u8], glyphs: &GlyphTable, min_chars: usize) -> Vec<TextRun> {

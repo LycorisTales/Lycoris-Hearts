@@ -205,7 +205,7 @@ fn base_parameter_hit_uses_constant_getters_then_restores_retained_standard_stat
         equipment_effects: Vec::new(),
     };
     // DoDamage computes victim Volty even when its Param400 AddVolty is
-    // empty. A zero-filled portable getter view used to divide by zero here.
+    // empty. A zero-filled getter view must not divide by zero here.
     let outcome = resolve_hit(
         &mut world.battle.characters,
         &request,

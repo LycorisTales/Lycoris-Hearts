@@ -214,7 +214,7 @@ impl<T: Clone + PartialEq> EquipmentList<T> {
             self.release_external(&character);
         }
     }
-    /// Detach's removal arm requires no new model admission or parameter read.
+    /// Detach's removal arm requires no new model load or parameter read.
     pub(crate) fn remove_matching(
         &mut self,
         item: Option<u16>,
@@ -315,7 +315,7 @@ impl<T: Clone + PartialEq> EquipmentSlots<T> {
         resolve_common: impl FnOnce(u32) -> io::Result<u32>,
     ) -> io::Result<Option<&T>> {
         // The game's zero-character lookup reports an error and returns null.
-        // Keep the port's explicit error from find_character for that boundary.
+        // Keep the explicit error from find_character for that case.
         let Some(index) = crate::character_lookup::find_character(
             identities,
             i32::from(parent.0),

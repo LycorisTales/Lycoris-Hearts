@@ -1,8 +1,8 @@
-//! Renderer classes the SSF handler selects at object admission.
+//! Renderer classes the SSF handler selects when an object is created.
 //!
 //! Only SSF mesh type 1 goes through the shadow branch when a tree is built.
 //! CHR_ATTR byte 9 bit 5 sets both the force-volume and the group-volume
-//! switches for that admission.
+//! switches for that tree build.
 
 #[derive(
     Debug,
@@ -26,7 +26,7 @@ pub enum ShadowClass {
     Volume,
 }
 
-/// Immutable class qualification shared by colour and shadow consumers.
+/// Shadow class of a node, shared by colour and shadow consumers.
 /// `flags` is the actual SSF+1C word, not a draw/material flag.
 #[must_use]
 pub const fn shadow_class(source_node_type: u8, flags: u32, force_volume: bool) -> ShadowClass {
@@ -39,7 +39,7 @@ pub const fn shadow_class(source_node_type: u8, flags: u32, force_volume: bool) 
     }
 }
 
-/// One admitted shadow object. `primary` is its own node for an independent
+/// One created shadow object. `primary` is its own node for an independent
 /// object, or the first grouped volume in the same tree build. Children are
 /// not inserted in the global object manager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -50,7 +50,7 @@ pub struct ShadowObject {
     pub primary: usize,
 }
 
-/// Retained actor-side tree-build facts. Empty objects are a factual empty
+/// Actor-side tree-build facts kept after the build. Empty objects are a factual empty
 /// handler; inspection has no publication and resolves its source tree.
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]

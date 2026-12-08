@@ -211,7 +211,7 @@ fn a_full_normal_launch_pool_draws_only_its_volume_and_replays_the_same_state() 
 }
 
 // ---------------------------------------------------------------------------
-// Birth attenuation: channel admission, distance and the local +Y cone.
+// Birth attenuation: channel flags, distance and the local +Y cone.
 // ---------------------------------------------------------------------------
 
 #[test]

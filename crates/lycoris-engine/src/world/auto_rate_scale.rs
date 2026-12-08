@@ -23,7 +23,7 @@ pub(super) fn prepare(
         )
         .into_error());
     };
-    // A model change invalidates the applied hierarchy. Reuse a retained full
+    // A model change invalidates the applied hierarchy. Reuse a kept full
     // tree when this request already addresses its live object slots.
     if nodes
         .iter()

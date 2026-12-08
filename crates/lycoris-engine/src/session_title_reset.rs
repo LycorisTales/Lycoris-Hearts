@@ -19,7 +19,7 @@ pub(super) struct PreparedResetTitle {
 
 impl PlaybackSession {
     /// Prepare title resources without changing the completed World or Tick.
-    /// The app's logo/fade owner can wait for this genuine source admission.
+    /// The app's logo/fade can wait for these title sources to be prepared.
     pub fn prepare_native_title_after_reset(&mut self) -> io::Result<()> {
         self.resolve_deferred_digest();
         let receipt = self.world.native_title_reset().ok_or_else(|| {
@@ -79,8 +79,8 @@ impl PlaybackSession {
         Ok(())
     }
 
-    /// Host-observed save availability is admitted with OpeningTitleInit.
-    /// This latch is journaled at the following Run for seek/portable replay.
+    /// Save availability, as the host sees it, is taken in with OpeningTitleInit.
+    /// This latch is journaled at the following Run for seek and replay.
     pub fn start_native_title_after_reset(&mut self, save_available: bool) -> io::Result<()> {
         self.resolve_deferred_digest();
         if self.pending_title_after_reset.is_some() {

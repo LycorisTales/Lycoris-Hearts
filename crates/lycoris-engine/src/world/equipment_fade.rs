@@ -1,4 +1,4 @@
-//! Source-retained equipment fade destinations and the life-controller bridge.
+//! Equipment fade destinations kept from the source, and the life-controller bridge.
 use super::*;
 use crate::life_controller::LifeControllers;
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -166,7 +166,7 @@ impl World {
         Ok(self.equipment_fades.slot(id)?.map(|_| id))
     }
     /// Flags 0, index 1, name NULL; resolve current runtime renderer bindings
-    /// from retained source ordinals, including nullable particle-engine bindings.
+    /// from stored source ordinals, including nullable particle-engine bindings.
     pub(super) fn equipment_fade_play(
         &mut self,
         id: ActorId,
@@ -230,7 +230,7 @@ impl World {
             .ok_or_else(|| io::Error::other("equipment fade life owner absent"))?
             .append_equipment_transparency(number, packed, number, packed)
     }
-    /// Invoke only at the admitted priority 0x50002000. True short-circuits
+    /// Invoke only at priority 0x50002000. True short-circuits
     /// later submanagers after deleting the owner; this does not advance ramps.
     pub(super) fn character_life_run_timed(
         &mut self,
@@ -266,8 +266,8 @@ impl World {
                         condition.value as u16 as u32,
                         (condition.value >> 16) as u8 as u32,
                     );
-                    // An attached model with no qualified auto-rate lifetime
-                    // remains unresolved; an absent instance settles.
+                    // An attached model with no equipment fade slot for its
+                    // auto-rate lifetime remains unresolved; an absent instance settles.
                     let unowned_rate = condition.flags & 0x70 != 0
                         && target.is_some_and(|target| {
                             self.actors.get(target).is_some_and(|a| a.data_attached)

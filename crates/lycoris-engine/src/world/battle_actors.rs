@@ -160,8 +160,8 @@ pub struct BattlePlugins {
     pub native_motion_kind: u8,
     pub grab_connection: Option<BattleGrabConnection>,
     pub grab_restore_follow: bool,
-    /// The standard action owns the sign-aura class until its eligibility
-    /// ends or the action plugin is destroyed.
+    /// The standard action holds the sign-aura class until its conditions
+    /// stop holding or the action plugin is destroyed.
     pub full_volty_aura: Option<ActorId>,
 }
 
@@ -870,7 +870,7 @@ impl World {
             let untargetable = character.action.untargetable;
             character.action =
                 ActionState::new(character.controlled_hero, [0xff; 5], animation_type);
-            // The untargetable byte belongs to the retained parameter object.
+            // The untargetable byte belongs to the kept parameter object.
             character.action.untargetable = untargetable;
             let destination = self
                 .battle
@@ -938,8 +938,8 @@ impl World {
         } else if matches!(plugin, 0x501 | 0x502) {
             // Standard and flying movement are distinct objects: flying owns
             // avert 350, flying speed 10, height 200, height speed 10. One
-            // Move slot is retained, so a selection whose class differs from
-            // the retained state is a fresh construction.
+            // Move slot is kept, so a selection whose class differs from
+            // the kept state is a fresh construction.
             let kind = if plugin == 0x502 {
                 MovementKind::Flying
             } else {
@@ -1004,7 +1004,7 @@ impl World {
         }
         let clear_confusion = index == 3 && plugin.ids[index] == 0x402 && matches!(mode, 1 | 2);
         if clear_confusion {
-            // The retained APC pointer is released and the shot's local
+            // The stored APC pointer is released and the shot's local
             // confusion byte cleared before the new mode is published.
             plugin.attack_slot = 0;
             plugin.attack_keys = [0; 3];
@@ -1251,7 +1251,7 @@ impl World {
                     )
                 })
             });
-        // The character model's runtime hierarchy root uses the retained character
+        // The character model's runtime hierarchy root uses the stored character
         // quaternion. Copy it directly so its sign is not lost through Euler.
         let quaternion = if has_root {
             actor.rotate.current_quaternion()
@@ -1801,8 +1801,8 @@ impl World {
         self.apply_battle_action_effects_with_scripts(assets, id, &effects, interpreter)
     }
 
-    /// Character load-order pins are admitted before Run, without applying
-    /// them to a live actor. Every source selector retains its packing rule.
+    /// Character load-order pins are accepted before Run, without applying
+    /// them to a live actor. Every source selector keeps its packing rule.
     pub(crate) fn battle_prepare_character_orders(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -2838,7 +2838,7 @@ impl World {
     }
 
     /// The standard action removes the first matching subject from its re-hit
-    /// lock list. The base action does nothing, so the retained standard state
+    /// lock list. The base action does nothing, so the stored standard state
     /// is untouched while inactive.
     pub(crate) fn battle_damage_invincibility_disable(
         &mut self,
@@ -3129,7 +3129,7 @@ impl World {
             if ailment != 0 && ailment == snapshot.ailment && snapshot.team == 0 && !rebirth {
                 // Carried field ailments use the standard parameter's
                 // constructor path and suppress the battle-onset line. Avoid a duplicate
-                // queued initializer when the retained ailment already matches.
+                // queued initializer when the stored ailment already matches.
                 self.battle.progression.pending_effects.retain(|effect|!matches!(effect,crate::combat::effects::EffectCommand::SetAilment{actor,..}if *actor==id));
                 let live = interpreter.as_deref_mut().ok_or_else(|| {
                     io::Error::new(
@@ -3385,7 +3385,7 @@ impl World {
         if let Some((_, row)) = actor.animation.field_immediate.as_mut() {
             row.pending_blend = Some(if blend == 0.0 { f32::MAX } else { blend });
         }
-        // Only an admitted group request that uses the field request selects
+        // Only an accepted group request that uses the field request selects
         // type 1. A missing field package leaves the slot unchanged.
         if use_field
             && let Some((slot, _)) =
@@ -3700,7 +3700,7 @@ impl World {
                 detouring: plugin.action_detouring()?,
                 direction_difference: plugin.direction_difference,
                 // The action process and the charge/item/backstep gates query
-                // the action's retained target, not the parameter's target.
+                // the action's stored target, not the parameter's target.
                 target_holding: character
                     .action
                     .attack_target
@@ -4514,7 +4514,7 @@ impl World {
             .ok_or_else(|| absent("collision process plugin absent"))?;
         let reinitialize = plugin.ids[5] == 0x601 && plugin.collision_model_changed;
         // Process defers only the flag reset to aggregate ready (4).
-        // Ordinary collision eligibility below uses its own phase, even if a
+        // The ordinary collision check below uses its own phase, even if a
         // different plugin is temporarily loading during an equipment reload.
         if reinitialize && self.battle_update_attach_status(id)? == 4 {
             self.battle_collision_init_flags(id)?;

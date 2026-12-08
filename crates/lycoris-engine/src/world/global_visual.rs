@@ -1,5 +1,5 @@
-//! Retained script command 0x68 AA stores, the ordinary copy packet compiler
-//! and the persistence main-loop owner.
+//! Script command 0x68 AA stores, the ordinary copy packet compiler and the
+//! persistence main loop.
 //!
 //! Command 0x68 writes the AA enable and coefficient and requests the main
 //! loop's next rebuild. The stores are distinct from the built packet. The main
@@ -17,11 +17,11 @@ pub const DRAW_WIDTH: u16 = 576;
 pub const DRAW_HEIGHT: u16 = 416;
 pub const DISPLAY_WIDTH: u16 = 640;
 pub const COPY_STRIPS: usize = 18;
-/// Exact proof identity for the source-qualified AA packet compiler. It grants
-/// main-loop command 0x68 consumption by the host AA picture.
+/// Identity the provider reports for the AA packet compiler. It lets the host
+/// AA picture consume main-loop command 0x68.
 pub const ORDINARY_USA_HOST_AA: [u8; 32] = *b"USA host AA MainLoop v1         ";
-/// Exact proof identity for persistence initialization. It grants no AA
-/// configuration.
+/// Identity the provider reports for persistence initialization. It enables no
+/// AA configuration.
 pub const ORDINARY_USA_PERSISTENCE: [u8; 32] = *b"USA CPersistence MainLoop v1    ";
 
 /// CPU system/draw-buffer dimensions, independent from the optional AA copy
@@ -157,7 +157,7 @@ impl CopyPlan {
         })
     }
 
-    /// Reject forged/stale packet arithmetic before touching retained pixels.
+    /// Reject forged/stale packet arithmetic before touching stored pixels.
     pub fn validate(self) -> io::Result<()> {
         if self
             != Self::compile(
@@ -259,7 +259,7 @@ impl GlobalVisualState {
         self.persistence.is_some()
     }
 
-    /// The exact main-loop receipt also qualifies DB initialization. The system
+    /// An installed persistence main loop also enables DB initialization. The system
     /// starts non-progressive; DB initialization uses .9/1.85 AA scales, then
     /// supplies a 640x224 draw/display. The antialias rect rounds the draw
     /// buffer to 576x416. Setting progressive mode explicitly doubles only the
@@ -278,7 +278,7 @@ impl GlobalVisualState {
     }
 
     /// The main loop initializes persistence once before gameplay. A later
-    /// field/title task or host AA admission preserves its stores.
+    /// field/title task or host AA install keeps its stores.
     pub fn install_persistence_main_loop(&mut self, identity: [u8; 32]) -> io::Result<bool> {
         if identity != ORDINARY_USA_PERSISTENCE {
             return Err(unsupported(
@@ -301,9 +301,9 @@ impl GlobalVisualState {
         }
     }
 
-    /// Ordinary source startup proves the packet compiler for the host AA
-    /// picture, which keeps the host resolution and presentation cadence. The
-    /// same startup proof also installs persistence.
+    /// The ordinary startup identity enables the packet compiler for the host
+    /// AA picture, which keeps the host resolution and presentation cadence.
+    /// The same startup also installs persistence.
     pub fn install_host_aa(&mut self, identity: [u8; 32]) -> io::Result<bool> {
         if identity != ORDINARY_USA_HOST_AA {
             return Err(unsupported(
@@ -449,7 +449,7 @@ impl GlobalVisualState {
 
     /// The main loop queues the old packet, rebuilds, then draws. The swap
     /// selects the old active packet before a requested rebuild changes the
-    /// bank. This CPU hook performs no Draw, Copy, VSync or painting admission.
+    /// bank. This CPU hook performs no Draw, Copy, VSync or painting.
     pub fn begin_main_loop(&mut self, flags_174: &mut u8) -> io::Result<MainLoopPlan> {
         let config = self
             .config
@@ -551,10 +551,11 @@ impl GlobalVisualState {
 }
 
 impl super::World {
-    /// Bootstrap admission, after the source-backed application task starts. DB
-    /// initialization qualifies the AA packet compiler before script command
-    /// 0x68. Ordinary play consumes those packets at host resolution. Separate
-    /// receipts keep a persistence-only provider from granting host AA.
+    /// Startup install, after the loaded application task starts. DB
+    /// initialization sets up the AA packet compiler before script command
+    /// 0x68. Ordinary play consumes those packets at host resolution. The two
+    /// identities are separate, so a persistence-only provider does not enable
+    /// host AA.
     pub(crate) fn install_native_persistence_main_loop(
         &mut self,
         assets: &dyn super::EventAssets,
@@ -566,7 +567,7 @@ impl super::World {
     }
 
     /// The isolated seeded event entry has a main loop but no field/title
-    /// process task. Admit only the provider's original startup receipts;
+    /// process task. Install only from the provider's own startup identities;
     /// display capabilities do not register or start an application task.
     pub(crate) fn install_source_visual_main_loop(
         &mut self,

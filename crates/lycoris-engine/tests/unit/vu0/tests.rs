@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn vu0_length_is_lane_sum_then_truncated_vsqrt() {
-    // (x*x + y*y) + z*z, then VSQRT (truncated root in the port's model).
+    // (x*x + y*y) + z*z, then VSQRT (a truncated root here).
     let v = [1.0, 2.0, 3.0];
     assert_eq!(length2(v), 14.0);
     assert_eq!(

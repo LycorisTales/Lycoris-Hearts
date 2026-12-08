@@ -1235,7 +1235,7 @@ impl World {
     }
 
     /// The config loop shares the dictionary wrapper's clear/init parent
-    /// lifecycle. Its host child is admitted only after the outgoing fade holds
+    /// lifecycle. Its host child is opened only after the outgoing fade holds
     /// black; the child's own 15-frame fades belong to the host.
     fn run_camp_settings(&mut self, interpreter: &Interpreter) -> io::Result<bool> {
         use super::game_mode::CampSettingsStage;
@@ -1583,7 +1583,7 @@ impl World {
     /// request and clearing `flags_174` bits 2-3 and `flags_176` bit 5), but the
     /// mode-change table has no arm past 6, so the scene keeps the request and
     /// every later change is refused. Mode 1 outside a live battle takes the same
-    /// admission; its field arm runs in `run_field_mode`.
+    /// check; its field arm runs in `run_field_mode`.
     pub(crate) fn apply_unhandled_mode_request(
         &mut self,
         command: &crate::commands::DecodedCommand,
@@ -1667,7 +1667,7 @@ impl World {
                     {
                         // Exit 2 clears the camp attachment's working flag. The camp's
                         // run removes its task; the ordinary watcher must finish task
-                        // end 9 before the scene observes retained status 8/readiness 6.
+                        // end 9 before the scene observes kept status 8/readiness 6.
                         self.game_mode.menu.exit_stage = 2;
                         self.application.publish_releasing(3);
                         self.game_mode.menu.active = false;
@@ -1739,8 +1739,8 @@ impl World {
                         .windows
                         .set_overlay_running(Overlay::Camp, false);
                     // This restores the environment but does not destroy the
-                    // retained Camp image. A later same-group admission or the
-                    // parameter reset owns that file release.
+                    // kept Camp image. A later task of the same group or the
+                    // parameter reset releases that file.
                 }
                 _ => {}
             }
@@ -2036,7 +2036,7 @@ impl World {
                 )
                 .into_error());
             }
-            // The retained list's selection is reactivated. A newly constructed
+            // The kept list's selection is reactivated. A newly constructed
             // list reads the provider's selection; constructor zero is only the
             // first entry, not every Top return.
             Some((count as u8, self.game_mode.menu.party_card_selection))

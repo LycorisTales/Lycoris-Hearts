@@ -1,4 +1,4 @@
-//! Source-qualified music work at explicit session boundaries.
+//! Music work at explicit session boundaries.
 use super::*;
 use crate::bgm_service::{
     BgmBarrierKind, BgmCreditJournal, BgmCreditKind, BgmCreditSpan, BgmDispatch, BgmRunCommit,
@@ -27,9 +27,9 @@ impl PlaybackSession {
     }
 
     fn retained_title_sound_replays_next_run(&self) -> bool {
-        // Portable replay has not set transcript_replay yet when the host
-        // observes before replay_transcript_step. The installed target owns
-        // those inputs, even when a present-day service would answer differently.
+        // Replay has not set transcript_replay yet when the host checks
+        // before replay_transcript_step. The installed replay target supplies
+        // those inputs, even when the current service would answer differently.
         self.transcript_replay || self.replay_target.is_some()
     }
 
@@ -54,7 +54,7 @@ impl PlaybackSession {
     }
 
     /// Prepare immutable title music on the fresh visual session's provider.
-    /// The retained service still owns the selected source and native clock.
+    /// The kept service still holds the selected source and native clock.
     pub fn prepare_retained_title_music(
         &mut self,
         port: &dyn BgmServicePort,
@@ -76,7 +76,7 @@ impl PlaybackSession {
             .collect()
     }
 
-    /// Execute one host-owned title/menu Sound Run on an existing native owner.
+    /// Execute one host-driven title/menu Sound Run on the existing sound state.
     /// This leaves the committed cut frozen until its caller publishes it.
     pub fn commit_retained_title_sound(
         port: &dyn BgmServicePort,
@@ -173,13 +173,13 @@ impl PlaybackSession {
         self.bgm_service.clone()
     }
 
-    /// Physical attachment identity is independent of the saved session lineage.
+    /// The audio output attachment identity is independent of the saved session history.
     pub fn bgm_attachment(&self) -> u64 {
         self.bgm_attachment
     }
 
     /// Show the current entry state without rewinding or reattaching its
-    /// independent music owner. No script, Run or audio clock advances.
+    /// independent music service. No script, Run or audio clock advances.
     pub fn publish_initial_picture(&mut self) -> io::Result<PictureReport> {
         self.resolve_deferred_digest();
         if self.tick().0 != 0 {
@@ -229,8 +229,8 @@ impl PlaybackSession {
         })
     }
 
-    /// After a physical delivery overrun, move the music owner to the next
-    /// delivery epoch at its produced cut. Nothing logical changes: no credit,
+    /// After an output delivery overrun, move the music service to the next
+    /// delivery epoch at its produced cut. The music state does not change: no credit,
     /// Run, journal row or digest. None while the service is busy.
     pub fn rebind_bgm_delivery(
         &mut self,
@@ -262,8 +262,8 @@ impl PlaybackSession {
             self.tick().0.saturating_add(1),
             None,
         );
-        // Immutable preparation is allowed to block. The independent held
-        // service still owns its last accepted head during this entire scope.
+        // Preparing immutable sources may block. The held music service
+        // keeps its last accepted head throughout.
         let mut prepared = Vec::new();
         for music in port.prepared_demands()? {
             let admission = self
@@ -294,7 +294,7 @@ impl PlaybackSession {
                 sound_keys.insert((source.slot, source.kind, source.alias));
             }
             for request in port.sound_demands()? {
-                // ReadyData owns the next physical selection. A waiting Play
+                // ReadyData decides the next bank selection. A waiting Play
                 // can still refer to the previous map's published source while
                 // that replacement is loading; do not prepare both for slot8.
                 if request.bank == 8 && bank_loads.iter().any(|load| load.slot == 8) {
@@ -365,8 +365,8 @@ impl PlaybackSession {
             cost.mark();
         }
         self.bgm_run_base = Some(base.clone());
-        // The immutable cache is not readiness. Only this joined boundary
-        // makes a newly prepared admission eligible for the ordinary credit.
+        // A filled cache does not make music ready. Only binding here, while
+        // the service is frozen, lets the ordinary credit use a newly prepared source.
         for admission in prepared {
             port.bind_prepared(admission)?;
         }
@@ -476,7 +476,7 @@ impl PlaybackSession {
             self.world.audio.native_bgm.as_ref(),
         ) {
             // DC/D8 retirement is part of this same Sound boundary. Keep the
-            // joined control checkpoint identical to the retained World owner.
+            // frozen control checkpoint identical to World's music controller.
             step.snapshot = owner.snapshot();
         }
         Ok(())
@@ -496,7 +496,7 @@ impl PlaybackSession {
         // FieldControl and character tails can emit after Sound. Drain that
         // same-Run suffix before Publication instead of carrying its original
         // producer boundary into the next Run. Source work still executes only
-        // at the next admitted credit; this collects no additional audio time.
+        // at the next accepted credit; this collects no additional audio time.
         let suffix = self
             .world
             .audio
@@ -530,8 +530,8 @@ impl PlaybackSession {
         if let Some(sink) = &self.bgm_replay_sink
             && let Err(error) = sink(&committed.batch)
         {
-            // Physical reconstruction refusal cannot roll back a committed
-            // logical Run. The enclosing replay transaction handles it.
+            // A refused audio output rebuild cannot roll back a committed
+            // Run. The enclosing replay transaction handles it.
             self.bgm_replay_delivery_error = Some(error.to_string());
         }
         audio.bgm_dispatch = BgmDispatch::NativeCommitted(committed.batch);
@@ -706,7 +706,7 @@ impl PlaybackSession {
     }
 
     /// Absorb the last complete source cut without cloning the replay history.
-    /// The host stops its held-clock driver before taking this barrier.
+    /// The host stops its held-clock driver before this freeze.
     pub fn freeze_bgm_for_host(&mut self) -> io::Result<()> {
         self.resolve_deferred_digest();
         if let Some(port) = &self.bgm_service {

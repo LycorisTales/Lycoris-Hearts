@@ -13,7 +13,7 @@ use crate::{
 };
 use std::io;
 
-/// A loader-qualified result of the game's search for the node named "Root".
+/// The loader's checked result of the game's search for the node named "Root".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RootPositionTarget {
     Missing,
@@ -68,7 +68,7 @@ impl BackgroundVibration {
             .ok_or_else(|| invalid("Command4A life word is missing"))?;
         if life == 0 {
             // Clears life and output only. Existing hierarchy positions are
-            // changed by a later eligible background run.
+            // changed by a later background run that passes its gate.
             self.vector.life = 0.0;
             self.vector.output = [0.0; 4];
         } else {
@@ -104,7 +104,7 @@ impl BackgroundVibration {
             .map(|write| write.value)
     }
 
-    /// Call only after source lookup qualification and the game's settled/halt
+    /// Call only after the source lookup succeeds and the game's settled/halt
     /// gate. FastRandom is the shared EE stream; no other RNG is consumed here.
     fn run(
         &mut self,

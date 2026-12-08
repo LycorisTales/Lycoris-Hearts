@@ -1242,8 +1242,8 @@ impl CampSaveLoadChoice {
     }
 }
 
-/// Camp top-menu dispatch maps source-qualified child classes;
-/// Save/load/settings are typed pending requests for their owner.
+/// Camp top-menu dispatch maps the child classes the source names;
+/// Save/load/settings are typed pending requests for the code that handles them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CampRequest {
     Tag(u8),
@@ -1253,7 +1253,7 @@ pub enum CampRequest {
     Exit,
 }
 
-/// Host-owned settings child admitted from the camp top menu. The request
+/// Host-run settings child opened from the camp top menu. The request
 /// remains live until its matching completion; it never replaces camp state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampSettingsRequest {
@@ -1281,7 +1281,7 @@ pub enum CampSettingsOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeVibrationOption {
     pub enabled: bool,
-    /// One admitted option confirmation, separate from changing the bit.
+    /// One accepted option confirmation, separate from changing the bit.
     pub confirmation: bool,
 }
 
@@ -1885,7 +1885,7 @@ pub struct CampMenu {
     pub party_card_windows: [Option<super::camp_paf_window::CampPafWindow>; 4],
     pub(crate) party_card_requests: Vec<super::camp_paf_window::PartyCardRequest>,
     pub(crate) party_cards_deleted: bool,
-    /// Retained list selection versus the provider's camp selection.
+    /// Kept list selection versus the provider's camp selection.
     pub(crate) party_card_selection: u8,
     party_provider_selection: u8,
     status_personal_request: Option<u16>,
@@ -1964,7 +1964,7 @@ pub struct CampMenu {
     pub ctrl_info_exit: Option<CampCtrlInfo>,
     /// Frames of sync since the camp cursor was created.
     cursor_frame_bits: u32,
-    /// Semantic movement receipts; actual coordinates/history are retained below.
+    /// Logical cursor moves; actual coordinates/history are kept below.
     pub cursor_moves: [Option<CampCursorMove>; 4],
     pub native_cursor: crate::cursor_orbit::CampCursor,
     /// The Camp windows' messages on the shared text pool.
@@ -1976,7 +1976,7 @@ pub struct CampMenu {
 pub const CARD_NAME_TEXT: usize = 10;
 pub const CARD_SKILL_TEXT: usize = 14;
 
-/// A Camp window the port keeps that makes message-object text.
+/// A kept Camp window that makes message-object text.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -2118,7 +2118,7 @@ impl CampWindowState {
 }
 
 /// The Camp windows' message bookkeeping: the window manager's id bitmap and,
-/// per window the port keeps that makes message-object text, its ids and slots.
+/// per kept window that makes message-object text, its ids and slots.
 /// Published to the drawing side, which leaves out what the pool refused.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -2128,7 +2128,7 @@ pub struct CampText {
     pub windows: Vec<CampWindowState>,
     /// Windows deleted since the last text step, released in this order.
     pub released: Vec<crate::message::text_pool::CampWindowText>,
-    /// The message files the port has loaded for the Camp (filled between
+    /// The message files loaded for the Camp (filled between
     /// Runs by `prepare_camp_text_sources`; a restored state reloads them).
     #[serde(skip)]
     pub sources: crate::message::text_pool::CampTextSources,

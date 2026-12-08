@@ -367,8 +367,8 @@ pub(crate) fn verification_field_seed(
     Ok(seed)
 }
 
-/// Development event entry retains the executed R2 initializer's provenance,
-/// records and flags. It is an explicit source fixture, not a story continuation.
+/// Development event entry keeps the seed, records and flags of the executed
+/// R2 initializer. It is an explicit source fixture, not a story continuation.
 pub(crate) fn verification_event_seed(
     assets: &lycoris_session_assets::SourceAssets,
     file: u16,
@@ -2832,7 +2832,7 @@ impl Game {
                 )
             {
                 // Close publications at simulation EOF so the restored event
-                // endpoint drains through its fence during the game's fade.
+                // endpoint drains to its final sample during the game's fade.
                 runtime.complete_audio();
             }
         }
@@ -3672,8 +3672,8 @@ impl Game {
                     // Fit to window frames the title phase (logo, prologue,
                     // title menu): its backdrop is staged for the composed
                     // frame and ends just past it, so the sides are black
-                    // from its first picture, as plan decision 8 has for the
-                    // logo. "Keep events framed" eases bars in over the
+                    // from its first picture, as they are for the logo.
+                    // "Keep events framed" eases bars in over the
                     // sides while an event holds the camera.
                     let canvas = self.presenter.picture_canvas();
                     let fit = self.settings.aspect_ratio.fit_window() && !canvas.is_none();

@@ -1,4 +1,4 @@
-//! Same-RMF dialogue-name assets: build-qualified packet tables, referenced
+//! Same-RMF dialogue-name assets: per-build packet tables, referenced
 //! packets, and the message file's own tile page.
 use lycoris_core::GameBuild;
 use lycoris_formats::rmf::TableBase;

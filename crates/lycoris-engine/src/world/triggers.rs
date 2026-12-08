@@ -386,7 +386,7 @@ fn map_change(world: &mut World, flags: u16) -> Option<bool> {
         // The application request is tested before the background manager's
         // low-six-bit transition mode.
         0 => Some(world.application.flags_174 & 1 != 0 || world.background_mode_low6() != 0),
-        // These bits are the pending time-change mode. A retained transition
+        // These bits are the pending time-change mode. A stored transition
         // record is not this request byte.
         1 => Some(world.application.flags_174 & 0x0c != 0),
 

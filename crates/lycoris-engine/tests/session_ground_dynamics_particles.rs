@@ -888,7 +888,7 @@ fn the_floor_follow_regrounds_an_actor_on_the_displayed_maps_landscape() -> io::
 // 2. Dynamics
 // ---------------------------------------------------------------------------
 
-/// **Engine evidence + host machinery.** One rig integrates inside the Run at
+/// One rig integrates inside the Run at
 /// the Dynamics stage of `ENGINE_STAGES`, gravity pulls the free joint to `+Y`,
 /// and a checkpoint round trip
 /// restores the swing rather than snapping the joint to rest.
@@ -1329,7 +1329,7 @@ fn shared_knuth_strict_failure_rolls_back_scene_script_and_particle_draws() -> i
     words.extend(keep_running(read_random_value(40)));
     words.extend(keep_running(particle_control(1, 0, b"EFFECT00", 1)));
     // Both command 0x68 parameters are authored. The combined AA /
-    // persistence form reaches its unqualified persistence owner after the
+    // persistence form reaches its persistence handler after the
     // same script and particle draws; a missing RBAD simply returns.
     words.extend(command(0x68, 3, &[0.5f32.to_bits(), 0]));
     let mut session = shared_rng_session(words, parameters)?;

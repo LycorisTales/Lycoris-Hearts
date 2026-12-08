@@ -2403,7 +2403,7 @@ impl Rig {
         &self.outputs
     }
 
-    /// Joints across every admitted manager — the count a report means by
+    /// Joints across every registered manager — the count a report means by
     /// "joints integrated" when a tick stepped.
     #[must_use]
     pub fn joints(&self) -> usize {
@@ -2509,8 +2509,7 @@ impl Rig {
 
     /// Step 5. The engine compares the quaternion lane by lane with `c.eq.s`
     /// in the order w, y, z, x — a float compare, so `+0.0` and `-0.0` are the
-    /// same value here. `lycoris_dynamics` compared the raw `u4` view instead,
-    /// which is the one place the legacy latch can differ.
+    /// same value here, unlike a compare of the raw `u4` view.
     fn latch_motion(&mut self, state: ManagerState, blend: f32) {
         if less_equal(blend, 0.0) {
             return;

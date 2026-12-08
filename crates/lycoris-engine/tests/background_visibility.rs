@@ -56,7 +56,7 @@ fn the_unnamed_arm_writes_the_whole_background() -> io::Result<()> {
     Ok(())
 }
 
-/// The retained ordered history is bounded and resolution is last-writer-wins,
+/// The kept ordered history is bounded and resolution is last-writer-wins,
 /// so a looping script cannot grow it and overlapping engine prefixes remain
 /// reproducible.
 #[test]

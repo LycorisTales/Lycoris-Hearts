@@ -39,8 +39,8 @@ pub(super) fn dialogue_loading(world: &super::World) -> bool {
 }
 
 /// The texture loading check holds through raw-ready 4 until attachment.
-/// Script texture admission is synchronous; these retained requests own its
-/// async preparation boundary, regardless of the current scene mode.
+/// Accepting a script texture is synchronous; these stored requests cover its
+/// async preparation, regardless of the current scene mode.
 pub(super) fn textures_loading(world: &super::World) -> bool {
     world
         .battle

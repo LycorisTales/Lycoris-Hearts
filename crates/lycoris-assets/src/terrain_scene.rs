@@ -36,8 +36,8 @@ pub struct SceneConeObject {
     pub radius: f32,
 }
 
-/// Retained outputs written after an object reaches the frustum sphere stage.
-/// None depth means this owner has not published an accepted sphere yet.
+/// Outputs kept after an object reaches the frustum sphere stage.
+/// None depth means no accepted sphere has been published for it yet.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FrustumObjectState {
     pub fog_67: Option<bool>,
@@ -69,7 +69,7 @@ pub struct StaticTerrainScene {
 }
 
 impl StaticTerrainScene {
-    /// Capacity-based storage retained by this checked scene owner. Hash-map
+    /// Capacity-based storage held by this scene. Hash-map
     /// entries include their control bytes and conservative alignment overhead.
     pub fn retained_bytes(&self) -> usize {
         fn vector<T>(values: &Vec<T>) -> usize {
@@ -775,7 +775,7 @@ impl StaticTerrainScene {
         })
     }
 
-    /// Publish using each light's retained angle and current world cache.
+    /// Publish using each light's stored angle and current world cache.
     pub fn update_owned_cone_masks(
         &mut self,
         enabled: bool,

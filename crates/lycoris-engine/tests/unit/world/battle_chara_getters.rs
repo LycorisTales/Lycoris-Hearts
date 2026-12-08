@@ -1,5 +1,5 @@
 //! Authored battle character parameters through the actual interpreter and
-//! WorldHost. The PMF startup and its callbacks are the rule authority.
+//! WorldHost. The PMF startup and its callbacks decide the expected values.
 use super::*;
 use crate::{
     actors::CreateOutcome,

@@ -271,7 +271,7 @@ impl ItemField {
 }
 
 /// What an item's last word (`+0x18`) holds, which follows the item's kind
-/// (`+0x14 >> 4`). The meanings come from the port's readers (`lycoris-engine`
+/// (`+0x14 >> 4`). The meanings come from the engine's readers (`lycoris-engine`
 /// `combat/parameters.rs`, `camp_item_use.rs`, `item_select_data.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WordLayout {

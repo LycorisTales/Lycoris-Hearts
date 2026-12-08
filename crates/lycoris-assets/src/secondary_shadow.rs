@@ -26,7 +26,7 @@ impl<Id: Copy> SecondaryShadows<Id> {
 
     /// Call after mesh/caster/light preparation gates. `selected_rows` already
     /// reflects sorting and limits; `eligible_light_count` is counted before
-    /// limits; row zero uses the primary shadow. The owner creates/clones scene
+    /// limits; row zero uses the primary shadow. The caller creates/clones scene
     /// objects and releases caster references on destruction. A failed
     /// allocation/clone is None, which leaves that slot unavailable.
     pub fn prepare(

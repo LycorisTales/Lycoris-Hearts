@@ -538,7 +538,7 @@ impl Envelope {
 
 impl Voice {
     /// All mutable decoder, interpolation and envelope state deciding future
-    /// samples. Immutable body bytes are qualified by the owning source hash.
+    /// samples. Body bytes are identified by their bank's source hash.
     pub(crate) fn fold_future(&self, word: &mut dyn FnMut(u32)) {
         self.key.fold_future(word);
         self.envelope.fold_future(word);

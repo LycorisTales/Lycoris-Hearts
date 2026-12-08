@@ -194,7 +194,7 @@ pub trait PreparedGroundSource {
         ))
     }
     /// The landscape line iterator's group/edge order over this exact prepared
-    /// RLF incarnation. Origins/attributes use retained group state.
+    /// RLF instance. Origins/attributes use the stored group state.
     fn battle_lines(&mut self) -> io::Result<Vec<crate::combat::movement::LandscapeLine>> {
         Err(gap(
             "prepared source does not own battlefield line iteration",
@@ -269,8 +269,8 @@ impl PreparedFallGround {
             .resource
             .and_then(|resource| world.map.landscape_runtimes.get(&resource.serial));
         let source: Box<dyn PreparedGroundSource> = if !binding.enabled() {
-            // This is the retained, source-transcribed status bit. A
-            // missing provider answer is never used to infer this branch.
+            // This is the stored status bit, as the game sets it. A missing
+            // provider answer is never used to infer this branch.
             Box::new(VacantGroundSource::new(GroundAdmission::Disabled, None)?)
         } else {
             let object_rates = binding.resource.map_or_else(Vec::new, |resource| {
@@ -325,8 +325,8 @@ impl PreparedFallGround {
             _ => {}
         }
         // Query memory survives resource changes until the next writer.
-        // Retain its historical source here: Height/Cross replaces the complete
-        // payload before reading it, using the newly qualified source.
+        // Keep its earlier source here: Height/Cross replaces the complete
+        // payload before reading it, using the newly checked source.
         Ok(Self {
             binding,
             base_query: world.background_query.clone(),
@@ -786,7 +786,7 @@ pub(crate) fn fmodf(x: f32, y: f32) -> f32 {
 
 /// The background height query over an enabled prepared landscape, in EE
 /// words: an exponent-255 coordinate is an ordinary value. The shared height
-/// state starts as reset(true); `group` returns each retained group state
+/// state starts as reset(true); `group` returns each stored group state
 /// after its attached-object refresh, then the landscape reports. The answer
 /// is the selected normal height, else the query Y.
 pub fn landscape_height(
@@ -1011,7 +1011,7 @@ fn middle_point(a: f32, b: f32, c: f32) -> f32 {
 /// The landscape's cross-line search in the first-crossing form the cross
 /// vector uses (nearest false), in EE words: local X/Z straddle tests per
 /// edge, the crossing as start + motion*num/den, and the outputs moved by the
-/// retained origin with cross Y zero.
+/// stored origin with cross Y zero.
 pub fn landscape_cross_line(
     group: &lycoris_formats::rlf::Group<'_>,
     vertices: &[u8],

@@ -33,7 +33,7 @@ pub const TERRAIN_SLOT: usize = 5;
 pub const SCRIPT_SLOT: usize = 2;
 /// Slot-2 script 0 is the map-entry hook and is present in every shipped map.
 pub const ENTRY_SCRIPT: usize = 0;
-/// The D004 reference `RS_BACKGROUND`, recovered from the frozen baseline.
+/// The viewer backdrop colour `RS_BACKGROUND` names.
 pub const D004_BACKGROUND: [u8; 3] = [33, 36, 43];
 
 pub const DAY_FRAMES: f64 = 120.0;

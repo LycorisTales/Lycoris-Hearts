@@ -1,7 +1,7 @@
 use super::*;
 #[test]
 fn fourth_card_uses_eight_draws_then_returns_generated_face_result() {
-    // A retained RNG state selects face2 three times; final candidate0 wins.
+    // A stored RNG state selects face2 three times; the final draw, 0, wins.
     let mut table = [0; 56];
     table[2] = 2;
     table[3] = 2;

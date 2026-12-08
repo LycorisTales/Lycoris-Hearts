@@ -1,6 +1,6 @@
-//! Immutable SEQW preparation for the qualified Csd/Csm owner.
-//! Source access remains outside Run and physical audio callbacks. Bank bodies
-//! selected here carry their content identities into the retained sound work.
+//! Immutable SEQW preparation for the Csd/Csm sound driver.
+//! Source access stays outside Run and physical audio callbacks. Bank bodies
+//! selected here carry their content identities into the kept sound work.
 use lycoris_audio::bank::SeBank;
 use lycoris_core::DiskIndex;
 use lycoris_engine::native_sound::{
@@ -67,7 +67,7 @@ impl Cache {
             other: other.map(Path::to_path_buf),
             lanes,
         };
-        // A retained admission was read between two revision checks when it
+        // A cached bank was read between two revision checks when it
         // was prepared, and returning it reads no source bytes. Every frame asks
         // again for each bank the sound driver holds (four in a battle), so
         // checking the image here would cost two canonicalize + metadata round
@@ -240,7 +240,7 @@ fn vocal_bank(bytes: Arc<Vec<u8>>, programs: &[u16]) -> NativeVocalBank {
         programs: programs.into(),
     }
 }
-/// Bytes one admission holds, each shared allocation counted once.
+/// Bytes one loaded bank holds, each shared allocation counted once.
 fn retained(bank: &NativeSoundBankAdmission) -> usize {
     let mut seen: Vec<&Arc<Vec<u8>>> = vec![&bank.bytes];
     for value in bank.vocal.iter().chain(bank.alternates.iter().flatten()) {

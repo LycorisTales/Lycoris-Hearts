@@ -1,8 +1,8 @@
 //! One ordered shadow colour batch. Source and output must be distinct,
-//! equally sized Rgba8Unorm 4xMSAA textures; receiver depth is retained.
+//! equally sized Rgba8Unorm 4xMSAA textures; receiver depth is kept.
 //!
-//! This module also owns [`prepare_scene_shadows`], the caller side of
-//! `shadow::prepare_shadow_submissions`: for each caster the scene retained it
+//! This module also holds [`prepare_scene_shadows`], the caller side of
+//! `shadow::prepare_shadow_submissions`: for each caster the scene kept it
 //! runs the manager walk, the selection-with-cap, the per-survivor colour rate
 //! and the closed-volume extrusion, in the engine's order (the cap applies
 //! before rejection).
@@ -99,21 +99,21 @@ impl Ablation {
 /// The shadow pass's measurement switches, read once.
 ///
 /// Like [`shadows_suppressed`], these let a before/after pair come out of one
-/// build. `LYCORIS_SHADOW_PROBE` selects two independent legacy halves:
+/// build. `LYCORIS_SHADOW_PROBE` selects two independent alternatives:
 /// `legacy-copy`, a whole-target clear and copy per batch instead of the carry
 /// rectangle (a cost change only, the picture is the same), and `legacy-keys`,
-/// one retained volume buffer per `(caster, light)` pair instead of one per
+/// one kept volume buffer per `(caster, light)` pair instead of one per
 /// prepared draw (which changes the picture wherever a plan repeats a pair).
 /// `legacy` selects both, `full` neither, and the tokens combine with commas.
 /// `LYCORIS_SHADOW_ABLATE` then removes one component of whatever is selected.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Probe {
-    /// Copy the whole target in every batch, as the pass used to.
+    /// Copy the whole target in every batch.
     pub legacy_copy: bool,
-    /// Key retained volumes by `(caster, light)` alone, as the pass used to.
+    /// Key kept volumes by `(caster, light)` alone.
     pub legacy_keys: bool,
-    /// Give a volume that crosses the camera plane the **whole target** as its
-    /// counter scissor, as the pass used to, instead of bounding the
+    /// Give a volume that crosses the camera plane the whole target as its
+    /// counter scissor instead of bounding the
     /// near-clipped triangles. A cost switch only: the near-clipped rectangle
     /// still contains every sample the counter draw can touch, so the picture
     /// is the same and `shadow_stencil::check_near_clipped_bounds` says so on
@@ -121,7 +121,7 @@ pub struct Probe {
     pub legacy_bounds: bool,
 
     pub legacy_depth: bool,
-    /// Keep a volume whose projected extent has no area: retain and upload its
+    /// Keep a volume whose projected extent has no area: keep and upload its
     /// vertices, leave it in its batch, and encode a batch that holds nothing
     /// else. A cost switch only — such a volume covers no sample, so
     /// `ShadowVolume::draw_batch` refused its draw either way.
@@ -131,15 +131,15 @@ pub struct Probe {
 
 impl Probe {
     /// Whether this configuration draws a finished picture. Only an unablated
-    /// one does; a `legacy` one draws the **earlier** finished picture, which is
-    /// what makes it a comparison rather than a reduction.
+    /// one does; a `legacy` selection draws the alternative's finished picture,
+    /// which makes it a comparison rather than a reduction.
     #[must_use]
     pub fn draws_the_picture(self) -> bool {
         self.ablation == Ablation::Full
     }
 
-    /// Whether this configuration draws the **current** picture. `legacy-depth`
-    /// draws the earlier one, which is what makes it a comparison.
+    /// Whether this configuration draws the current picture. `legacy-depth`
+    /// draws the `LessEqual` one instead, which makes it a comparison.
     #[must_use]
     pub fn draws_the_current_picture(self) -> bool {
         self.draws_the_picture() && !self.legacy_depth
@@ -279,7 +279,7 @@ pub struct SceneTargets<'a> {
     pub bindings: Option<&'a mut SceneBindCache>,
     /// Copy the whole target in every batch instead of the carry rectangle,
     /// and publish every batch's counter alpha over the whole target instead
-    /// of over the rectangle a settled predecessor leaves out of date
+    /// of over the rectangle a settled earlier batch leaves out of date
     /// ([`Settled`]).
     ///
     /// The two must draw the same picture, which is why this is a caller's
@@ -327,7 +327,7 @@ pub struct SceneBindCache {
     fetched: Vec<([u8; 3], u8, bool, wgpu::BindGroup)>,
 }
 
-/// A retained render target may outlive many layouts and colour animations.
+/// A kept render target may outlive many layouts and colour animations.
 /// Bound the immutable (source slot, RGB, alpha) bindings independently of the
 /// event length; in-flight passes keep their own wgpu handle references.
 const MAX_SOURCE_BINDINGS: usize = 128;
@@ -634,8 +634,8 @@ pub fn encode(
         attachments.settled,
         batch.setup,
     );
-    // What this batch has to copy out of its source colour. Legacy keeps the
-    // whole-target copy the pass performed before the carry rectangle existed.
+    // What this batch has to copy out of its source colour. `legacy-copy` copies
+    // the whole target instead of the carry rectangle.
     let copy = match (plan.full, attachments.carry) {
         (Some(target), Some(carry)) => Some(clip_rect(carry, target)),
         (target, _) => target,
@@ -1340,7 +1340,7 @@ fn fold_floats<'a>(hash: &mut u64, values: impl IntoIterator<Item = &'a f32>) {
     }
 }
 
-/// One retained caster folded into one word: everything a prepared volume of
+/// One kept caster folded into one word: everything a prepared volume of
 /// that caster is a function of.
 ///
 /// FNV-1a-64 over bit patterns, `TickSnapshot::digest`'s rule, so a lane that
@@ -1443,15 +1443,15 @@ pub struct SceneShadowDraw {
     pub plane: [f32; 4],
     /// The caster's FSS node, for the report.
     pub caster_node: i32,
-    /// The caster's **placement identity** in the scene that retained it: its
+    /// The caster's placement identity in the scene that kept it: its
     /// index in `ScenePass::shadows`, which is the composed scene's placement
     /// order. [`prepare_scene_shadows`] states the index inside the slice it
     /// was handed; a caller that prepares one caster at a time rewrites it with
-    /// that caster's own index, which is what keys the retained buffers.
+    /// that caster's own index, which is what keys the kept buffers.
     pub caster: usize,
     /// [`caster_identity`] folded with this volume's flatten matrix: everything
     /// its vertices are a function of. Equal words mean equal bytes, so a
-    /// retained buffer holding this word needs no rewrite.
+    /// kept buffer holding this word needs no rewrite.
     pub identity: u64,
 }
 
@@ -1470,7 +1470,7 @@ pub struct SceneShadowPlan {
     /// substance preparation, so the slot is consumed and nothing is drawn.
     pub suppressed: usize,
     /// Rows whose colour rate returned `Preserve` and therefore kept the
-    /// volume's retained rate rather than writing a new one.
+    /// volume's kept rate rather than writing a new one.
     pub preserved: usize,
 }
 

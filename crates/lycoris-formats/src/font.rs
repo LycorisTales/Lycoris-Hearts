@@ -384,7 +384,7 @@ impl PartialEq for TilePage {
 impl Eq for TilePage {}
 
 impl TilePage {
-    /// Split a raw block into 512-byte tiles. A partial tail is retained.
+    /// Split a raw block into 512-byte tiles. A partial tail is kept.
     pub fn new(
         page: u8,
         half: u8,

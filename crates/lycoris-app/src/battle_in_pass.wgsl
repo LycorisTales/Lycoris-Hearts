@@ -34,7 +34,7 @@ fn sample_gs(coordinate:vec2<f32>,limit:vec2<i32>)->vec4<f32>{
     let c0=gs_byte(textureLoad(image,clamp(p+vec2(0,1),vec2(0),limit),0));let d=gs_byte(textureLoad(image,clamp(p+vec2(1),vec2(0),limit),0));return floor(mix(mix(a,b,f.x),mix(c0,d,f.x),f.y));
 }
 @fragment fn copy_image(vertex:VertexOut)->@location(0) vec4<f32>{return textureSampleLevel(image,image_sampler,vertex.uv,0.0);}
-// Scene attachments and retained blur images both keep GS bytes/255,
+// Scene attachments and kept blur images both keep GS bytes/255,
 // including alpha's low seven bits when FBA sets its most significant bit.
 @fragment fn capture_scene(vertex:VertexOut)->@location(0) vec4<f32>{
     let colour=textureSampleLevel(image,image_sampler,vertex.uv,0.0);

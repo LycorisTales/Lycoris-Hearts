@@ -68,8 +68,8 @@ pub fn lines(facts: &HudFacts<'_>) -> Vec<String> {
     out
 }
 
-/// One line for a log or a report: the HUD's own text, joined. This is what a
-/// `--play` run prints so the evidence for a release capture states the HUD
+/// One line for a log or a report: the HUD's own lines on one line. This is
+/// what a `--play` run prints so the log for a release capture states the HUD
 /// beside the picture rather than describing it.
 #[must_use]
 pub fn log_line(facts: &HudFacts<'_>) -> String {

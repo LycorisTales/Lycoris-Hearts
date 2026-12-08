@@ -1,7 +1,7 @@
-//! Scene/battle lifecycle with explicit source-backed host actions.
+//! Scene/battle lifecycle with explicit host actions.
 //!
-//! Every wait is driven by qualified evidence; the host must never treat
-//! missing source data as ready.
+//! Every wait is driven by state the host reports; the host must never treat
+//! missing data as ready.
 
 use super::finish::{
     FieldClassEvidence, FinishCharacter, FinishCheck, FinishEffect, FinishFrame, HeroActionEvidence,
@@ -512,7 +512,7 @@ pub struct RuntimeStep {
 /// Each run belongs to the existing Session transaction. observe is read-only;
 /// execute returns the CURRENT operation result, including effectful character
 /// deletion, acquisition, plugin and window calls. An error must roll back the
-/// outer host transaction; run_host commits its candidate runtime only on success.
+/// outer host transaction; run_host commits its staged runtime only on success.
 pub trait BattleLifecycleHost {
     fn observe(&self, phase: BattlePhase) -> io::Result<BattleEvidence>;
     fn execute(&mut self, effect: &BattleEffect) -> io::Result<BattleReply>;
@@ -602,7 +602,7 @@ impl BattlePhase {
 }
 
 impl BattleRuntime {
-    /// Called only after the game-mode change (2 or 6) admission gate succeeds.
+    /// Called only after the game-mode change (2 or 6) check succeeds.
     pub fn new(setup: BattleSetup, quiet: bool) -> Self {
         Self {
             setup,
@@ -685,7 +685,7 @@ impl BattleRuntime {
         self.setup.configure(settings);
     }
     /// The field-life flag is one word: the field's battle-return tail resets the
-    /// World settings and this retained copy together.
+    /// World settings and this stored copy together.
     pub fn reset_field_life_flag(&mut self) {
         self.setup.settings.field_life_flag = -1;
     }
@@ -693,7 +693,7 @@ impl BattleRuntime {
         self.setup.add(order)
     }
 
-    /// Damage and sudden death supply this only at the qualified team-0 enemy-KO call point.
+    /// Damage and sudden death supply this only at the team-0 enemy-KO call point.
     pub fn record_killer(&mut self, character: BattleId) {
         self.killer = Some(character);
     }

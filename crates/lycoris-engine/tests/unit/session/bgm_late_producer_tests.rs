@@ -1,4 +1,4 @@
-//! Run ledger regressions; source decoding has separate actual-asset tests.
+//! Tests of the music operations a Run records; decoding has separate tests on real game data.
 use super::*;
 use crate::{
     bgm_control::{BgmOrigin, BgmRequest, QualifiedBgmInit},
@@ -15,7 +15,7 @@ impl EventAssets for Assets {
 
 fn session() -> io::Result<PlaybackSession> {
     // The explicitly manager-disabled fixture isolates operation collection.
-    // It claims neither a decoded music body nor native SE/DSP qualification.
+    // It tests neither a decoded music body nor SE/DSP output.
     let port = Arc::new(BgmService::new(QualifiedBgmInit::usa_small_ring(true))?);
     let prepared = PreparedEvent {
         identity: PreparedIdentity {

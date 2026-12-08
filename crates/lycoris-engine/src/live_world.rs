@@ -170,7 +170,7 @@ pub const RETAIL_PROFILE: BuildProfile = BuildProfile {
 
 pub const PROFILES: [&BuildProfile; 2] = [&DEBUG_PROFILE, &RETAIL_PROFILE];
 
-/// One build candidate's score against the dump.
+/// One build profile's score against the dump.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BuildProbe {
     pub build: &'static str,

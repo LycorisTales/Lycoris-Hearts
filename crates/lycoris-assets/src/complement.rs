@@ -897,7 +897,7 @@ pub fn sample_complement_into_with_frames(
 
 /// Flagged entries are skipped after this controller's first nonnegative
 /// application. This applies equally to ordinary and complement
-/// stores; skipping an entry leaves the destination's retained value intact.
+/// stores; skipping an entry leaves the destination's current value intact.
 #[allow(clippy::too_many_arguments)]
 pub fn sample_complement_into_with_controller_state(
     animation: &Animation<'_>,

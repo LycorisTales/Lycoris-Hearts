@@ -41,7 +41,7 @@ const CONFIG_MESSAGES: u16 = 9;
 const TEXT_KEY: u64 = 0xC53B_0000_0000_0000;
 /// Object 8's 512-wide comment box at scale 0.7, less the brush margin.
 const COMMENT_WIDTH: i32 = 440;
-/// Retained glyph atlases; text keys are content hashes, so this only bounds memory.
+/// Glyph atlases kept; text keys are content hashes, so this only bounds memory.
 const MAX_TEXT_IMAGES: usize = 512;
 
 pub(crate) struct SettingsArtwork {

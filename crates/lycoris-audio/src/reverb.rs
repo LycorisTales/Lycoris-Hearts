@@ -1,4 +1,4 @@
-//! Source-qualified libsd presets and a checkpointable SPU2 wet-return core.
+//! The sound library's own reverb presets and a checkpointable SPU2 wet-return core.
 //!
 //! The sound library programs the topology and expands its address halfwords
 //! by four. Profiles parse the library's own tables, embedded byte-exact from
@@ -66,7 +66,7 @@ struct Preset {
     work_halfwords: usize,
 }
 
-/// Immutable source admissions shared by both physical effect cores.
+/// The sound library's reverb presets, shared by both effect cores.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct QualifiedReverbProfile {
     presets: [Preset; MODE_COUNT],
@@ -203,9 +203,9 @@ pub(crate) struct Taps([Sites; 2]);
 
 /// One physical SPU2 effect core. No per-sample allocation or source I/O.
 /// RAM covers the largest end-aligned region so an uncleared mode
-/// change retains the same overlapping words, including words outside the
-/// smaller currently selected region. The qualified sound service
-/// owns two instances shared by all of its admitted voices.
+/// change keeps the same overlapping words, including words outside the
+/// smaller currently selected region. The sound service has two
+/// instances shared by all of its voices.
 #[serde_with::serde_as]
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct ReverbCore {

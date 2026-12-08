@@ -51,7 +51,7 @@ impl Overlay {
     }
 }
 
-/// How much of a window class this port owns.
+/// How much of a window class is implemented.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WindowSupport {
     Modelled,
@@ -594,7 +594,7 @@ impl BoxTextBlock {
     }
 }
 
-/// Regional measurements retained from the text sprites before frame placement.
+/// Regional measurements kept from the text sprites before frame placement.
 /// Japan keeps the text output's bounds and advances the cursor by the first option
 /// sprite's height. USA repitches to 28 and lifts the decoration by 14.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -864,7 +864,7 @@ impl Default for MessageBoxParam {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MessageBoxWindow {
-    /// The retained orbit owned by this window's decoration.
+    /// The cursor orbit of this window's decoration.
     pub cursor_orbit: crate::cursor_orbit::CursorOrbit,
     decoration_row: u8,
     /// The cursor slide's controller and accumulated integer displacement.
@@ -907,10 +907,9 @@ pub struct MessageBoxWindow {
     pub open_se_id: u16,
     /// The three slide points.
     pub points: [i16; 6],
-    /// Port-only: how many Runs this window has spent in
-    /// [`box_stage::ACTIVE`] with no session input. The auto-confirm policy
-    /// reads it; the game has no such field and the value never reaches a
-    /// transcribed rule.
+    /// How many Runs this window has spent in [`box_stage::ACTIVE`] with no
+    /// session input. Only the auto-confirm policy reads it; the game has no
+    /// such field and the value never affects game rules.
     pub idle_runs: u32,
 
     frame_clock_bits: u32,
@@ -2243,7 +2242,7 @@ impl WindowCursor {
 #[serde(default)]
 pub struct WindowsSnapshot {
     pub card_cursors: Vec<WindowCursor>,
-    /// Window19 retained host request and menu state; presentation timing remains host-owned.
+    /// Window 19's stored host request and menu state; the host keeps presentation timing.
     pub save_load: Option<super::window_manager::SaveLoadRuntime>,
     pub event_item_replacement: Option<super::event_item_replace::Replacement>,
     pub mission: Option<super::mission_window::MissionSnapshot>,

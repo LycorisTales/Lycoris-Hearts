@@ -173,7 +173,7 @@ impl ModelMaterialIndex {
         self.active_gap_except(tracks, &std::collections::BTreeSet::new())
     }
 
-    /// A sampled destination only stops when it lacks an exact retained
+    /// A sampled destination only stops when it lacks an exact stored
     /// selected-model consumer for this control-list entry.
     pub(crate) fn active_gap_except(
         &self,

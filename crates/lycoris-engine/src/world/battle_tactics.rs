@@ -1,5 +1,5 @@
 //! Area08 tactics window and its own saved clock environment.
-//! All tables, PAF sequences and text are admitted before Run.
+//! All tables, PAF sequences and text are loaded before Run.
 use super::*;
 use crate::{
     combat::{

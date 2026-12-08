@@ -41,7 +41,7 @@ fn returning_title_waits_for_its_initialized_picture_before_starting() {
             .iter()
             .any(|request| matches!(request, BootRequest::StartTitleScript { .. }))
     );
-    // The existing second barrier still waits for the native post-start camera.
+    // The second wait, for the game's post-start camera, still applies.
     assert!(!title_picture_ready(Some(2), 2, Some(0), true));
     assert!(title_picture_ready(Some(2), 2, Some(1), true));
 }

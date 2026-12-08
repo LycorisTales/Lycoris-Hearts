@@ -62,7 +62,7 @@ pub struct TextureStats {
     /// Textures created because nothing of the right size could be reused.
     pub allocations: u64,
     /// Pixel writes performed, whether into a new, a reused or a recycled
-    /// texture. A retained image performs none.
+    /// texture. A kept image performs none.
     pub uploads: u64,
     /// Textures released because no image published them this frame, or because
     /// an image of the same id changed size.
@@ -342,7 +342,7 @@ impl OverlayTextures {
             .filter(|id| used.is_none_or(|used| used.contains(id)))
             .collect();
         // Only a texture whose former image is absent from ALL of this frame's
-        // items may be recycled: a retained image may be drawn later in order.
+        // items may be recycled: a kept image may be drawn later in order.
         let mut available: Vec<CachedTexture> = Vec::new();
         let recyclable: Vec<u64> = live
             .keys()
@@ -390,13 +390,13 @@ impl OverlayTextures {
                     image.pixels.len()
                 )));
             }
-            // Already published and unchanged: retained, no upload.
+            // Already published and unchanged: kept, no upload.
             if let Some(entry) = live.get(&image.key.id)
                 && entry.key == image.key
                 && entry.size == image.dimensions
             {
                 if let Some(mut entry) = live.remove(&image.key.id) {
-                    // The pixels are retained; the field description is
+                    // The pixels are kept; the field description is
                     // refreshed, so a same-key republication can never leave a
                     // stale cell map behind it.
                     entry.sdf = image.sdf.clone();
@@ -1208,7 +1208,7 @@ fn build_pipeline(
                 format: COLOUR_FORMAT,
                 blend,
                 // RGB only. The GS ALPHA register blends RGB, and no FBMSK
-                // evidence for the 2-D primitive group was decoded, so the
+                // value for the 2-D primitive group was decoded, so the
                 // frame's alpha byte stays as the scene resolve wrote it.
                 write_mask: wgpu::ColorWrites::COLOR,
             })],

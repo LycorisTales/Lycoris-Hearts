@@ -201,7 +201,7 @@ fn the_game_speed_multiplier_reaches_the_published_sync() -> io::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// Bounded history and leases
+// Bounded history and holds
 // ---------------------------------------------------------------------------
 
 fn snapshot(tick: u64, actors: usize) -> TickSnapshot {
@@ -386,7 +386,7 @@ fn the_history_caps_at_two_hundred_and_forty_ticks() -> io::Result<()> {
 }
 
 /// The byte ceiling evicts as well, and a snapshot larger than the whole budget
-/// is refused explicitly rather than admitted by emptying the ring.
+/// is refused explicitly rather than stored by emptying the ring.
 #[test]
 fn the_history_caps_on_bytes_and_refuses_an_oversized_snapshot() -> io::Result<()> {
     let limits = HistoryLimits {
@@ -442,7 +442,7 @@ fn posed_snapshot(tick: u64, actors: usize, tracks: usize) -> TickSnapshot {
     out
 }
 
-/// "Never overwrite leased state." A leased entry stops the eviction walk and
+/// Held state is never overwritten. A held entry stops the eviction walk and
 /// the append is refused with a reportable error, which is backpressure on the
 /// reader — the producer's Run still happened.
 #[test]
@@ -463,10 +463,10 @@ fn a_leased_entry_is_never_recycled() -> io::Result<()> {
     let refused = history.append(snapshot(4, 1)).err();
     assert!(matches!(refused, Some(HistoryError::Leased { tick: 1 })));
     assert_eq!(history.stats().refused_leased, 1);
-    // The leased bytes are still readable and still say what they said.
+    // The held bytes are still readable and still say what they said.
     assert_eq!(lease.snapshot().tick, Tick(1));
     assert_eq!(lease.snapshot().actors.len(), 1);
-    // Dropping the lease releases the entry and the same append now succeeds.
+    // Dropping the hold releases the entry and the same append now succeeds.
     drop(lease);
     assert_eq!(history.leases_outstanding(), 0);
     history.append(snapshot(4, 1)).map_err(io::Error::from)?;
@@ -475,7 +475,7 @@ fn a_leased_entry_is_never_recycled() -> io::Result<()> {
 }
 
 /// Ticks must strictly increase, a closed history refuses appends but keeps
-/// leases readable, and retiring a timeline releases the ring without
+/// held entries readable, and retiring a timeline releases the ring without
 /// invalidating a reader's bytes.
 #[test]
 fn the_history_state_machine_rejects_order_and_survives_close() -> io::Result<()> {
@@ -509,7 +509,7 @@ fn the_history_state_machine_rejects_order_and_survives_close() -> io::Result<()
     Ok(())
 }
 
-/// Presentation selects the newest eligible picture from the audio timeline,
+/// Presentation selects the newest picture the audio clock has reached,
 /// never a future tick.
 #[test]
 fn selection_never_returns_a_future_tick() -> io::Result<()> {
@@ -811,7 +811,7 @@ fn replaying_to_completion_returns_the_real_terminal_picture() -> io::Result<()>
 }
 
 /// A retired generation invalidates queued work without touching a reader: the
-/// lease keeps its bytes and its old generation, and the session's generation
+/// held snapshot keeps its bytes and its old generation, and the session's generation
 /// has moved on.
 #[test]
 fn invalidation_bumps_the_generation_and_leaves_leases_readable() -> io::Result<()> {
@@ -904,7 +904,7 @@ fn a_map_load_stages_its_slot_and_a_release_tears_it_down() -> io::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// Engine evidence: character creation
+// Character creation
 // ---------------------------------------------------------------------------
 
 /// A stale [`lycoris_engine::actors::ActorId`] never resolves to whoever moved
@@ -942,7 +942,7 @@ fn a_closed_session_refuses_further_runs() -> io::Result<()> {
     session.close();
     assert!(session.run().is_err());
     assert!(session.take_recorded_inputs().is_err());
-    // Closing keeps the lease readable.
+    // Closing keeps the held snapshot readable.
     assert_eq!(lease.snapshot().tick, Tick(5));
     Ok(())
 }

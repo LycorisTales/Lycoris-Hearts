@@ -207,7 +207,7 @@ impl WorldView<'_> {
     }
 
     pub fn resolve(&self, number: u32, variant: u32) -> io::Result<(u32, u32)> {
-        // Equipment rows are owned results, including the game's misses (0,0).
+        // Equipment rows are real results, including the game's misses (0,0).
         // An absent row is an unresolved/failed lookup, never a raw actor ID.
         // This check runs only where a handler actually decodes a character
         // operand, not for unrelated words that happen to contain 9950.
@@ -306,7 +306,7 @@ pub enum NodeName {
 // 2. Outputs
 // ---------------------------------------------------------------------------
 
-/// A sub-mode this port has not transcribed.
+/// A sub-mode that is not implemented.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Unimplemented {
     pub opcode: u8,
@@ -332,7 +332,7 @@ impl From<Unimplemented> for io::Error {
 /// Where a sub-mode selector came from, and what it was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SubMode {
-    /// The handler has no selector; nothing in it is transcribed.
+    /// The handler has no selector; none of it is implemented.
     Whole,
     /// `(argument >> shift) & mask`.
     Argument { shift: u8, mask: u8, value: u8 },
@@ -708,7 +708,7 @@ pub enum Call {
         speed: f32,
     },
     /// Command 0x24 sets the frame immediately and flags it for the next
-    /// admitted main update.
+    /// main update that runs.
     AnimationFrame {
         actor: ActorRef,
         frame: f32,
@@ -782,7 +782,7 @@ pub enum Call {
         params: VibrationParams,
     },
 
-    /// One ordered call owns the retained controller and any conditional
+    /// One ordered call drives the stored controller and any conditional
     /// command 0xA0 battle/plugin tail. Typed requests are records, not a
     /// second run.
     FallControl {
@@ -1047,14 +1047,13 @@ pub enum Effect {
     Write(FieldWrite),
     Call(Call),
     Fail(EngineFail),
-    /// An arm **inside** an otherwise transcribed handler that this port has
-    /// not taken, reported in the position it would have run.
+    /// An arm that is not implemented inside an otherwise implemented handler,
+    /// reported in the position it would have run.
     ///
-    /// The rule: a handler or sub-mode with nothing transcribed is
-    /// `Err(Unimplemented)`; a handler whose dispatch, operands and requests
-    /// *are* transcribed but whose tail is not keeps the transcription and
-    /// carries the same typed value here, so a session never loses the part
-    /// that is evidence and never silently runs the part that is not.
+    /// A handler or sub-mode with nothing implemented is `Err(Unimplemented)`;
+    /// a handler whose dispatch, operands and requests are implemented but whose
+    /// tail is not runs the implemented part and carries the same typed value
+    /// here, so the missing part is reported and never silently skipped.
     Unimplemented(Unimplemented),
     /// The handler tests the preceding call's result and returns -1 without
     /// raising an error when it failed; nothing after this point runs.
@@ -1068,9 +1067,9 @@ pub struct WorldMutation {
     /// The character the handler resolved, when it resolved one.
     pub target: Option<ActorRef>,
     pub effects: Vec<Effect>,
-    /// Typed request provenance in handler order. Owned Fall and Connect requests
-    /// have corresponding ordered calls; unowned callees instead
-    /// retain their [`Effect::Unimplemented`] at the game's call point.
+    /// Typed requests in handler order. Implemented Fall and Connect requests
+    /// have matching ordered calls; callees that are not implemented instead
+    /// keep their [`Effect::Unimplemented`] at the game's call point.
     pub requests: Vec<ActorRequest>,
     /// Operand words the handler consumed, the character selector included.
     pub words_consumed: usize,
@@ -1136,7 +1135,7 @@ impl WorldMutation {
         })
     }
 
-    /// The untranscribed arms this mutation reports in place.
+    /// The arms this mutation reports as not implemented, in place.
     pub fn unimplemented(&self) -> impl Iterator<Item = Unimplemented> + '_ {
         self.effects.iter().filter_map(|effect| match effect {
             Effect::Unimplemented(value) => Some(*value),
@@ -1145,8 +1144,8 @@ impl WorldMutation {
     }
 
     /// Push one [`ActorRequest`] and, in the same position of
-    /// [`Self::effects`], the [`Unimplemented`] that names the callee this
-    /// port does not own.
+    /// [`Self::effects`], the [`Unimplemented`] that names the callee, which
+    /// is not implemented here.
     fn request(&mut self, request: ActorRequest, opcode: u8, mode: SubMode) {
         self.requests.push(request);
         self.effects
@@ -3048,7 +3047,7 @@ pub fn command_32(
 
 /// The World supplies an indirect duration read from the originating script
 /// slot.
-/// Keeping that read outside the pure decoder preserves its shared RNG owner.
+/// Keeping that read outside the pure decoder keeps it on the shared RNG.
 pub(crate) fn command_32_with_duration(
     args: &DecodedArgs<'_>,
     view: &WorldView<'_>,

@@ -310,7 +310,7 @@ impl World {
             .actors
             .get(effect)
             .ok_or_else(|| io::Error::other("required battle actor disappeared"))?;
-        // SSF visibility/SAF22..24 share the retained local visibility field.
+        // SSF visibility/SAF22..24 share the stored local visibility field.
         if actor
             .animation
             .applied

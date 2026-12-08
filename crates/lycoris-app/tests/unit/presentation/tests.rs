@@ -17,7 +17,7 @@ fn native_reset_retains_cpp_history_once_across_the_title_runtime() -> Result<()
     presenter.retire_for_native_reset(None)?;
     assert!(presenter.texture().is_none());
     assert!(presenter.native_reset_pending);
-    // Title initialization resets its reporting after the game start receipt.
+    // Title initialization resets its reporting once the game start is confirmed.
     presenter.reset_measurements();
     presenter.enter_epoch(8, None);
     assert_eq!(presenter.staged_persistence_media.as_ref(), Some(&media));

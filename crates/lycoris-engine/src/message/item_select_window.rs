@@ -1126,7 +1126,7 @@ impl ItemSelectWindow {
                 detail.clock_bits = (detail.clock() + sync.max(0.0)).to_bits();
             }
             // Every fresh button except R3 closes the child. The close press
-            // never reaches the retained list or transaction. Only the shop
+            // never reaches the list or transaction behind it. Only the shop
             // plays a sound on the close.
             if admitted
                 && pressed & 0xfffb != 0
@@ -1829,7 +1829,7 @@ impl ItemSelectWindow {
     /// Right PAF) and tens (step 10, Left PAF) points. Up/Down add the step:
     /// a repeat stops at 1 and the maximum, a fresh press wraps from there,
     /// and an overshoot clamps. Each push plays its PAF and the cursor sound;
-    /// none is admitted while a PAF moves.
+    /// none is accepted while a PAF moves.
     fn run_quantity(&mut self, input: Option<WindowInput>) {
         let max = i32::from(
             self.rows
@@ -2082,7 +2082,7 @@ impl ItemSelectWindow {
 
     fn set_focus(&mut self, focus: ItemSelectFocus) {
         let previous = self.focus;
-        // Confirmation overlays the retained count/subtotal cards. Only a return
+        // Confirmation overlays the count/subtotal cards, which stay open. Only a return
         // to the list dismisses those cards; returning to count dismisses confirm.
         if previous != focus
             && ((matches!(previous, ItemSelectFocus::Confirm | ItemSelectFocus::Leave)

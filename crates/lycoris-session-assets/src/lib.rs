@@ -208,7 +208,7 @@ impl EventFiles {
             .map(|inner| &inner[..])
     }
 
-    /// Drop every retained inner archive, for walks over the whole table.
+    /// Drop every kept inner archive, for walks over the whole table.
     pub fn clear_retained(&mut self) {
         self.retained_archives.clear();
     }
@@ -986,12 +986,12 @@ pub struct SourceAssets {
     packing_files: lycoris_engine::world::packing_files::PackingFiles,
     /// Present for [`SourceAssets::open`], which captures the same revision
     /// stamped into `PreparedIdentity`. Direct fixture providers have no
-    /// source-qualified initializer until their caller supplies one.
+    /// source revision until their caller supplies one.
     source_revision: Option<String>,
-    /// Exact startup proof prepared by open; fixtures remain unqualified.
+    /// Startup identity prepared by open; fixtures have none.
     persistence_identity: Option<[u8; 32]>,
     host_aa_identity: Option<[u8; 32]>,
-    /// Immutable combat tables and all authored AI lists, admitted outside the
+    /// Immutable combat tables and all authored AI lists, loaded outside the
     /// update.
     combat_source: combat_source::Cache,
     sound_banks: combat_sound::Cache,
@@ -1008,11 +1008,11 @@ pub struct SourceAssets {
     /// True only inside the consuming, revision-bracketed startup batch.
     preparation_batch: bool,
     files: EventFiles,
-    /// Dynamic mode-1 entries whose direct resources were admitted. Runtime
-    /// admission never recursively visits selectable entries. Provider state
+    /// Dynamic mode-1 entries whose direct resources were loaded. Loading
+    /// during play never recursively visits selectable entries. Provider state
     /// survives seeks; no entry is prepared twice.
     admitted_events: BTreeSet<(i32, u32)>,
-    /// Direct map references discovered while admitting those entries, waiting
+    /// Direct map references discovered while loading those entries, waiting
     /// for the session to hand them to the presentation loader. The simulation
     /// provider and picture loader intentionally own separate source caches.
     pending_visual_maps: Vec<u32>,
@@ -1306,7 +1306,7 @@ impl SourceAssets {
         self.parsed_clip_count = 0;
     }
 
-    /// [`Self::read_character_vfs`] through the retained datacenter.
+    /// [`Self::read_character_vfs`] through the kept datacenter.
     fn read_character(&mut self, address: &vfs::Address) -> io::Result<Vec<u8>> {
         let mut reader = match self.datacenter.take() {
             Some(center) => vfs::Vfs::with_center(self.source.as_ref(), DECODE_LIMIT, center),
@@ -1633,8 +1633,8 @@ impl SourceAssets {
         Ok(())
     }
 
-    /// Passive, source-qualified adjacency. Missing landscape knowledge keeps
-    /// rows eligible. Refusal scripts and current flags never blacklist maps.
+    /// Passive adjacency from prepared source data. Missing landscape knowledge
+    /// keeps rows in the list. Refusal scripts and current flags never blacklist maps.
     pub fn prepared_adjacent_map_candidates(&self, map: u32) -> Vec<u32> {
         let Some(exits) = self.map_exits.get(&map) else {
             return Vec::new();
@@ -1783,8 +1783,8 @@ impl SourceAssets {
     /// A path- and timestamp-independent identity sampled from immutable files
     /// common to ISO and extracted-folder sources. Disk 27 is the build identity
     /// overlay; disk 5 is the data-center table that addresses the game's
-    /// indexed payloads. This is deliberately not a full-disc hash: replay's
-    /// final target digest remains the authority for all state-relevant input.
+    /// indexed payloads. This is deliberately not a full-disc hash: the final
+    /// target digest is what covers all state-relevant input.
     pub fn portable_source_fingerprint(&self) -> io::Result<String> {
         const SAMPLE_LIMIT: u64 = 32 * 1024 * 1024;
         const SAMPLE_FILES: [DiskIndex; 2] = [DiskIndex(5), DiskIndex(27)];
@@ -2165,9 +2165,9 @@ impl SourceAssets {
         Ok(self.clips.get_mut(&key).and_then(Option::as_mut))
     }
 
-    /// Reuse the existing sampler with retained bytes installed only for this
+    /// Reuse the existing sampler with kept bytes installed only for this
     /// synchronous call. A scoped override leaves the ordinary address cache
-    /// untouched, including on io::Error. Taking only the cached value retains
+    /// untouched, including on io::Error. Taking only the cached value keeps
     /// map nodes and prepared scratch rather than reallocating on each Run.
     fn with_retained_clip<T>(
         &mut self,
@@ -2201,7 +2201,7 @@ impl SourceAssets {
     /// bytes, so one read answers both the dynamics and the particle hook.
     ///
     /// `slot` is the kind-0 entry `selector` names, so two models of one
-    /// character are two chains rather than one retained chain.
+    /// character are two chains rather than one shared chain.
     fn model_chain_for(
         &mut self,
         disk: DiskIndex,
@@ -3354,12 +3354,12 @@ impl SourceAssets {
             .map(|entry| entry.value)
             .collect::<Vec<_>>();
 
-        // An event admitted during play is started by a script Run, so whatever
+        // An event loaded during play is started by a script Run, so whatever
         // this prepares is a synchronous stall of that Run. Its characters are
         // loaded by the script straight away (Command 0x20 in the same Run), so
         // they are prepared here. Its maps are only the targets of map changes
         // it may make: the Journey pig's script names all fourteen warp
-        // destinations, about 220 ms on its first open. A map is read from disc
+        // destinations, a long stall on its first open. A map is read from disc
         // when the game changes to it, behind the change's fade, and every map
         // lookup here loads on demand, so maps are left to the change itself.
         // The pre-session prewarm (`prewarm`) still prepares an event's maps.
@@ -3608,7 +3608,7 @@ pub struct AssetCounts {
     pub ez_misses: u64,
     pub voice_hits: u64,
     pub voice_misses: u64,
-    /// Cache occupancy: how many distinct answers were retained.
+    /// Cache occupancy: how many distinct answers were kept.
     pub clips_cached: u64,
     pub field_motion_entries: u64,
     /// Fixed inline provider storage, excluding allocator metadata and RSS.
@@ -3626,7 +3626,7 @@ pub struct AssetCounts {
     pub map_wind_bytes: u64,
     /// Cached source allocations also pinned by a live world or snapshot.
     pub map_particle_active_bytes: u64,
-    /// Source allocations owned only by this cache and eligible for eviction.
+    /// Source allocations held only by this cache, so they can be evicted.
     pub map_particle_evictable_bytes: u64,
     /// `(disk, selector)` pairs asked for their own effect tree, how many
     /// declared one, and the bytes a live session still shares.
@@ -4012,7 +4012,7 @@ impl EventAssets for SourceAssets {
 
     fn model_reads_idle(&self) -> Option<bool> {
         // The source provider performs model reads synchronously. Pending
-        // per-character requests remain in World until their own receipt.
+        // per-character requests stay in World until each one completes.
         Some(true)
     }
 
@@ -4033,7 +4033,7 @@ impl EventAssets for SourceAssets {
     fn model_read_complete(&mut self, disk: DiskIndex, selector: u8) -> io::Result<Option<bool>> {
         // The model chain, not PackageFacts/RCAD, is the selected modeling
         // data. Preserve an actual source I/O failure instead of turning it
-        // into a completed receipt or an absent authored model.
+        // into a completed read or an absent authored model.
         let key: ModelKey = (disk.0, Some(selector));
         if self
             .models
@@ -8035,7 +8035,7 @@ fn unsupported_actor_pose_channel(
             .and_then(|track| track.channels.get(scalar.channel))
             .map(|channel| usize::from(channel.axis & 0xf));
         // Type40/41's runtime axis nibble selects one lane of the renderer
-        // quad. Values outside the four-lane object have no qualified host
+        // quad. Values outside the four-lane object have no supported host
         // destination; the valid lanes are preserved in colour_writes.
         if matches!(scalar.type_id, 40 | 41) && !axis.is_some_and(|lane| lane < 4) {
             return Some(PoseChannelGap {
@@ -8202,7 +8202,7 @@ fn copy_pose(
     }
     // The object writers address fields on the bound object rather
     // than on a named TrackPose row. Preserve their exact entry identities
-    // for the retained object owner and complement capture.
+    // for the bound object's writer and complement capture.
     for scalar in sampled.scalars() {
         if matches!(scalar.type_id, 16..=24 | 45..=47) {
             out.push_object_write(lycoris_engine::animation_driver::ObjectWrite {

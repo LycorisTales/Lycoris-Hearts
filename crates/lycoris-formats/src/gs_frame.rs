@@ -387,7 +387,7 @@ impl PrivilegedRegisters {
     }
 
     fn page_shape_holds(page: &[u8], holes: &[usize]) -> bool {
-        // Scalar field checks first: they reject almost every candidate in the
+        // Scalar field checks first: they reject almost every page in the
         // long zero regions of a savestate blob without touching 8 KiB.
         let (Ok(pmode), Ok(smode2), Ok(csr), Ok(display1), Ok(display2)) = (
             read_u64(page, 0x00),

@@ -192,7 +192,7 @@ fn saved_message_speed_is_live_and_survives_restore() -> io::Result<()> {
     }
     assert_eq!(talk.revealed(), 3);
     // The saved bits are read at each glyph; a change during the page
-    // affects the next callback and is retained in a checkpoint clone.
+    // affects the next callback and is kept in a checkpoint clone.
     talk.set_observed_message_speed(3);
     let mut restored = talk.clone();
     for _ in 0..4 {

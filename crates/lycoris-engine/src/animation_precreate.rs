@@ -17,12 +17,12 @@ pub struct PrecreatedSourceTable {
     mode: u8,
     /// Each controller's state and object lifetime, parallel to offsets.
     states: Vec<PrecreatedRowState>,
-    /// Per-row logical bindings prepared during a qualified constructor call.
+    /// Per-row logical bindings prepared during a supported constructor call.
     /// Active main/sub bindings are separate and may select another row.
     plans: Vec<Option<crate::animation_colour::PreparedColourControllerRow>>,
     /// Raw HFAS +0x10/+0x11 captured with successful component construction.
     flags: Vec<Option<[u8; 2]>>,
-    /// Exact IDOM entry owners retained for each successfully built row.
+    /// Exact IDOM entry bindings kept for each successfully built row.
     modifiers: Vec<Option<Vec<modifiers::ModifierEntryBinding>>>,
     /// The node each track was bound to by the row's first controller creation,
     /// or by the table's pre-bind; later creations reuse these without a name
@@ -193,7 +193,7 @@ impl PrecreatedSourceTable {
     }
     /// The production construction path also retains the exact per-row
     /// logical bindings and raw HFAS flags. None is a failed constructor;
-    /// Unsupported is a host qualification stop before publishing any rows.
+    /// Unsupported stops before publishing any rows.
     pub fn prepare_mode2_qualified(
         &mut self,
         mut create: impl FnMut(
@@ -328,7 +328,7 @@ impl PrecreatedSourceTable {
         }
     }
     /// Acquire a row with its bound constructor result. Mode2 reuse returns
-    /// the plan retained at precreation; mode1 rebuilds on every acquisition.
+    /// the plan kept at precreation; mode1 rebuilds on every acquisition.
     pub fn acquire_qualified(
         &mut self,
         index: usize,

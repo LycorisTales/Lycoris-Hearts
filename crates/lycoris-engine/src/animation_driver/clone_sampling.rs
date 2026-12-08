@@ -7,7 +7,7 @@ use crate::animation_precreate::modifiers::{
 
 impl ActorAnimation {
     /// Cloning creates main then sub immediately, without sampling.
-    /// Call on a candidate so unsupported binding cannot partially publish it.
+    /// Call on a staged copy so an unsupported binding cannot leave it half applied.
     pub(crate) fn prepare_clone_bindings(
         &mut self,
         source: &ActorAnimation,
@@ -267,8 +267,8 @@ impl AnimationDriver {
             let Some(actor) = actors.get(id) else {
                 continue;
             };
-            // Candidate preserves the complete destination on an unowned later
-            // channel. Source state is never installed as destination state.
+            // Sample into a staged copy, so a later unsupported channel leaves the
+            // destination untouched. Source state is never installed as destination state.
             let mut next = actor.animation.clone();
             let result = self.sample_clone_controllers(
                 assets,

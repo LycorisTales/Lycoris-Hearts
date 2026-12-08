@@ -457,7 +457,7 @@ pub struct MorphTarget<'a> {
     pub selection: RecordSelection,
     /// Payload `+0x0C`, relative to the payload.
     pub list_offset: u32,
-    /// Payload `+0x10`: no reader found; the legacy writer carries it verbatim.
+    /// Payload `+0x10`: no reader found; kept but unused.
     pub unknown_10: u32,
 
     pub initial: f32,

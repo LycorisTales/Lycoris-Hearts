@@ -217,7 +217,7 @@ fn frozen_cut_round_trips_and_restores_into_the_uninterrupted_future() {
             .journal_through(saved.cut.accepted_credit - 1)
             .is_err()
     );
-    // Same barrier and attachment rules as `restore`.
+    // Same freeze and attachment rules as `restore`.
     assert!(fresh.restore_snapshot(loaded.clone(), 1).is_err());
 
     // Both continue identically: the loaded run is the uninterrupted run.
@@ -371,7 +371,7 @@ fn a_forgotten_journal_refuses_earlier_cuts_and_keeps_later_ones() {
         tail.first().map(|span| span.first_serial),
         Some(origin.cut.accepted_credit + 1)
     );
-    // Cuts before the retained history are refused by every restore.
+    // Cuts before the kept history are refused by every restore.
     assert!(service.restore(early, 1).is_err());
     // The origin still restores.
     service.restore(origin.clone(), 1).unwrap();

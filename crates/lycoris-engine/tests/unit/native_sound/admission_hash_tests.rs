@@ -28,7 +28,7 @@ fn unchanged_bank_allocations_hash_once_across_repeated_run_admissions() {
     original.vocal = Some(vocal(vec![5, 6, 7], &[11, 12]));
     original.alternates[0] = Some(vocal(vec![8, 9], &[]));
     for _ in 0..120 {
-        // Both the EE service admission and the IOP work binding validate
+        // Both the EE service's bank load and the IOP work binding validate
         // the same source-provider Arc clones during every Run.
         let service = original.clone();
         let work = service.clone();

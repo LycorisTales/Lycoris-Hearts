@@ -115,9 +115,7 @@ pub struct CampProgram {
     pub content: crate::snapshot::StaticName,
 }
 
-/// The camp-style classes the shipped corpus reaches, transcribed.
-///
-/// Rows are ordered by the `event-sweep` execution census.
+/// The camp-style classes the game's data reaches.
 pub const CAMP_PROGRAMS: &[CampProgram] = &[
     CampProgram {
         window: 13,
@@ -237,7 +235,7 @@ pub const CAMP_PROGRAMS: &[CampProgram] = &[
     },
 ];
 
-/// The program for a window id, when this port has one.
+/// The program for a window id, when one is implemented.
 #[must_use]
 pub fn program(window: u32) -> Option<&'static CampProgram> {
     CAMP_PROGRAMS.iter().find(|row| row.window == window)
@@ -362,7 +360,7 @@ impl CampCard {
     }
 
     /// Advance the clock without the dwell rule, for the finishes whose wait
-    /// this port does not own.
+    /// is decided elsewhere.
     fn accumulate(&mut self, sync: f32) {
         if !self.working {
             return;
@@ -404,7 +402,7 @@ pub struct CampStyleWindow {
     pub manager_elements: i32,
 
     pub(super) manager_retiring: u8,
-    /// The transcribed manager program, when this port has one for the id.
+    /// The manager program, when one is implemented for the id.
     #[serde(with = "program_by_window")]
     pub program: Option<&'static CampProgram>,
 
@@ -449,7 +447,7 @@ pub struct CampStyleWindow {
     pub warp_location_code: u32,
     pub warp_region: Option<u8>,
     /// The town or castle base display. The world Warp variant has its
-    /// separate admitted-icon controller below.
+    /// separate icon controller below.
     pub warp_base: Option<crate::world::game_mode::MapCamp>,
     pub warp_base_seed: Option<crate::world::game_mode::MapCamp>,
     /// The world display's base and goal icons, adopted at frame-in.
@@ -465,7 +463,7 @@ pub struct CampStyleWindow {
     pub warp_navigable: [bool; 24],
     pub warp_blocked: bool,
     pub warp_fade_working: bool,
-    /// Source `(x, y, radius)` of each admitted point, parallel to
+    /// Source `(x, y, radius)` of each selected point, parallel to
     /// `warp_selected`.
     pub warp_geometry: [[i16; 3]; 24],
 
@@ -1966,7 +1964,7 @@ impl CampStyleWindow {
                 // One manager element for each of the four. The cursor and
                 // its orbit stay elements for good (deleting the cursor only
                 // plays PAF 0x168), and the finish threshold rises to 2 while
-                // the manager has that cursor, so the port counts neither and
+                // the manager has that cursor, so neither is counted here and
                 // keeps the threshold at 0.
                 self.manager_elements = self.manager_elements.saturating_add(4);
             }
@@ -2783,7 +2781,7 @@ impl CampStyleWindow {
                 let close = skip || card_pad.held & crate::pad::confirm_button() != 0;
                 card.work(sync, settled, close);
             }
-            // Window20 has its own phase owner above. The remaining
+            // Window 20 has its own phase handling above. The remaining
             // point-cursor preview still waits on its policy/session button.
             CampFinish::CardAnimation | CampFinish::PointCursor => {
                 card.accumulate(sync);
@@ -3458,7 +3456,7 @@ impl CampStyleWindow {
         }
     }
 
-    /// Source record `(x, y, radius)` for each admitted point, in
+    /// Source record `(x, y, radius)` for each selected point, in
     /// `warp_selected` order.
     pub fn set_warp_geometry(&mut self, geometry: &[[i16; 3]]) {
         self.warp_geometry = [[0; 3]; 24];
@@ -4002,7 +4000,7 @@ impl CampStyleWindow {
             return false;
         }
         self.closed_by_policy = true;
-        // Eligibility is decided before this helper is called. Once due,
+        // The caller decides whether this applies. Once due,
         // press the button the class itself reads. This also preserves direct
         // skip-button probes for card dwell classes, whose real confirm shortcut
         // exists even though auto-confirm does not target them.
@@ -4165,7 +4163,7 @@ pub struct MapNameWindow {
 }
 
 /// Who sent window 5 its kind-5 parameter. Both senders name a message-data
-/// slot, but the port resolves the two slots through different assets, so
+/// slot, but the two slots resolve through different assets here, so
 /// the plate carries which one it was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum MapNameSource {

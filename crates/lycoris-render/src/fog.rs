@@ -259,7 +259,7 @@ pub fn sample_day_fog(
 }
 
 /// Keep the distance and colour/control frames distinct. The colour
-/// evaluator retains its explicit qualified domain; no wrapped fallback.
+/// evaluator accepts only its checked domain; there is no wrapped fallback.
 pub fn sample_fog_at_frames(
     slot4: Option<&[u8]>,
     segment_limit: usize,

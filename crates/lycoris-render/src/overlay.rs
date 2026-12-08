@@ -611,10 +611,8 @@ pub enum ColourScale {
 /// The texture one item samples, and which part of it.
 ///
 /// `id` is a caller-owned handle; `revision` changes exactly when the pixels
-/// do. That pair is the Rust form of the legacy compositor's rule — "arrays are
-/// immutable publications: identity changes mean new pixels" — expressed as
-/// data instead of as Python object identity, so a cache cannot be fooled by a
-/// reallocated buffer landing on a recycled address.
+/// do. Identity is carried as data rather than a buffer address, so a cache
+/// cannot be fooled by a reallocated buffer landing on a recycled address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TextureKey {
     pub id: u64,
@@ -639,7 +637,7 @@ pub struct TextureRef {
 pub struct OverlayImage {
     pub key: TextureKey,
     pub dimensions: [u32; 2],
-    /// Immutable pixel storage shared by retained atlases and frame publications.
+    /// Immutable pixel storage shared by cached atlases and frame publications.
     pub pixels: Arc<[[u8; 4]]>,
     /// Set when some of this atlas's cells carry a **signed distance field**
     /// in their red channel instead of colour ([`SdfAtlas`]). `None` — every
@@ -1310,7 +1308,7 @@ pub fn nearest_texel(
 /// gouraud** item ([`corners_planar`]) uses [`interpolated_corner`], the affine
 /// function its two triangles share. Any other gouraud item is refused rather
 /// than approximated, because there the strip's split decides the colour and the
-/// GS's own edge rule is not transcribed.
+/// GS's own edge rule is not implemented.
 ///
 /// `texel` is asked for the sampled byte of each textured item that covers the
 /// pixel; it receives the item so it can run [`nearest_texel`] itself, which

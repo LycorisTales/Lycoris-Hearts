@@ -1,10 +1,10 @@
 //! The background's mutable ambient quad and the object manager's glare and
 //! flare light state.
 //!
-//! Static environments and qualified animated AmbientColor quads are owned
-//! here. Other SAF lanes retain the existing Picture sampler; presence is
-//! never guessed absent and no unqualified quad is admitted to the saved
-//! environment.
+//! Static environments and animated AmbientColor quads with known values are
+//! handled here. Other SAF lanes keep the existing Picture sampler; presence
+//! is never guessed absent and no quad with unknown values is written to the
+//! saved environment.
 use super::{MapResource, World};
 use crate::commands::DecodedCommand;
 use std::io;
@@ -109,8 +109,8 @@ impl LightSnapshot {
 /// colour unconditionally; popping restores both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AmbientSnapshot {
-    /// `None` only while this port does not own the live quad at Push. The
-    /// clear colour beside it is always owned and is still saved.
+    /// `None` only while the live quad is unknown at Push. The clear colour
+    /// beside it is always known and is still saved.
     pub raw_1460: Option<[u32; 4]>,
     pub clear_14b0: u32,
 }
@@ -125,7 +125,7 @@ impl AmbientSnapshot {
 }
 
 /// An auto-rate controller with two keys at times 0 and duration. The
-/// background reads it at the retained time 0, without the run camera fog
+/// background reads it at the stored time 0, without the run camera fog
 /// makes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct AmbientAnimation {
@@ -141,7 +141,7 @@ pub struct BackgroundEnvironment {
     pub manager_310: [u32; 4],
     pub lights: LightSnapshot,
     pub light_qualified: bool,
-    /// Full quad qualification is distinct from renderer RGB qualification.
+    /// Whether the full quad is known, separate from whether the renderer RGB is.
     pub ambient_quad_qualified: bool,
     static_ambient: bool,
     manager_rgb_qualified: bool,
@@ -300,7 +300,7 @@ impl BackgroundEnvironment {
             self.ambient_quad_qualified = true;
             self.propagate_ambient();
         } else if !self.static_ambient {
-            // Keep the existing independently qualified Picture SAF sampler.
+            // Leave this to the Picture SAF sampler, which has its own checks.
             self.ambient_quad_qualified = false;
             self.manager_rgb_qualified = false;
             self.manager_owned = false;
@@ -399,8 +399,8 @@ impl World {
             return Ok(());
         }
         let mut saf = None;
-        // A missing retained source/phase owner remains unqualified, as it
-        // was before full-quad sampling. Never borrow another map's clock.
+        // Without a stored source and its phase state the quad stays unknown.
+        // Never borrow another map's clock.
         if !self.map.environment.static_ambient
             && let Some(resource) = self.map.environment.source
             && self.map.slots.slots()[0].resource == Some(resource)

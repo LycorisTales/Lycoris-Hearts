@@ -121,7 +121,7 @@ pub const MAX_CACHED_CELLS: usize = 1024;
 ///
 /// Four cell units is comfortably more than the whole ring
 /// ([`OUTLINE_RING`] = 2.125) plus a pixel of antialiasing footprint at any
-/// window this port draws, and it puts the quantisation step at
+/// window drawn here, and it puts the quantisation step at
 /// `2 * 4 / 255 = 0.031` cell units — 0.022 plane units, a fortieth of a
 /// picture pixel at the 1280x720 capture.
 pub const SDF_RANGE: f32 = 4.0;
@@ -1327,7 +1327,7 @@ impl GlyphFont {
     }
 
     /// Pixel identity for shared atlas publication. A file path is not an
-    /// identity: different bytes or fit rules must invalidate retained texels.
+    /// identity: different bytes or fit rules must invalidate cached texels.
     #[must_use]
     pub fn pixel_identity(&self) -> [u8; 32] {
         let mut digest = lycoris_core::digest::Digest::new();

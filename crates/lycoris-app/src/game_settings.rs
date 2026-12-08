@@ -1154,7 +1154,7 @@ impl GameSettings {
     /// Discovery supplies only attached devices: DirectInput uses
     /// DIEDFL_ATTACHEDONLY and XInput requires a successful state query. The
     /// view's `connected` flag describes the selected live poll, not discovery
-    /// availability, so unselected attached entries are eligible here.
+    /// availability, so unselected attached entries can be chosen here.
     pub(crate) fn initialize_connected_controller(
         &mut self,
         attached_devices: &[ControllerDeviceView],

@@ -21,15 +21,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The admission/hold transition log.
+/// The transition log for the wait before the first picture.
 ///
-/// `LYCORIS_ADMISSION_TRACE=1` makes the three actors of first-picture
-/// admission — [`crate::cutscene_view::PlaybackRuntime::poll`]'s preload arm,
+/// `LYCORIS_ADMISSION_TRACE=1` makes the three parts that wait for the first
+/// picture — [`crate::cutscene_view::PlaybackRuntime::poll`]'s preload arm,
 /// this module's [`LoadingService`] and the picture worker's own held-tick
 /// settle — each announce their transitions on stderr with a millisecond
-/// stamp. It exists because the admission deadlock this module fixes is a
-/// *timing* question ("which arm ran, when the package was requested, when the
-/// cache filled") that no counter in the report can answer after the fact.
+/// stamp. A stall there is a timing question ("which arm ran, when the package
+/// was requested, when the cache filled") that no counter in the report can
+/// answer after the fact.
 ///
 /// Off by default and read once: a disabled trace costs one relaxed atomic
 /// load per call site.
@@ -70,7 +70,7 @@ pub mod admission_trace {
         }
     }
 
-    /// Repeated observations are not admission transitions. Preserve their
+    /// Repeated observations are not transitions. Preserve their
     /// occurrence count without making every ready actor wait for stderr.
     pub(super) fn sample_repetition(count: &mut u64) -> bool {
         *count = count.saturating_add(1);
@@ -86,11 +86,11 @@ const PACKAGE_LIMIT: usize = 16 * 1024 * 1024;
 /// Read limit for one map archive. The largest shipped archive is far inside
 /// this; an archive needing more is a finding, not a silently truncated scene.
 const MAP_LIMIT: usize = 32 * 1024 * 1024;
-/// Retained per-tick preparation rows.
+/// Per-tick preparation rows kept.
 const MAX_PICTURE_ROWS: usize = 32_768;
-/// Retained diagnostic lines.
+/// Diagnostic lines kept.
 const MAX_DIAGNOSTICS: usize = 256;
-/// The longest this worker sleeps when nothing is eligible.
+/// The longest this worker sleeps when nothing is due.
 ///
 /// A ceiling, not a period: the wait is normally the time to the next tick
 /// boundary, and this only bounds a clock that has stopped (a paused session,
@@ -1829,9 +1829,9 @@ struct PreparedPlacement {
     used: u64,
 }
 
-/// Prepared placements retained before retired keys are swept. A key carries
+/// Prepared placements kept before retired keys are swept. A key carries
 /// the actor's animation serial, which only grows, so without a sweep every
-/// animation switch of a long session stayed resident. The sweep keeps what
+/// animation switch of a long session would stay resident. The sweep keeps what
 /// the current picture uses; anything else is rebuilt identically on demand.
 const MAX_PREPARED_PLACEMENTS: usize = 4096;
 
@@ -1930,7 +1930,7 @@ fn pose_words(
         }
         // Actor LivePlacement uses this full word as its content identity.
         // RGBA changes can arrive at an unchanged animation frame, including
-        // retained IDOM values after an apply-once SAF write has disappeared.
+        // kept IDOM values after an apply-once SAF write has disappeared.
         if node.rgba_colour.is_some()
             || node.rgba_alpha.is_some()
             || node.rgba_components.iter().any(Option::is_some)
@@ -2570,9 +2570,9 @@ impl PoseFacts {
 struct SceneStages {
     /// Composing the scene's packages and live placements.
     compose: Duration,
-    /// Writing the retained content from them.
+    /// Writing the kept content from them.
     content: Duration,
-    /// Why the retained content started empty: `map` when the picture shows
+    /// Why the kept content started empty: `map` when the picture shows
     /// another map than this buffer last prepared, `fresh` when the buffer's
     /// content was still held elsewhere. `None` when it was kept.
     cold: Option<&'static str>,
@@ -2582,8 +2582,8 @@ struct SceneStages {
 }
 
 /// Decide whether one prepared packet should be replaced by a newer snapshot
-/// that became eligible while it was being built. `already_retried` is the
-/// liveness bound: at most one consecutive packet may be discarded.
+/// that became due while it was being built. `already_retried` is the
+/// bound: at most one consecutive packet may be discarded.
 fn should_catch_up_after_preparation(
     mailbox: &SnapshotMailbox,
     prepared: Tick,
@@ -2680,15 +2680,15 @@ impl Picture {
             let (eligible, basis) = self.selector.eligible(audio, active_nanos);
             self.enter_epoch(epoch);
             self.sync_map_dependencies();
-            // Prepare the ticks after the eligible one and hand each over with
+            // Prepare the ticks after the due one and hand each over with
             // the instant it falls due (`PacketSlot::publish`), so preparation
-            // never sits between a tick becoming eligible and the vsync that
+            // never sits between a tick becoming due and the vsync that
             // wants it; the presenter still shows nothing the audio clock has
             // not reached. A capture hold selects its own tick. Look ahead only
-            // once the eligible tick has been handed over (otherwise it is the
+            // once the due tick has been handed over (otherwise it is the
             // picture owed now, and skipping it would double the swap
-            // interval); with eligible+1 also published, a free slot licenses
-            // eligible+2. `preparation_horizon` also refuses a farther
+            // interval); with due+1 also published, a free slot allows
+            // due+2. `preparation_horizon` also refuses a farther
             // published tick after a clock rollback.
             let horizon =
                 held_picture.unwrap_or_else(|| preparation_horizon(eligible, self.published_tick));
@@ -2710,7 +2710,7 @@ impl Picture {
                 self.slot.wait_until_capacity(MAILBOX_WAIT);
                 continue;
             }
-            // Reserve a buffer before taking a lease. If the presenter still
+            // Reserve a buffer before taking a published tick. If the presenter still
             // owns the third set, leave the snapshot in its bounded mailbox.
             let Some(mut packet) = self.slot.sets().acquire() else {
                 if let Ok(mut status) = self.status.lock() {
@@ -2730,7 +2730,7 @@ impl Picture {
                     self.slot.sets().release(packet);
                     continue;
                 }
-                // Hold the status boundary until the exact lease is taken.
+                // Hold the status lock until the exact tick is taken.
                 // Expiry and transport changes clear the capture through this
                 // same lock, so they cannot replace it between validation and
                 // mailbox consumption.
@@ -2828,7 +2828,7 @@ impl Picture {
                 packet.diagnostics.push(note);
             }
             packet.preparation_ms = started.elapsed().as_secs_f64() * 1000.0;
-            // The lease is released the moment the packet no longer needs the
+            // The tick is released the moment the packet no longer needs the
             // snapshot: the history entry becomes recyclable at this point and
             // not at some later collection.
             drop(lease);
@@ -2924,7 +2924,7 @@ impl Picture {
             }
             // Selection is made before `fill` and `prepare_scene`, while the
             // fixed-step engine continues to execute Runs on its own thread.
-            // Re-read the same audio/wall eligibility after that work. If a
+            // Re-read the same audio/wall due tick after that work. If a
             // newer due snapshot is already waiting, publishing this packet
             // would make the GUI display old engine state even though
             // `PacketSlot` correctly chooses the newest *prepared* packet.
@@ -3251,7 +3251,7 @@ impl Picture {
                         .unwrap_or_default(),
                 );
             }
-            // Pin every address used by the retained content keys until the
+            // Pin every address used by the kept content keys until the
             // next successful or failed preparation has stopped reading it.
             content.pins.clone_from(&packet.placements);
             content.map_pin.clone_from(&packet.map);
@@ -4133,7 +4133,7 @@ impl Picture {
         self.fill_map(snapshot, packet);
 
         // Package identity stays in character-slot order; the game's model
-        // admission serials carry the independent paint-order tie-break.
+        // registration serials carry the independent paint-order tie-break.
         let mut poses = PoseCursor::new(&snapshot.poses);
         let mut tree_lights: Vec<TreeLightRequest> = Vec::new();
         for actor in &snapshot.actors {

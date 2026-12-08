@@ -1,4 +1,4 @@
-//! Immutable combat inputs admitted at the session preparation boundary.
+//! Immutable combat inputs loaded when the session is prepared.
 //!
 //! The engine does not read the disc. The production asset provider fills this
 //! snapshot from the game's parameter, technique and character AI archives.
@@ -12,7 +12,7 @@ use std::{collections::BTreeMap, io, sync::Arc};
 #[serde(default)]
 pub struct BattleSourceTables {
     pub source_revision: String,
-    /// Content digest of the admitted tables and their in-game addressing.
+    /// Content digest of the loaded tables and their in-game addressing.
     pub content_digest: [u8; 32],
     #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub person_parameters: Arc<[u8]>,

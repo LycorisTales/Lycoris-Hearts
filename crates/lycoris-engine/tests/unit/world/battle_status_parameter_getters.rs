@@ -37,7 +37,7 @@ fn fixture() -> io::Result<World> {
         prefix[0x25] = 77;
         prefix[0x54] = 6;
     }
-    // Declared enemy table addressing for the original e1089 witness.
+    // Enemy table row 89, laid out as enemy e1089's entry.
     let mut enemies = vec![0; 90 * 0x6c];
     let row = &mut enemies[89 * 0x6c..90 * 0x6c];
     for (at, value) in [(0, 75_i32), (4, 200), (8, 0), (12, 9999)] {

@@ -20,7 +20,7 @@ use std::{
 const SEGMENT_LIMIT: usize = 65536;
 const NODE_LIMIT: usize = 65536;
 
-/// What the source says it is, from `build::identify` evidence only.
+/// What the source says it is, as decided by `build::identify` only.
 #[derive(Debug, Clone)]
 pub struct SourceIdentity {
     pub path: String,
@@ -591,7 +591,7 @@ impl MapRow {
     /// The engine's own classification of this disk file. A map row is a map
     /// because `GetMapFileNumber` reaches its file number, not because it was
     /// enumerated here; `classify` is asked so the browser shows the same
-    /// evidence string the Models browser does.
+    /// classification string the Models browser does.
     #[must_use]
     pub fn classification(&self) -> Classification {
         lycoris_formats::catalog::classify(DiskIndex(self.disk), GameBuild::Unknown)

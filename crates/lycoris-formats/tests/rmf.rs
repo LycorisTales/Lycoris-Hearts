@@ -103,8 +103,7 @@ fn missing_duplicate_and_unsorted_offsets_are_all_preserved() -> io::Result<()> 
 #[test]
 fn out_of_range_offsets_and_counts_fail_bounded() {
     let glyphs = GlyphTable::empty();
-    // An offset past the payload is refused rather than silently clamped, which
-    // is what the legacy Python slicing did.
+    // An offset past the payload is refused rather than silently clamped.
     let past_end = header([0, 0, 0, 0], &[0x1000]);
     assert!(parse(&past_end, &glyphs).is_err());
 

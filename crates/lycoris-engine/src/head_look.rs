@@ -847,7 +847,7 @@ pub struct StepInput<'a> {
     pub chain: &'a [ChainJoint],
 }
 
-/// Port states with no engine counterpart, or engine paths this port refuses
+/// States with no original counterpart, or original paths refused here
 /// to guess. Never a substitute for a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HeadLookDiagnostic {

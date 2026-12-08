@@ -2,7 +2,7 @@
 //! near the centre of the picture.
 //!
 //! Its run reads 8 x 8 blocks of the GS Z buffer back, takes the largest Z
-//! and turns it into a distance through the inverse screen matrix. The port
+//! and turns it into a distance through the inverse screen matrix. This
 //! keeps that state machine and replaces only the source of the Z: the same
 //! pixels of the camera's projection cast against the meshes drawn by then
 //! ([`depth`]), the attached maps' and the drawn characters' meshes.
@@ -55,7 +55,7 @@ const SCREEN_ORIGIN: i32 = 2048;
 const SCREEN_CENTRE: f32 = 2048.0;
 
 /// What the readback query found: the largest PSMZ24 Z over the blocks (0,
-/// the cleared value, where nothing is drawn), `None` when the port has no
+/// the cleared value, where nothing is drawn), `None` when there is no
 /// camera frame to cast from.
 pub type Readback = Option<u32>;
 
@@ -189,10 +189,10 @@ impl AutoFocus {
             self.skip = false;
             return None;
         }
-        // The active camera's screen matrix. A frame the port could not make
+        // The active camera's screen matrix. A frame that could not be made
         // has none.
         let terms = terms?;
-        // Port: with no camera frame the query cast no ray, so the Z the game
+        // With no camera frame the query cast no ray, so the Z the game
         // read is not known. Writing nothing keeps the stored focus distance.
         let zmax = readback?;
         // The inverse screen matrix's z, at most 50000 and at least 0
@@ -602,8 +602,8 @@ impl super::World {
             return surfaces;
         }
         let mut carry = CarryState::default();
-        // The kicker's culling, which the port does not run for every map
-        // object otherwise.
+        // The kicker's culling, which is not otherwise run for every map
+        // object.
         let culling = self.object_culling(assets);
         self.auto_focus_map_surfaces(assets, blocks, culling.as_ref(), &mut carry, &mut surfaces);
         self.auto_focus_actor_surfaces(assets, blocks, &mut carry, &mut surfaces);

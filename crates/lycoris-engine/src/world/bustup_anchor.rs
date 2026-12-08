@@ -166,7 +166,7 @@ impl World {
 
     /// An attached child's world is built from its parent's node when the
     /// child is drawn, so a weapon copied along with a bust-up clone is in the
-    /// portrait's hand on its first frame. This port folds attachments once per
+    /// portrait's hand on its first frame. Attachments are folded once per
     /// Run, at the Differ stage, before the message phase creates the clone and
     /// moves its anchor; without this the copy keeps its source's field
     /// placement for one frame. Fold the portraits' descendants again, parents

@@ -1,4 +1,4 @@
-//! Variable-length code tables of ITU-T H.262 Annex B, transcribed from the
+//! Variable-length code tables of ITU-T H.262 Annex B, copied from the
 //! specification, and the lookup structures that decode them.
 //!
 //! Each table is a list of [`Code`]s exactly as Annex B prints it: the code

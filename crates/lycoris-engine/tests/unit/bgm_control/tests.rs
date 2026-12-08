@@ -910,7 +910,7 @@ fn bgm_control_displaced_preparation_completes_exactly_once_and_restores_atomica
     assert_eq!(live.phase(), BgmPhase::AwaitPlayedPublication);
 
     // Reset preserves a delayed preparation callback's old reset/origin;
-    // its completion cannot create either a live source or new qualification.
+    // its completion cannot create a live source or a prepared entry.
     let mut reset = pending_flag2(false);
     let outstanding = reset.state.preparation_callbacks[0].clone();
     reset.reset(origin(3, 0)).unwrap();

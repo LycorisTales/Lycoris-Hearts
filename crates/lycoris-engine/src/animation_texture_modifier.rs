@@ -34,7 +34,7 @@ pub struct TextureModifierOwner {
 pub struct TextureModifierLayout {
     pub owners: Vec<TextureModifierOwner>,
     /// A relocated kind-5 SPFTEXTURE name could not be resolved from bytes.
-    /// Such a row cannot be qualified by an unrelated source name.
+    /// Such a row is never matched through an unrelated source name.
     pub unresolved_names: Vec<(ColourObjectId, i32)>,
 }
 
@@ -243,7 +243,7 @@ pub struct PaletteLiveValue {
 
 /// One selected-model texture modifier in attachment order. Record
 /// identity distinguishes duplicate slot/name attachments; `initial` is the
-/// constructor value and `value` is the retained live field after SAF or
+/// constructor value and `value` is the kept live field after SAF or
 /// named script writes. UV records come from IDOM, with record_offset zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TextureLiveValue {

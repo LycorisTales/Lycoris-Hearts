@@ -59,7 +59,7 @@ fn scalar_bits(channel: &Channel<'_>, frame: f32) -> io::Result<u32> {
 fn rgba_hermite_uses_the_ee_mac_profile_between_exact_keys() -> io::Result<()> {
     let channel = event_cloud_alpha(75);
 
-    // Exact control points bypass interpolation, just as the retained GIF
+    // Exact control points bypass interpolation, just as the recorded GIF
     // run at frame 250 is the sole nearby run with selected alpha 38.
     assert_eq!(scalar_bits(&channel, 150.0)?, 0x3f00_0000);
     assert_eq!(scalar_bits(&channel, 250.0)?, 0x3f80_0000);

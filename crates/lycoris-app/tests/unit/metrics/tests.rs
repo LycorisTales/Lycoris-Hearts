@@ -86,8 +86,8 @@ fn incomplete_or_uncalibrated_cannot_pass() -> Result<(), String> {
 
 #[test]
 fn the_run_and_picture_gate_keeps_every_ported_refusal_rule() -> Result<(), String> {
-    // Three tags, two joined intervals, one Run and one picture each: the
-    // same join `correlated_cpu_report` performs, with no GUI lane.
+    // Three tags, two matched intervals, one Run and one picture each: the
+    // same matching `correlated_cpu_report` performs, with no GUI lane.
     let report = combined_run_picture_report(
         &[0, 1, 2],
         &[None, Some(1.0), Some(4.0)],
@@ -98,7 +98,7 @@ fn the_run_and_picture_gate_keeps_every_ported_refusal_rule() -> Result<(), Stri
     )?;
     assert_eq!(report.matched, 2);
     assert!(report.complete);
-    // Joined before the percentile: both totals are 5, so p95 is 5.
+    // Summed per interval before the percentile: both totals are 5, so p95 is 5.
     assert_eq!(report.p95_ms, Some(5.0));
     assert!(report.passed);
     // An uncalibrated window cannot pass however good the numbers are.

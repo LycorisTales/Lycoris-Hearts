@@ -1,4 +1,4 @@
-//! Source-qualified, portable ownership of the sole SAC work chain.
+//! The single SAC music work chain, checked against its source data.
 use crate::{
     bgm_control::{
         BgmReceipt, BgmReceiptKind, BgmSourceCommand, QualifiedBgmInit, StampedBgmSourceCommand,
@@ -63,8 +63,8 @@ impl BgmBoundary {
     }
 }
 
-/// Catalog proof includes the actual selected catalog entry, independently of
-/// the SAC body. A numeric music/disk mapping is never sufficient admission.
+/// The catalog check includes the actual selected catalog entry, independently of
+/// the SAC body. A music/disk number mapping alone is never enough.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmCatalogEntryIdentity {
     pub build: GameBuild,
@@ -84,7 +84,7 @@ pub struct BgmSourceDescriptor {
     pub offset: u64,
     pub bytes: u64,
     pub identity: work::SourceIdentity,
-    /// Read/revalidation metadata, excluded from portable equality/digest.
+    /// Read/revalidation metadata, excluded from equality and the digest.
     pub source_revision: Option<String>,
 }
 impl PartialEq for BgmSourceDescriptor {
@@ -295,7 +295,8 @@ impl Default for BgmWorkBudget {
 }
 
 // The implementation below is the single mutable driver, never one ring per
-// catalog entry. Service/ledger/credit and publication ownership live above it.
+// catalog entry. The music service above it handles credits, command
+// bookkeeping and publication.
 #[serde_with::serde_as]
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct BgmWorkState {
@@ -353,8 +354,8 @@ static BGM_RUNTIME_FINGERPRINT_SECRETS: RapidSecrets = RapidSecrets::seed(0);
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct BgmSourceStep {
-    /// The predecessor's fingerprint for a public execution. A service job
-    /// names its predecessor by the leased head instead, so it carries none.
+    /// The previous state's fingerprint for a public execution. A service job
+    /// names its previous state by the held head instead, so it carries none.
     pub before_fingerprint: Option<BgmRuntimeFingerprint>,
     pub credit_serial: u64,
     pub next: BgmWorkState,
@@ -364,8 +365,8 @@ pub struct BgmSourceStep {
     pub sound_output: Option<crate::native_sound::NativeSoundPcm>,
 }
 
-/// One accepted or staged numeric owner. A job borrows this exact Arc, and its
-/// result is accepted only while that Arc is still the owner. The work never
+/// One accepted or staged music work state. A job borrows this exact Arc, and its
+/// result is accepted only while that Arc is still the current head. The work never
 /// changes once sealed, so only a digest hashes its words.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct BgmOwnedHead {
@@ -389,7 +390,7 @@ impl std::ops::Deref for BgmOwnedHead {
     }
 }
 
-/// Finite job lease of an owned numeric predecessor, not a second work clone.
+/// A job's hold on the previous work state's head, not a second copy of the work.
 pub(super) struct BgmCheckedPredecessor {
     head: Arc<BgmOwnedHead>,
 }
@@ -560,8 +561,8 @@ impl BgmWorkState {
         BgmRuntimeFingerprint(hash.finish())
     }
 
-    /// Fresh canonical SHA-256 for offline source/checkpoint evidence. Runtime
-    /// ownership and publication use the separately typed fingerprint above.
+    /// Fresh canonical SHA-256 for offline source and checkpoint checks. Runtime
+    /// checks and publication use the separately typed fingerprint above.
     pub fn digest(&self) -> [u8; 32] {
         let mut sha = Digest::new();
         // Keep the canonical fresh traversal, including every sound-driver
@@ -626,8 +627,8 @@ impl BgmWorkState {
             sound.fold_digest(word);
         }
     }
-    /// Execute one admitted portable 60Hz wake and its finite lower cuts. This
-    /// never advances a device queue and never consults a wall clock.
+    /// Run one accepted 60 Hz wake and the bounded source work it triggers.
+    /// This never advances a device queue and never consults a wall clock.
     pub fn execute(
         &self,
         prepared: &[BgmPreparedAdmission],
@@ -745,7 +746,7 @@ impl BgmWorkState {
                 .sound
                 .as_ref()
                 .ok_or_else(|| unsupported("sound bank bind without sound driver"))?;
-            // A re-admission that would bind nothing keeps the current driver.
+            // Binding a bank again when nothing would change keeps the current driver.
             if sound.binds_unchanged(admission) {
                 continue;
             }
@@ -777,11 +778,11 @@ impl BgmWorkState {
         let mut received_eof = false;
         let mut sound_commands = Vec::new();
         for stamped in commands {
-            // Immutable preparation is an independently admitted source job.
-            // A held credit may encounter its demand first. Retain that FIFO
-            // command (and its suffix) while existing represented IOP work
-            // advances; missing bytes are neither readiness nor permanent I/O
-            // failure. The ledger removes only through last_command_serial.
+            // Preparing a music source is a separate job, so a held credit may
+            // reach a command that needs it first. Keep that command (and the
+            // ones after it) queued while the running IOP work advances; missing
+            // bytes are neither readiness nor a permanent I/O failure. Only
+            // commands up to last_command_serial leave the queue.
             let demand = match &stamped.command {
                 BgmSourceCommand::EnsurePrepared { music, .. } => Some(*music),
                 BgmSourceCommand::Play { music, .. }
@@ -892,8 +893,8 @@ impl BgmWorkState {
                         // A Pop empties the input and reads the saved chunk
                         // from the disc again.
                         owner.input_read_wakes = NATIVE_SAC_DISC_READ_WAKES;
-                        // Successful driver admission consumes the saved-valid
-                        // flag. A later Push may establish another snapshot.
+                        // A Pop the driver accepts clears the saved snapshot.
+                        // A later Push may save another.
                         step.next.retained = None;
                         step.next.controls.ramp = crate::native_audio_ramp::LevelRamp::settled(0);
                         step.next.controls.ramp.to(127, ramp);
@@ -926,7 +927,7 @@ impl BgmWorkState {
                                 NATIVE_SAC_DISC_READ_WAKES
                             },
                         });
-                        // The legacy start_offset name denotes the Play
+                        // The start_offset field holds the Play
                         // request's fade word: the driver latches its low 16
                         // bits as the fade-in duration, not a compressed-byte
                         // or PCM seek. Fresh Play resets
@@ -937,7 +938,7 @@ impl BgmWorkState {
                         if resume {
                             // The fresh fallback of a Pop keeps the Pop ramp
                             // (a Pop fades in over 60) and drops
-                            // any snapshot, as an admitted Pop does.
+                            // any snapshot, as an accepted Pop does.
                             step.next.retained = None;
                             step.next.controls.ramp.to(127, ramp);
                         } else {

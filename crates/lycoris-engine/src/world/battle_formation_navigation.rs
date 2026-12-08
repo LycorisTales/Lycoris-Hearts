@@ -63,7 +63,7 @@ struct BattleNavigationHost<'a> {
     base: BattleFormationHost<'a>,
     move_box: Option<[[f32; 4]; 4]>,
     /// Collision volumes for the wave formation's distance query (prepared
-    /// only for a wave navigator with geometry admitted).
+    /// only for a wave navigator whose geometry is loaded).
     hit_geometry: Option<super::battle_geometry::BattleHitGeometry>,
 }
 
@@ -540,7 +540,7 @@ impl FormationNavigationHost for BattleNavigationHost<'_> {
 
 impl World {
     /// The difference and frame count of the current active move-box position
-    /// controller, using the retained KODS owner at both endpoints.
+    /// controller, using the stored KODS owner at both endpoints.
     fn battle_navigation_dist_per_time(
         &self,
         assets: &mut dyn EventAssets,

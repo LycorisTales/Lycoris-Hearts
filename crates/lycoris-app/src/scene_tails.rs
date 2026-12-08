@@ -1,4 +1,4 @@
-//! Tail effect strips: retained four-vertex world-space strips. These use the
+//! Tail effect strips: kept four-vertex world-space strips. These use the
 //! scene's ordinary paint/clip/material pipeline. They do not use a particle's
 //! camera-facing expansion or substitute the anchor centre.
 use super::*;
@@ -134,8 +134,8 @@ pub(super) fn append_content(
         }
         build.quads += draw.vertices.len() / 4;
         build.items.push(SceneItem {
-            // Generated trail geometry has its own effect admission, rather
-            // than a map FSS node for the retained visibility mask.
+            // Generated trail geometry has its own effect registration, rather
+            // than a map FSS node for the kept visibility mask.
             node: None,
             key,
             material: 0,

@@ -379,7 +379,7 @@ fn put32(bytes: &mut [u8], at: usize, value: u32) {
 /// shift and the reserved shifts, with the loop, repeat and terminator flags,
 /// and residual patterns from all-zero to all-`8` (the exact `-32768` bound).
 /// The strict mode refuses the reserved-shift blocks and the hardware and
-/// legacy modes accept them, so the sweep starts from a body all three modes
+/// compatibility modes accept them, so the sweep starts from a body all three modes
 /// have an answer for.
 fn fixture_adpcm() -> Vec<u8> {
     let mut data = Vec::new();

@@ -126,7 +126,7 @@ pub struct LifeTriggerEntry {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LifeController {
     pub actor: ActorRef,
-    /// Legacy field name: this is the any/all selector, NOT a delete inhibit.
+    /// Despite its name, this is the any/all selector, not a delete inhibit.
     /// True means all conditions must settle; false means any. The decoder
     /// keeps argument bit 4 here for command 0x35.
     pub inhibit_delete: bool,

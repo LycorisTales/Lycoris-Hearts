@@ -1,6 +1,6 @@
 //! Tail (sword-trail) effects and character mosaics.
 //! The paired-point ring belongs to the effect, independently of the actor's
-//! motion controller. Draw vertices are retained: an invalid ring segment does
+//! motion controller. Draw vertices are kept: an invalid ring segment does
 //! not replace the vertices last written.
 use crate::{actors::ActorId, animation_colour::ColourObjectId};
 use std::{io, sync::Arc};
@@ -36,7 +36,7 @@ pub struct CharacterMosaic {
     /// Starts at 2 with the filter hidden; each Run counts it down and shows
     /// the filter at zero, so the second Run is the first drawn.
     pub warmup: u8,
-    /// The shared object-manager admission key, for paint ordering.
+    /// The shared object-manager registration key, for paint ordering.
     pub registration: u64,
     /// Run's last placement (node + eye direction * distance).
     pub position: Option<[f32; 3]>,

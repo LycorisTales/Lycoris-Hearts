@@ -28,7 +28,7 @@ const WALK_MOTION: u8 = 2;
 const AGAINST_REQUEST: (u8, u8) = (9, 3);
 const ALONG_REQUEST: (u8, u8) = (10, 4);
 
-/// The stairs check's Run for one admitted, unclipped field character.
+/// The stairs check's Run for one active, unclipped field character.
 pub(super) fn character_run(actor: &mut Actor) -> io::Result<()> {
     // The character's collision class.
     if !actor.collision_present {
@@ -219,8 +219,8 @@ fn switch_motion_ez(
         None => 0,
     };
     actor.animation.motion_active_slot = slot;
-    // Without a field or battle set in that slot the port has no processor
-    // to address the row by; it is not offered.
+    // Without a field or battle set in that slot there is no processor to
+    // address the row by; it is not offered.
     let resolution = active_resolution(slot, &actor.animation_sets, WALK_MOTION, group);
     if resolution.is_none() {
         return Ok(());

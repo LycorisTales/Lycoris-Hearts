@@ -578,7 +578,7 @@ impl Draw<'_, '_> {
                             &SpacingTable::new(self.font),
                         );
                         lycoris_engine::message::camp_windows::change_lines_pitch(&mut laid, 28);
-                        // The description is retained in the prepared page, including local glyphs.
+                        // The description is kept in the prepared page, including local glyphs.
                         let local = self.source.item_descriptions.local_tiles_arc();
                         self.laid(menu, 2, laid, local.as_deref(), None, false)?;
                     }

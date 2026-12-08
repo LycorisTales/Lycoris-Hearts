@@ -46,7 +46,7 @@ impl PoseSnapshot {
         Ok(())
     }
 
-    /// Set one source-qualified value. The row is the incoming controller
+    /// Set one value read from the source. The row is the incoming controller
     /// entry, not the source animation's similarly named track.
     pub fn set_capture_stamp(
         &mut self,
@@ -87,8 +87,8 @@ impl PoseSnapshot {
                 "complement renderer entry/target count mismatch",
             ));
         }
-        // Preflight every source before mutating retained rows. A later
-        // unqualified colour target must not leave an earlier stamp frozen.
+        // Check every source before changing the stored rows. A later invalid
+        // colour target must not leave an earlier stamp frozen.
         for (entry, target) in entries.iter().zip(targets) {
             if entry.interface != ControllerInterface::Present {
                 continue;

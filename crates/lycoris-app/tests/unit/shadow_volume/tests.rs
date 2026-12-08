@@ -101,7 +101,7 @@ fn projection_bounds_keep_uncertain_w_and_reject_wholly_behind() {
 /// `z_clip = z - 0.5` and `w = z`, the shape a real projection has: the near
 /// plane is at `z = 0.5`, where `w` is still positive. The triangle runs
 /// from `z = -0.2`, behind the eye, to `z = 2.0` in front of it, so a
-/// straight projection of its own vertices is undefined and the pass used to
+/// straight projection of its own vertices is undefined; the extent must not
 /// fall back to the whole target. What the rasteriser actually draws is the
 /// part beyond the near plane, and the extent has to contain exactly that.
 #[test]

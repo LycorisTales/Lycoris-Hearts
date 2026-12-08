@@ -58,7 +58,7 @@ pub struct AnimationRequest {
     /// The blend `T`. Positive blends with root-velocity integration,
     /// negative blends without it, zero is a hard cut.
     pub blend: f32,
-    /// Command23's zero-initialized tail, retained with this exact ring entry.
+    /// Command23's zero-initialized tail, kept with this exact ring entry.
     pub context: crate::animation_context::AnimDatContext,
 }
 impl Default for AnimationRequest {
@@ -709,8 +709,8 @@ impl CharacterAnim {
     pub(crate) fn advance_clock(&mut self, sync_count: f32) {
         self.flags &= !(running_flags::FINISHED | running_flags::RING_CLEARED);
         self.previous_counter = self.counter;
-        // An admitted idle handler also counts. Preserve the standalone state
-        // owner's existing no-handler gate; manager admission is outside it.
+        // An attached idle handler also counts. This standalone state keeps
+        // its no-handler check; the manager's own checks are outside it.
         if self.running.is_some() || self.data_attached {
             self.counter += (sync_count * self.play_speed) * self.speed_multiplier;
         }

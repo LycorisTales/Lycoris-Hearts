@@ -434,7 +434,7 @@ impl World {
             })?);
         }
         // A game start outside battle (GameMode 1 with no live field row)
-        // has no retained runtime; it prepares only the first step's
+        // has no stored runtime; it prepares only the first step's
         // always-loaded data orders.
         let runtime = self.battle.runtime.as_ref();
         // TimePassing is the authored consumer of window 0x0F (file 2).

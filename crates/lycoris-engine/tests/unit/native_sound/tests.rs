@@ -140,7 +140,7 @@ fn radi_sound_reset_reopens_play_and_requests_room_zero_without_recreating_manag
     assert!(state.play(play(2), 0, false, 0, 0).unwrap().0);
 
     // The reset is a RadiSound request, not immediate hardware reinitialization.
-    // A busy manager defers it, and the actual idle admission uses room0.
+    // A busy manager defers it, and the reset it runs once idle uses room0.
     let mut task = 3;
     assert!(
         state

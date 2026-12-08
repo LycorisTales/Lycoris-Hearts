@@ -1,4 +1,4 @@
-//! Disc provenance for snapshot byte buffers.
+//! Records which disc data each snapshot byte buffer came from.
 //!
 //! Most of a session's large byte buffers are disc data, and a restore always
 //! reopens the same source, so a snapshot need not store them. The crate that

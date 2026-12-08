@@ -457,7 +457,7 @@ impl World {
     }
 
     /// The application watcher survives scene pause and finishes task
-    /// retirement before starting a newly admitted task 4.
+    /// retirement before starting a newly accepted task 4.
     pub(crate) fn run_battle_task_watcher(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -508,8 +508,8 @@ impl World {
             }
             return Ok(());
         };
-        // Each row is observed when its physical turn arrives. A group
-        // admission may issue a later row's release in this same Run.
+        // Each row is observed when its physical turn arrives. Accepting a
+        // group may issue a later row's release in this same Run.
         for index in 0..self.application.records.len() {
             let row = self.application.records[index];
             if row.number == 5
@@ -527,7 +527,7 @@ impl World {
                 task.task_ready_byte = 0;
             }
             if row.status == 9 {
-                // A removed task finishes its end before the retained overlay
+                // A removed task finishes its end before the kept overlay
                 // changes to status 8/readiness 6.
                 self.battle_stop_windows_for_task_with_scripts(
                     assets,
@@ -583,9 +583,9 @@ impl World {
         Ok(())
     }
 
-    /// Releases every other physical row in the new overlay's source-qualified
-    /// group. Only release == -1 permits destruction/file release; issuing a
-    /// release or waiting for the task end holds admission.
+    /// Releases every other physical row in the new overlay's group, as the
+    /// source defines it. Only release == -1 permits destruction/file release;
+    /// issuing a release or waiting for the task end holds the new task back.
     fn battle_admit_task_group(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -1040,8 +1040,8 @@ impl BattleHost<'_> {
                 if !self.world.application.publish_started(*number as u8) {
                     return Err(io::Error::other("battle task started before its source loaded"));
                 }
-                // As with field/title startup, the admitted source and its
-                // running owner now qualify the application task table.
+                // As with field/title startup, the loaded source and its
+                // running task now make the application task table usable.
                 self.world.application.installed = true;
             }
             E::SettingsLocked(locked) => self.world.battle_transition.preparation.decoded.set_locked(*locked),

@@ -172,9 +172,9 @@ pub fn morph_vertex_index(vertex: u32, count: usize) -> Option<usize> {
     (index < count).then_some(index)
 }
 
-/// The guard the legacy transcription uses before dividing by the blended
-/// normal's length (`lycoris_model.py` `apply_morph`, `where=length > 1e-12`).
-/// A degenerate normal keeps its unnormalised sum rather than becoming NaN.
+/// The guard used before dividing by the blended normal's length: only
+/// lengths above it are normalised. A degenerate normal keeps its unnormalised
+/// sum rather than becoming NaN.
 pub const NORMALISE_EPSILON: f32 = 1e-12;
 
 /// What one [`apply_morph`] call did.

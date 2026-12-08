@@ -1,4 +1,4 @@
-//! Borrowed traversal of 16-byte package headers. Unknown tags are retained.
+//! Borrowed traversal of 16-byte package headers. Unknown tags are kept.
 use crate::reader::Reader;
 use std::io;
 fn invalid(message: impl Into<String>) -> io::Error {

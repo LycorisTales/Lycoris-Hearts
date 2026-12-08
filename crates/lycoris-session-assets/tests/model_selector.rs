@@ -234,7 +234,7 @@ fn model_caches_are_keyed_by_selector_and_never_answer_across_models() -> io::Re
     let _ = assets.package_facts_for(disk, Some(43))?;
     assert_eq!(reads.get(), after_second);
 
-    // Both models are retained side by side; neither evicted the other, and the
+    // Both models are kept side by side; neither evicted the other, and the
     // occupancy counter counts models rather than disk files.
     assert_eq!(assets.counts().packages_cached, 2);
     assert_eq!(

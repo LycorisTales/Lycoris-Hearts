@@ -1,12 +1,12 @@
-//! Source qualification for the host AA and persistence main-loop receipts.
+//! Source checks for the host AA and persistence main-loop identity labels.
 //! The USA and Japanese builds, and modified discs that keep either product
-//! code, are admitted by their identified build alone; this proves the
-//! admitted code path, not interrupt timing.
+//! code, are accepted by their identified build alone; this identifies the
+//! code path, not interrupt timing.
 use lycoris_core::GameBuild;
 use std::{io, path::Path};
 
-/// The same source code proof admits CPU persistence initialization
-/// independently from the host AA main-loop receipt.
+/// The same build check accepts CPU persistence initialization, separately
+/// from the host AA main-loop label.
 pub fn qualify_persistence(
     path: &Path,
     assets: &super::SourceAssets,

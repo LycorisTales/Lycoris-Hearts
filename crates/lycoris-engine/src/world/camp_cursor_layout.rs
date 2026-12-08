@@ -1,5 +1,5 @@
 //! Authored PAF5 cursor-stop geometry shared by Run and presentation.
-//! Geometry follows each retained window's existing authored tracks; cursor
+//! Geometry follows each open window's existing authored tracks; cursor
 //! coordinates and orbit history belong to `CampCursor`, never the renderer.
 use super::game_mode::{CampCursorPoint, CampMenu};
 use crate::cursor_orbit::native_cursor_position;
@@ -142,7 +142,7 @@ impl CampCursorLayout {
         CursorObject::from_primitive(plate.evaluate(0.0, [0, 0]).primitives.get(index)?, offset)
     }
     /// These complete source tracks apply the same relative position key to
-    /// every live primitive. A clear starts their retained displacement at 0;
+    /// every live primitive. A clear starts their stored displacement at 0;
     /// the first authored key is at 1, independently of the parent plate.
     fn relative_displacement(&self, id: u16, clock: f32) -> Option<[i16; 2]> {
         let primitives = match id {
@@ -193,7 +193,7 @@ impl CampCursorLayout {
         displacement.position
     }
 
-    /// Apply source callbacks to retained windows, then run each window's
+    /// Apply source callbacks to open windows, then run each window's
     /// pending-animation queue. Global PAF advancement occurs before this.
     pub fn run_top_rows(&self, menu: &mut CampMenu, sync: f32) -> bool {
         if !menu.active || menu.kind != 3 {

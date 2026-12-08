@@ -285,7 +285,7 @@ pub struct PlaybackPolicy {
     ///
     /// Values outside the maps observed launching/authoring the event, or
     /// values with no matching selected-map context, are rejected. `None`
-    /// chooses the first sorted source-valid candidate, the preview policy
+    /// chooses the first sorted source-valid map, the preview policy
     /// documented by [`crate::trigger_entry::entry_map`].
     pub starting_map_override: Option<u32>,
 
@@ -320,8 +320,8 @@ pub struct PlaybackPolicy {
     pub world_clock_running: bool,
 
     pub particle_fast_seed: u32,
-    /// Retain the authored camera-relative fallback; map SAF has a live owner.
-    /// Camera-relative emitter frame writers remain untranscribed. False
+    /// Keep the authored camera-relative fallback; map SAF writes live frames.
+    /// Camera-relative emitter frame writers are not implemented. False
     /// refuses installation with a diagnostic; it never substitutes identity.
     pub particle_authored_map_frames: bool,
 
@@ -572,13 +572,13 @@ pub struct PackageFacts {
     pub present: bool,
 }
 
-/// Source-qualified SE bank completion at the preparation boundary. The
+/// SE bank completion, checked against the source, at the preparation boundary. The
 /// immutable bytes have been read and validated; this is not a frame timer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SoundBankAdmission {
     pub content_digest: [u8; 32],
     pub bytes: u64,
-    /// (SEQW+0x24 - 4)/4, retained by the EE selector before an SE play can
+    /// (SEQW+0x24 - 4)/4, kept by the EE selector before an SE play can
     /// allocate an administration record.
     pub sequence_count: u32,
 }
@@ -594,9 +594,9 @@ pub struct ParsedClipCacheStats {
     pub budget_bytes: u64,
 }
 
-/// Map particle packs retained by the source cache. Shared active packs cannot
+/// Map particle packs kept by the source cache. Shared active packs cannot
 /// be evicted. World/history/checkpoint byte charges may include the same Arc;
-/// these categories are conservative ownership charges, not additive RSS.
+/// these categories are conservative charges, not additive RSS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ParticleCacheStats {
     /// Cached map lookups, including absent-pack results.
@@ -618,7 +618,7 @@ pub type PreparedBattleAlgorithms =
 /// simulation calls these only for the small, bounded lookups a nested start
 /// and a character creation need.
 pub trait EventAssets {
-    /// Read back a byte buffer a saved state names by its disc provenance
+    /// Read back a byte buffer a saved state names by its disc location
     /// (`lycoris_core::snapshot::disc`) instead of storing it. `Ok(None)`:
     /// this provider has no disc to read it from.
     fn read_disc(
@@ -638,7 +638,7 @@ pub trait EventAssets {
     ) -> io::Result<Option<SoundBankAdmission>> {
         Ok(None)
     }
-    /// Immutable bank preparation outside Run for the admitted Csd/Csm work.
+    /// Immutable bank preparation outside Run for the accepted Csd/Csm work.
     fn prepare_native_sound_bank(
         &mut self,
         _slot: i32,
@@ -648,7 +648,7 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// Host-side admission of selected combat model chains and their RCAD
+    /// Host-side loading of selected combat model chains and their RCAD
     /// facts, before model development/attachment executes in Run.
     fn prepare_battle_character_models(&mut self, _models: &[(u16, u8)]) -> io::Result<()> {
         Ok(())
@@ -703,8 +703,8 @@ pub trait EventAssets {
     fn retained_event_archive(&self, _file: i32, _script: u32) -> Option<Arc<[u8]>> {
         None
     }
-    /// Independent, source-qualified BGM work service. Its mutable logical
-    /// cursor lives in the engine ledger, never in an opaque provider cache.
+    /// Independent BGM work service. Its mutable position lives in the
+    /// engine's music service state, never in an opaque provider cache.
     fn bgm_service_port(
         &mut self,
     ) -> io::Result<Option<Arc<dyn crate::bgm_service::BgmServicePort>>> {
@@ -789,7 +789,7 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// Names from an already admitted in-memory camp technique archive.
+    /// Names from an already loaded in-memory camp technique archive.
     /// This accessor must not read or size the source while Results is running.
     fn prepared_camp_technique_names(
         &mut self,
@@ -837,8 +837,8 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// Source-qualified encoded roster/item names for RMF Proper records.
-    /// None retains an explicit missing-provider boundary.
+    /// Encoded roster/item names from the source data for RMF Proper records.
+    /// None means the provider has no names to give.
     fn proper_name_words(&mut self, _kind: u8, _id: u16) -> io::Result<Option<Vec<u16>>> {
         Ok(None)
     }
@@ -847,8 +847,8 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// Provider-wide gameplay I/O receipt. None means the queue is unowned.
-    /// Engine requests queued after this receipt are checked separately.
+    /// Whether the provider's gameplay I/O queue is idle. None means no provider
+    /// tracks the queue. Engine requests queued after this answer are checked separately.
     fn storage_queue_idle(&self) -> Option<bool> {
         None
     }
@@ -883,17 +883,17 @@ pub trait EventAssets {
     ) -> io::Result<Option<application::TaskArtifact>> {
         Ok(None)
     }
-    /// Immutable exact main-program source receipt, prepared before Run. It
-    /// grants the persistence bootstrap only; no AA/video configuration.
+    /// Exact main-program identity, prepared before Run. It enables the
+    /// persistence bootstrap only; no AA/video configuration.
     fn persistence_main_loop_identity(&self) -> Option<[u8; 32]> {
         None
     }
-    /// Exact main-program receipt for the main loop's startup, which installs
-    /// the host AA owner and the persistence layer.
+    /// Exact main-program identity for the main loop's startup, which installs
+    /// the host AA state and the persistence layer.
     fn host_aa_main_loop_identity(&self) -> Option<[u8; 32]> {
         None
     }
-    /// Script primitive assets. Immutable decoded data is retained by checkpoints.
+    /// Script primitive assets. Immutable decoded data is kept by checkpoints.
     fn script_texture(
         &mut self,
         index: u8,
@@ -910,7 +910,7 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// Map archives named by event entries admitted after session startup.
+    /// Map archives named by event entries started after session startup.
     ///
     /// The source provider discovers these while resolving a dynamic mode-1
     /// script, before that script can issue its map load. Presentation owns a
@@ -1351,7 +1351,7 @@ pub trait EventAssets {
             "animation set signal not provided",
         ))
     }
-    /// The paired odd KODS member belongs to the same retained allocation as
+    /// The paired odd KODS member belongs to the same kept allocation as
     /// the even animation member. Missing/short members do not use address fallback.
     fn retained_animation_script(
         &mut self,
@@ -1525,7 +1525,7 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// Prepared source facts only; None is unqualified, never absent controllers.
+    /// Prepared source facts only; None means unknown, never absent controllers.
     fn prepared_background_environment(
         &mut self,
         _map: u32,
@@ -1738,7 +1738,7 @@ pub trait EventAssets {
     }
 
     /// The prepared "Root" name search result, including the allocation's
-    /// actual hierarchy node identity. None is unavailable source qualification.
+    /// actual hierarchy node identity. None means the source data is unavailable.
     fn background_root_position_target(
         &mut self,
         _map: u32,
@@ -2197,7 +2197,7 @@ pub trait EventAssets {
     }
 
     /// Selected actor RTA collision names and volume targets for SAF F0..F3.
-    /// None is unqualified; handler_present=false is a known absent handler.
+    /// None means unknown; handler_present=false is a known absent handler.
     fn actor_precreated_collision_layout(
         &mut self,
         disk: DiskIndex,
@@ -2438,7 +2438,7 @@ pub struct ParticlePack {
     pub refused: usize,
 }
 
-/// FISP material metadata retained with its original slot-3 package owner.
+/// FISP material metadata kept with its original slot-3 package.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ParticleMaterial {
     pub fis_offset: usize,
@@ -2448,7 +2448,7 @@ pub struct ParticleMaterial {
     pub sequences: Vec<Vec<lycoris_formats::fisp::SpriteRecord>>,
 }
 
-/// An identified engine branch whose map renderer has not been transcribed.
+/// An identified engine branch whose map renderer is not implemented.
 /// Kept distinct from all source, format and budget errors so policy cannot
 /// convert malformed data into an absent cached map answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -2498,7 +2498,7 @@ pub struct MapParticlePack {
 }
 
 impl MapParticlePack {
-    /// Retained allocation estimate, including the two shared allocation
+    /// Kept allocation estimate, including the two shared allocation
     /// headers. As with PosePage, allocator metadata and alignment padding
     /// beyond these Rust values are outside this accounting scope.
     pub fn retained_bytes(&self) -> usize {
@@ -2614,7 +2614,7 @@ pub struct ActorParticleOwner {
     /// Absent package means no tree only when particle_tree_refused is false.
     #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub pack: Option<Arc<MapParticlePack>>,
-    /// Provider refusal is distinct from a qualified tree with no particles.
+    /// Provider refusal is distinct from a known tree with no particles.
     pub particle_tree_refused: bool,
     /// Absolute [`crate::particles::ParticleWorld`] emitter indices, parallel
     /// to `pack.tree`.
@@ -2902,9 +2902,9 @@ impl MapState {
     pub(crate) fn data_resource(&self) -> Option<MapResource> {
         let map = self.data_map()?;
         let primary = &self.slots.slots()[0];
-        // A repeated map number does not make a new raw load the retained
+        // A repeated map number does not make a new raw load the kept
         // scene. A background swap can install status 4 before the event sets
-        // up the map; only attached/decoded data owns landscape and RBAD state.
+        // up the map; only attached/decoded data decides landscape and RBAD state.
         // Keep the displayed picture independent.
         primary
             .resource
@@ -2939,7 +2939,7 @@ pub struct PendingScriptStart {
     pub variant: u16,
 }
 
-/// Mutable map transform channels retained across halted SAF evaluations.
+/// Mutable map transform channels kept across halted SAF evaluations.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct BackgroundPoseState {
@@ -2986,12 +2986,6 @@ impl Default for MapState {
 }
 
 /// The camera state a snapshot publishes.
-///
-/// The camera family (`0x50`-`0x5F`) is decoded only: no operand layout in that
-/// range has been transcribed for this port, so every camera command is
-/// reported and the pose below is whatever the session was given at entry. It
-/// is published so the presentation contract is complete and so a future camera
-/// owner has a place to write, never as a claim that a script moved it.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CameraState {
     pub position: Vector3,
@@ -3196,7 +3190,7 @@ pub struct SubsystemStats {
     pub particle_deaths: u64,
     /// Spawns that produced nothing: a full pool, or an unavailable volume.
     pub particle_drops: u64,
-    /// Draws each generator consumed, summed over ticks (D009's two streams).
+    /// Draws each generator consumed, summed over ticks (the two random streams).
     pub particle_fast_draws: u64,
     pub particle_knuth_draws: u64,
 
@@ -3352,7 +3346,7 @@ pub struct World {
     pub game_mode: game_mode::GameMode,
     pub(crate) camp_cursor_layout: Option<Arc<camp_cursor_layout::CampCursorLayout>>,
     /// Other-data block 1 member 9: the per-item u16 key the Items list's
-    /// Select sort orders by. Immutable source data, admitted with the camp's
+    /// Select sort orders by. Immutable source data, loaded with the camp's
     /// PAF5 geometry.
     pub(crate) camp_item_sort_keys: Option<Arc<[u16]>>,
     pub(crate) card_cursor_layout: Option<Arc<card_cursor_layout::CardCursorLayout>>,
@@ -3369,13 +3363,13 @@ pub struct World {
     pub event: Option<EventId>,
     pub script: Option<ScriptId>,
     pub policy: PlaybackPolicy,
-    /// A source-qualified persistent profile cloned at Play. `None` retains
-    /// the pre-profile compatibility path for callers that have not adopted
-    /// [`crate::session::PlaybackSession::start_seeded`] yet.
+    /// A persistent profile, checked against the source, cloned at Play. `None`
+    /// keeps the path without a profile for callers that do not use
+    /// [`crate::session::PlaybackSession::start_seeded`].
     pub session_seed: Option<crate::game_state::ReadySessionSeed>,
-    /// Content hash of immutable source qualification. The equality key is a
+    /// Content hash of the immutable seed source description. The equality key is a
     /// complete snapshot because `ReadySessionSeed` deliberately exposes its
-    /// provenance for profile tooling; direct public mutation must never leave
+    /// source description for profile tooling; direct public mutation must never leave
     /// a stale digest behind.
     seed_provenance_digest: RefCell<Option<SeedProvenanceDigest>>,
     immutable_digest_cache: RefCell<crate::immutable_digest::ImmutableDigestCache>,
@@ -3393,9 +3387,9 @@ pub struct World {
     pub animation: AnimationDriver,
 
     pub loading: loading::LoadingWaits,
-    /// Source provider receipt; dynamic engine requests remain separate.
+    /// The source provider's idle answer; dynamic engine requests remain separate.
     pub storage_queue_idle: Option<bool>,
-    /// Source DataCenter model-file queue receipt.
+    /// Whether the source DataCenter model-file queue is idle.
     pub model_reads_idle: Option<bool>,
     pub map: MapState,
     /// The published camera summary, refreshed from [`Self::camera_system`]'s
@@ -3411,7 +3405,7 @@ pub struct World {
     pub debug_text: crate::debug_text::DebugTextState,
 
     pub pad: pad::PadState,
-    /// Calibrated left-stick words retained for the warp window's free cursor.
+    /// Calibrated left-stick words kept for the warp window's free cursor.
     pub warp_axis: [i16; 2],
     /// The right-stick words the pad read stores beside them, for system codes
     /// 9 and 10.
@@ -3759,7 +3753,7 @@ impl World {
             }
         } else {
             // These callers already have an explicit partial/no-op preview
-            // branch. Preserve it, but never silently discard its qualification.
+            // branch. Keep it, but always report the limitation.
             let _ = self
                 .accuracy_limitation(fault, "continue with the caller's partial preview result");
         }
@@ -4078,12 +4072,12 @@ impl World {
                     object.fold_digest(&mut |word| ownership.update(&word.to_le_bytes()));
                 }
             }
-            // The root's retained draw flag bits, once any was set.
+            // The root's kept draw flag bits, once any was set.
             if actor.root_draw_flags_6c != 0 {
                 ownership.update(b"native-root-draw-flags-v1\0");
                 ownership.update(&[actor.root_draw_flags_6c]);
             }
-            // Its retained root visibility, once it left the constructor's 1.0.
+            // Its kept root visibility, once it left the constructor's 1.0.
             if actor.root_visibility_200.to_bits() != 1.0f32.to_bits() {
                 ownership.update(b"native-root-visibility-v1\0");
                 ownership.update(&actor.root_visibility_200.to_bits().to_le_bytes());
@@ -4361,7 +4355,7 @@ impl World {
         };
         // The manager caches its last Scale write, while the hierarchy owns
         // the final scale. SAF can subsequently write that same object
-        // without changing the AutoRate row. Fold both retained owners.
+        // without changing the AutoRate row. Fold both kept values.
         let base = if self
             .actors
             .iter()
@@ -4791,7 +4785,7 @@ impl World {
             base
         };
         let base = if self.camp_cursor_layout.is_some() || self.card_cursor_layout.is_some() {
-            // Geometry admission survives window retirement and determines
+            // Loaded geometry survives window retirement and determines
             // first-opening cursor work. Hash source content, never Arc identity.
             let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-native-cursor-geometry-v1\0");
@@ -5573,7 +5567,7 @@ impl World {
     /// reported with its handler address.
     pub fn executes(opcode: u8) -> bool {
         // The actor family is exactly `actor_semantics::OPCODES`: every one of
-        // them now reaches `actor_semantics::execute`, and an untranscribed
+        // them reaches `actor_semantics::execute`, and an unimplemented
         // sub-mode reports itself from inside the mutation rather than from the
         // interpreter's "no world effect applied" arm.
         actor_semantics::owns(opcode)
@@ -5593,9 +5587,9 @@ impl World {
                 | 0x50
                     ..=0x5a
                 // audio family (`world::audio::decode`): the BGM four, the
-                // bank/voice-base load and the two SE commands. `0x77`-`0x7B`
-                // stay reported: `0x78`/`0x79`/`0x7A` are D005 and the rest
-                // have no transcribed layout.
+                // bank/voice-base load, the two SE commands and `0x78`-`0x7A`,
+                // which play without a 3D volume. `0x77` and `0x7B` have no
+                // implemented layout and stay reported.
                 | 0x70..=0x76 | 0x78..=0x7a
 
                 | 0x7c | 0x7d | 0x80..=0x83
@@ -6405,7 +6399,7 @@ impl World {
                                                 phase.reread_marker_ring(&self.actors.get(id).unwrap().anim);
                                             }
                                             // The frame/ring bits are read after EVERY dispatch,
-                                            // including a flag retained from the transition seek.
+                                            // including a flag kept from the transition seek.
                                             if after != control
                                                 || (marker_dispatched
                                                     && self.actors.get(id).is_some_and(|actor| {
@@ -6614,7 +6608,7 @@ impl World {
                         self.run_character_motion_walk(assets, sync, interpreter.as_deref_mut())?;
                     } else {
                         // The per-actor load check -> equipment boundary, with
-                        // admission captured before load-check can attach a handler.
+                        // the run check captured before load-check can attach a handler.
                         self.equipment_loadcheck_stage_timed(
                             assets,
                             interpreter.as_deref_mut(),
@@ -6773,8 +6767,9 @@ impl World {
         let mut face_weighted = false;
         let result = (|| -> io::Result<()> {
             while let Some(id) = self.actors.next_manager_actor()? {
-                // Manager admission is captured before the load check attaches
-                // or destroys classes; the newly attached handler runs next time.
+                // The manager's run check (attached, drawn, not halted) is captured
+                // before the load check attaches or destroys classes; the newly
+                // attached handler runs next time.
                 let admitted = self.actors.get(id).is_some_and(|actor| {
                     actor.data_attached && !actor.render.no_render && actor.halt_mask == 0
                 });
@@ -6798,7 +6793,7 @@ impl World {
                 }
                 if !admitted {
                     // The battle character manager's priority is 0x10000800.
-                    // Character-run admission uses only its high byte, so this
+                    // The character-run check uses only its high byte, so this
                     // callback requires the character's state byte to be zero but
                     // does not require model or animation attachment. Its
                     // loader must keep processing until attachment is ready.
@@ -6810,7 +6805,7 @@ impl World {
                         self.battle_actor_run(assets, interpreter.as_deref_mut(), id, sync)?;
                     }
                     // The fix-object manager's priority is 0x70009400, so the
-                    // character run needs the admission.
+                    // character run needs the full run check to pass.
                     continue;
                 }
                 if self.character_life_run_timed(
@@ -10914,7 +10909,7 @@ impl World {
         // Only this Run's camera completes a talk start's camera side.
         let pending_camera_side = self.talk.pending_camera_side.take();
         // A later target selection changes the camera's target and look
-        // object, not the object retained as its parent. Its original
+        // object, not the object kept as its parent. Its original
         // background task may still animate it; resolve that named object's
         // prepared local channels.
         if !self.camera_system.system.camera_parent_follows_target()
@@ -11784,7 +11779,7 @@ impl World {
     }
 
     /// The warp display's region data (other-data block 8 points and names, the
-    /// admitted ids, the town/castle base and the world display's base and goal
+    /// allowed ids, the town/castle base and the world display's base and goal
     /// icons) for the current location code, which the warp window's init and
     /// frame-in read. `strict_command` is the dispatch that asked for it, whose
     /// Strict policy refuses a missing region.
@@ -12306,7 +12301,7 @@ impl World {
             && self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
         {
             // As command 0x89: without the resident action owner the act-data
-            // pointer the attach compares is not this port's identity.
+            // pointer the attach compares is not this code's identity.
             self.refuse_accuracy(
                 "WG13",
                 "character-action RMF pointer after packing selection unsupported".to_owned(),
@@ -15012,7 +15007,7 @@ impl World {
             Event::WindowClosed => {
                 // Exiting the talk sends window 6 nothing itself: its end
                 // callback hides the plate only when the stream never reached
-                // its end, and the port's `rmf_exit` raises that as
+                // its end, and `rmf_exit` raises that as
                 // `MessageEnded` above.
                 let speakers: Vec<crate::message::SpeakerEntry> = self.talk.speakers.clone();
                 for (index, character) in speakers.into_iter().enumerate() {
@@ -15486,7 +15481,7 @@ impl World {
             self.executed();
             return Ok(());
         }
-        // Ez rows outside the bounded processor tables are retained as
+        // Ez rows outside the bounded processor tables are kept as
         // an explicit unsupported form; never turn them into a direct clip.
         if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
             return Err(crate::accuracy::UnsupportedBehavior::new(
@@ -15562,7 +15557,7 @@ impl World {
             Some((entry.file?.disk, entry.modelling_selector))
         });
         // Also retire an imported stale generation occupying this actor slot.
-        // A live handler with no readable package remains unqualified.
+        // A live handler with no readable package stays unknown.
         while let Some(index) = self.actor_particle_owners.iter().position(|owner| {
             owner.actor.index == actor.index
                 && (owner.actor != actor || package != Some((owner.disk, owner.selector)))
@@ -16588,7 +16583,7 @@ impl World {
                 .iter()
                 .enumerate()
                 .all(|(node, name)| actor.animation.applied.raw_name(node) == Some(*name));
-        // A qualified retained snapshot already contains the exact bound node
+        // A matching kept snapshot already contains the exact bound node
         // writes. Rebinding those rows by name would also drive the wrong
         // first occurrence when the model contains duplicate names.
         for (track, node) in graph
@@ -16930,7 +16925,7 @@ impl World {
                 skeleton.input_scale(node, scale);
             }
         }
-        // Actual object setters and SAF writes share retained node fields,
+        // Actual object setters and SAF writes share kept node fields,
         // exactly as the attachment graph. Track indices are not node indices.
         for node in 0..skeleton.nodes() {
             if actor_entry.animation.applied.raw_name(node) != owner.names.get(node).copied() {
@@ -17613,9 +17608,9 @@ impl ScriptHost for WorldHost<'_> {
             self.world.event_file_ready_tick = if ready { 0 } else { u64::MAX };
             return Ok(());
         }
-        // Preview still owns the same selection/replacement boundary. Its
-        // retained-byte loading policy does not bypass slot retirement.
-        // A literal zero cancels the queued load; the retained row is unchanged.
+        // Preview still goes through the same selection/replacement step. Its
+        // kept-byte loading policy does not bypass slot retirement.
+        // A literal zero cancels the queued load; the kept row is unchanged.
         self.world.event_file_ready_tick = if id == 0 { 0 } else { self.world.tick + 1 };
         Ok(())
     }
@@ -18123,8 +18118,8 @@ impl ScriptHost for WorldHost<'_> {
         }
         if code == 64 {
             // The character lookup (mask 0xFF), then its model selection byte.
-            // Its constructor/actual-clear value is 0; model selection owns
-            // this retained byte without a task, attachment or render gate.
+            // Its constructor/actual-clear value is 0; model selection writes
+            // this kept byte without a task, attachment or render gate.
             return Some(if store.is_none() {
                 let character = self.native_character_number(character)?;
                 self.world

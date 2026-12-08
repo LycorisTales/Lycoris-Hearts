@@ -112,7 +112,7 @@ pub struct Tree<'a> {
     pub volumes: Vec<Volume>,
     /// Bytes past the last authored array. The chain's next-delta of zero puts
     /// them outside the segment in the five archives that carry them, so they
-    /// are retained rather than interpreted.
+    /// are kept rather than interpreted.
     pub trailing: &'a [u8],
 }
 

@@ -1,4 +1,4 @@
-//! Vibration descriptor identities from a play log, with controlled retained
+//! Vibration descriptor identities from a play log, with controlled stored
 //! state. The log does not keep the command 0x81 attachments before them, so
 //! these tests check the numeric detach matcher, not a made-up attachment.
 use crate::{
@@ -172,7 +172,7 @@ fn original_character_vibration_descriptor_pairs_keep_numeric_lifetime_after_res
         );
 
         // Pausing zeros the motors but keeps type 8 pending. A matching
-        // detach still stops that retained player, independently of output.
+        // detach still stops that pending player, independently of output.
         saved.restore(&mut restored)?;
         restored.set_tick(1);
         restored.vibration.pause(true)?;
@@ -242,8 +242,8 @@ fn battle_action_vibration_uses_loaded_member_and_retires_with_character() -> io
         let PreparedVibMember::Ready { bytes, .. } = synthetic_ready() else {
             unreachable!();
         };
-        // Constructed action KODS: only member3 exists. The loader still owns
-        // source preparation, incarnation and ordinary selected-action binding.
+        // Constructed action KODS: only member3 exists. The loader still does
+        // the file preparation, instance creation and ordinary selected-action binding.
         let mut archive = Vec::from(&b"Kods"[..]);
         for word in [4u32, u32::MAX, u32::MAX, u32::MAX, 0] {
             archive.extend_from_slice(&word.to_le_bytes());

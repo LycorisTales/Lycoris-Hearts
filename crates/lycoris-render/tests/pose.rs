@@ -1022,7 +1022,7 @@ fn the_paint_identity_covers_visibility_and_the_colour_rate_and_not_the_transfor
 }
 
 // ---------------------------------------------------------------------------
-// The two-stage split: a retained pose-independent unpack
+// The two-stage split: a cached pose-independent unpack
 // ---------------------------------------------------------------------------
 
 /// One draw header, as the comparison reads it.
@@ -1096,7 +1096,7 @@ fn fixture_limits() -> lycoris_formats::model::Limits {
     }
 }
 
-/// The pose-independent stage is retained and the pose-dependent stage runs
+/// The pose-independent stage is cached and the pose-dependent stage runs
 /// over it, and the result is what the single-stage path produces — over
 /// several frames, with the cache warm, and after the buffers a previous frame
 /// was handed out in have come back through `recycle`.
@@ -1202,7 +1202,7 @@ fn the_retained_unpack_reproduces_the_single_stage_geometry() -> io::Result<()> 
     Ok(())
 }
 
-/// The retained unpack is scoped to one package, one scale-flag mode and one
+/// The cached unpack is scoped to one package, one scale-flag mode and one
 /// set of limits, and it is emptied when any of them moves — and by its own
 /// byte budget, which it reports rather than exceeding.
 #[test]
@@ -1301,7 +1301,7 @@ fn the_retained_unpack_is_keyed_and_evicted() -> io::Result<()> {
 /// posed by their own clips and prepared both ways over moving frames with the
 /// cache warm and its buffers recycled. This is the case the synthetic fixture
 /// cannot reach — a physique modifier, a bone palette and per-vertex skinning
-/// — and it is where a retained unpack would show stale slots, weights or a
+/// — and it is where a cached unpack would show stale slots, weights or a
 /// stale palette.
 ///
 /// Skips with a printed reason when `LYCORIS_GAME_PATH` is unset or the source

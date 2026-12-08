@@ -429,7 +429,7 @@ pub struct PreparedMap {
     pub terrain: Vec<TerrainFacts>,
     pub lights: Vec<LightFacts>,
     pub schedules: Vec<ScheduleFacts>,
-    /// Immutable ambient/fog/schedule bindings retained across world-clock
+    /// Immutable ambient/fog/schedule bindings kept across world-clock
     /// frames. `None` names a structural decode refusal already present in
     /// [`Self::unsupported`].
     pub(crate) live_day: Option<LiveDayBindings>,
@@ -735,7 +735,7 @@ impl PreparedMap {
     ///
     /// **Capacity**-based, like the session's own byte accounting:
     /// `clear()` releases nothing, so a figure
-    /// built from lengths would understate a retained buffer. The two decoded
+    /// built from lengths would understate a kept buffer. The two decoded
     /// chains dominate — the slot-3 scene the pass submits and the slot-5
     /// `RLF2` the shadow plane is queried against — and the row vectors are
     /// counted rather than assumed small.
@@ -1297,7 +1297,7 @@ fn submission_blocker(scene: &[u8]) -> io::Result<Option<String>> {
             continue;
         }
         let hierarchy = tree.hierarchy()?;
-        // `evaluate_tree`'s own eligibility test, so the pair this names is
+        // `evaluate_tree`'s own node test, so the pair this names is
         // the pair it refused.
         let visits = |node: &ssf::Node<'_>| {
             lycoris_assets::transform::composes_hierarchy_matrix(node.category(), node.node_type())
@@ -1632,7 +1632,7 @@ pub fn build_scene(
     // camera it is drawn from (`crate::map_workspace::facing_hidden_nodes`) and the operator's
     // own node-tree tick boxes. Both are camera- or operator-dependent, so they
     // are resolved once by the caller and handed in rather than recomputed
-    // here: `scene_pass::content_key` keys retained content on this list, and
+    // here: `scene_pass::content_key` keys kept content on this list, and
     // two independently computed answers make every replacement refuse.
     if !extra_hidden.is_empty() {
         hidden_nodes
@@ -1894,7 +1894,7 @@ impl ShadowBranchKind {
     }
 }
 
-/// Preserve transient plane evidence without formatting a string per volume
+/// Keep the shadow plane's branch facts without formatting a string per volume
 /// during playback preparation. Inspector/capture formatting stays complete.
 pub struct ShadowBranch {
     pub kind: ShadowBranchKind,
@@ -1936,12 +1936,12 @@ pub struct MapShadows {
     pub camera_dependent: bool,
     /// `MapTerrain::bind`'s `(attached, total)` `RLF2` group counts.
     pub attached_groups: (usize, usize),
-    /// Retained casters whose light selection produced no surviving row.
+    /// Kept casters whose light selection produced no surviving row.
     pub unselected: usize,
 }
 
 impl MapShadows {
-    /// No shadow pass ran: every retained caster is unselected, which is what
+    /// No shadow pass ran: every kept caster is unselected, which is what
     /// the reduced-effects report reads as `shadows.pending`.
     #[must_use]
     pub fn none(casters: usize) -> Self {
@@ -2172,7 +2172,7 @@ fn prepare_bound_shadows(
         // `prepare_scene_shadows` states the caster's index inside the slice
         // it was handed, which is 0 for a one-caster slice. The plan is the
         // scene's, so every draw carries this caster's index in
-        // `scene.shadows`: that is what keys the retained volume buffers and
+        // `scene.shadows`: that is what keys the kept volume buffers and
         // what the fog fade reads the view depth for.
         for draw in &mut one.draws {
             draw.caster = index;

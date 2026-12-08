@@ -1444,7 +1444,7 @@ pub(crate) type MapNameResult =
     Result<std::sync::Arc<lycoris_engine::message::MessageAsset>, String>;
 
 /// Only owned requests/results cross threads; the non-Send source is opened
-/// and retained on the loader thread. Drawing never reads or decodes assets.
+/// and kept on the loader thread. Drawing never reads or decodes assets.
 pub struct MapNamePackets {
     requests: std::sync::mpsc::SyncSender<MapNameKey>,
     results: std::sync::Mutex<std::sync::mpsc::Receiver<(MapNameKey, MapNameResult)>>,
@@ -2956,7 +2956,7 @@ pub fn draw_event_item_replacement_pooled(
         } else {
             8
         } {
-            // The eight retained rows draw as usual; the entering row draws
+            // The eight staying rows draw as usual; the entering row draws
             // with text 20, icon 11 and count 38 during PAF 438/440.
             let index = if scrolling {
                 let old = usize::from(state.scroll_from.unwrap());

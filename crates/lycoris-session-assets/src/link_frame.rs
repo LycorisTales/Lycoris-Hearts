@@ -32,7 +32,7 @@ impl SourceAssets {
         let bytes = cache.bytes.clone();
         let animation = fas::parse(&bytes, SEGMENT_LIMIT, Limits::default())?.unwrap();
         // Standalone inspection starts at authored parents. Real Runs supply
-        // the retained actor and its existing controller bindings.
+        // the live actor and its existing controller bindings.
         let mut inspection;
         let model = if let Some((_, model, _)) = request.link_context {
             model

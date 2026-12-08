@@ -87,8 +87,8 @@ impl ModifierModelLayout {
     }
 
     /// Matches the Morph's ID. Kind-6 traversal takes the first modifier, so
-    /// multiple RGBA owners for one mesh require their original list order
-    /// before they can be qualified.
+    /// several RGBA owners on one mesh would need their original list order;
+    /// they are rejected as ambiguous.
     pub fn resolve(
         &self,
         mesh: ColourObjectId,
@@ -201,8 +201,8 @@ pub fn native_retained_row_fails(
 }
 
 /// Build name/target bindings without mutating the active handler. Only
-/// modifier branches with an exact decoded IDOM owner become qualified; all
-/// other unowned interfaces and collision targets remain typed refusals.
+/// modifier branches with an exact decoded IDOM owner are bound; all other
+/// interfaces without an owner and collision targets stay typed refusals.
 pub fn prepare_native_modifier_row(
     model: &ModelColourState,
     tracks: &[ColourControllerTrack],
@@ -462,7 +462,7 @@ impl ModifierRuntimeState {
     }
     /// Live IDOM kind-6 values that differ from the model's initial bytes.
     /// Setting values can skip a later store without restoring those bytes,
-    /// and applying the RGBA modifier still reads the retained quad.
+    /// and applying the RGBA modifier still reads the stored quad.
     /// Unchanged values need no sidecar because the renderer has the same model.
     pub fn changed_rgba_values(&self) -> impl Iterator<Item = (ModifierOwner, [f32; 4])> + '_ {
         self.owners

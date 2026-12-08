@@ -2,8 +2,8 @@
 use super::{ActorAnimation, PoseSnapshot};
 
 impl PoseSnapshot {
-    /// Character placement owns root position/posture; the model object's
-    /// retained scale owns its scale. Apply it once before posing children,
+    /// Character placement sets the root position and posture; the model
+    /// object's stored scale sets its scale. Apply it once before posing children,
     /// without importing category 3's authored PRS.
     pub(crate) fn scale_runtime_root(
         &self,
@@ -20,14 +20,14 @@ impl PoseSnapshot {
         root
     }
 
-    /// The retained scale [`Self::scale_runtime_root`] applies, if any.
+    /// The stored scale [`Self::scale_runtime_root`] applies, if any.
     pub(crate) fn runtime_root_scale(&self) -> Option<[f32; 3]> {
         self.runtime_root
             .and_then(|node| self.entries.get(node))
             .map(|local| local.scale)
     }
 
-    /// Object setters update the same retained local fields a subsequent SAF
+    /// Object setters update the same stored local fields a subsequent SAF
     /// sample reads. Later authored per-axis writes can overwrite these values.
     pub(crate) fn set_node_transform(
         &mut self,

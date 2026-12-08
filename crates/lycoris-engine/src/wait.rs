@@ -95,7 +95,7 @@ pub fn character_wait_pending(flags: u16, predicates: CharacterWaitPredicates) -
 /// Query type-6 arms in their branch order, stopping at the first
 /// pending predicate. A host must not read a later owner after an earlier arm
 /// returned pending: those reads can have diagnostics or mutable side effects.
-/// Unknown answers are retained until all later arms have been checked,
+/// Unknown answers are kept until all later arms have been checked,
 /// because a later known-active arm still proves the wait is pending.
 #[must_use]
 pub fn character_wait_pending_with(

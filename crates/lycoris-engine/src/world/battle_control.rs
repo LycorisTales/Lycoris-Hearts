@@ -607,7 +607,7 @@ impl World {
     pub(crate) fn battle_rotation_difference(&mut self, id: ActorId) -> io::Result<()> {
         // The direction difference reads the live model positions and the
         // current owner yaw. Its target is the action's own target,
-        // independent of the retained rotate capture or a later parameter
+        // independent of the stored rotate capture or a later parameter
         // target write.
         let owner = self
             .actors
@@ -935,7 +935,7 @@ impl World {
         Ok(())
     }
 
-    /// The 2-D walk test, sharing the prepared floor cache and retained RLF
+    /// The 2-D walk test, sharing the prepared floor cache and stored RLF
     /// group positions with the field/fall pipeline.
     pub(crate) fn battle_can_walk(
         &mut self,

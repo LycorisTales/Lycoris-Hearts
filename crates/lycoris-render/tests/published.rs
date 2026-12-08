@@ -751,7 +751,7 @@ fn persistent_object_colours_do_not_rebind_duplicate_names_or_other_trees() -> i
     );
     assert_eq!(pose.node(1).colour_rate, colour.value);
     assert!(pose.node(1).colour_rate_written);
-    // No current clip or sample is needed to carry the retained object value.
+    // No current clip or sample is needed to carry the stored object value.
     published.tracks = lycoris_engine::session::PosePage::shared(Vec::new());
     let (gap, _) = bridge(&package, &published)?;
     assert_eq!(gap.node(1).colour_rate, colour.value);

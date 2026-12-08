@@ -8,7 +8,7 @@ use std::{io, mem::size_of};
 
 /// An effect owner keeps the first-created number/instance. Person numbers
 /// below 0x131 share one owner across instances. The actor handle is a cache;
-/// callbacks resolve the retained number/instance anew, including NULL.
+/// callbacks resolve the stored number/instance anew, including NULL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EffectActor {
     pub actor: ActorId,
@@ -18,7 +18,7 @@ pub struct EffectActor {
 
 impl EffectActor {
     /// Owner searches ignore instances only below 305. This predicate must not
-    /// normalize the first-created retained instance.
+    /// normalize the stored first-created instance.
     pub fn same_native_owner(self, other: Self) -> bool {
         self.character == other.character
             && (self.character < 305 || self.instance == other.instance)
@@ -854,7 +854,7 @@ pub struct EffectSubject {
     pub team: u8,
     pub attached: bool,
     /// Life data is absent for the base (400) and shot (402) parameters, even
-    /// though shot stat getters borrow a separate retained status.
+    /// though shot stat getters borrow a separate stored status.
     pub life_data_available: bool,
     /// The standard parameter's own revision or the shot's captured one. The
     /// base parameter's freshly reset revision dummy has no persistent owner.
@@ -987,7 +987,7 @@ pub enum EffectCommand {
     Analyze {
         target: EffectActor,
     },
-    /// Resolve the retained battle order, prohibit the controlled hero, then
+    /// Resolve the stored battle order, prohibit the controlled hero, then
     /// spawn the normal rebirth process (0x20 HpMax), not an immediate heal.
     Revive {
         target: EffectActor,
@@ -1249,8 +1249,8 @@ pub fn lifespan_end(value: u32, packed: bool, frame: EffectFrame) -> f32 {
     }
 }
 
-/// A retained life-span end keeps its absolute battle-clock value: field
-/// ownership never reruns init and battle start does not touch it. A finite
+/// A stored life-span end keeps its absolute battle-clock value: the field
+/// never reruns init and battle start does not touch it. A finite
 /// end is at least 0.1 past a nonnegative clock, so 0 encodes FLT_MAX.
 fn retained_end_word(end: f32) -> u32 {
     if end == PERMANENT { 0 } else { end.to_bits() }
@@ -1718,7 +1718,7 @@ fn reward_delta(effect: u32, value: u32, add: bool) -> RewardRevisions {
 
 impl EffectManager {
     /// Current virtual getters may change without recreating the SE owner.
-    /// Binding uses the retained exact number/instance, never an importing
+    /// Binding uses the stored exact number/instance, never an importing
     /// actor's cached handle. A revision hook writes one shared block;
     /// all aliases observe it
     /// before the next hook, including another expiration in this same Run.
@@ -2005,7 +2005,7 @@ impl EffectManager {
                     add_bonus(output, actor, BonusStat::Defence, -9990);
                     *applied = true;
                 }
-                // Battle start only recalculates the retained owner.
+                // Battle start only recalculates the stored owner.
                 if frame.in_battle {
                     output.push_owner(
                         identity,
@@ -2080,7 +2080,7 @@ impl EffectManager {
                     let revisions = self.hook_revision(owner, effect, amount as u16 as u32, false);
                     callback.push(EffectCommand::Revisions { actor, revisions });
                 }
-                // Finish is unconditional: the retained owner is used, and
+                // Finish is unconditional: the stored owner is used, and
                 // the negated unsigned halfword amount is added.
                 if amount != 0 && identity.character == 1 {
                     callback.push(EffectCommand::HeroSpeedSetting {
@@ -2219,7 +2219,7 @@ impl EffectManager {
         output
     }
 
-    /// Convert retained class-owned fields to the existing shared field
+    /// Convert the stored per-class fields to the existing shared field
     /// manager. Live battle timers are deliberately not copied to field Run.
     pub fn export_field(
         &self,
@@ -2650,7 +2650,7 @@ impl EffectManager {
         let mut retained = *subject;
         retained.identity.instance = field.variant;
         if retained.identity.instance != subject.identity.instance {
-            // The importing actor need not be the retained first variant.
+            // The importing actor need not be the stored first variant.
             retained.revision_owner = None;
             retained.revisions = EffectRevisions::default();
         }
@@ -2666,7 +2666,7 @@ impl EffectManager {
     }
 
     /// Decode initialized class fields without running the init or battle-start hooks.
-    /// Finish can be called on a field-retained owner during an active battle.
+    /// Finish can be called on an owner the field still holds during an active battle.
     fn restore_field_elements(
         field: &crate::world::special_effects::CharacterEffects,
         frame: EffectFrame,
@@ -2740,7 +2740,7 @@ impl EffectManager {
     }
 
     /// Aborting all effects also visits owners that never received battle
-    /// start. Use their retained fields and the same finish implementation;
+    /// start. Use their stored fields and the same finish implementation;
     /// callbacks resolve number/instance later, including NULL results.
     pub(crate) fn abort_field_owner(
         field: &crate::world::special_effects::CharacterEffects,
@@ -2834,7 +2834,7 @@ impl EffectManager {
                     self.hook_revision(index, effect, *amount as u16 as u32, true);
                     *hooked = true;
                 }
-                // Battle start only recalculates the retained owner.
+                // Battle start only recalculates the stored owner.
                 EffectRuntime::Defence0 { .. } => output.push_owner(
                     identity,
                     EffectCommand::Recalculate {
@@ -2920,7 +2920,7 @@ impl EffectManager {
         Ok(effects)
     }
 
-    /// Stable list identity. The retained number/instance survives a live
+    /// Stable list identity. The stored number/instance survives a live
     /// actor's model detach or physical replacement.
     pub fn owner_run_keys(&self) -> Vec<EffectOwnerKey> {
         self.owners
@@ -3141,7 +3141,7 @@ impl EffectManager {
             );
         }
         if cure_all {
-            // The request uses the retained owner number/instance. Its ordered
+            // The request uses the stored owner number/instance. Its ordered
             // abort list is independent of the battle character being present.
             for kind in 1..=9 {
                 for group in [0, 0x9000, 0xb000, 0xe000] {

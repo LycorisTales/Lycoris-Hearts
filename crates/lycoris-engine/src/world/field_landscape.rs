@@ -17,8 +17,8 @@ pub struct HeightGrid {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Runtime {
     pub resource: MapResource,
-    /// Prepared content for this current terrain incarnation. Historical
-    /// background query provenance belongs to the separate World cache.
+    /// Prepared content for the current terrain instance. Where earlier
+    /// background queries came from is kept in the separate World cache.
     pub ground_source: Option<super::fall_ground::GroundSourceIdentity>,
     pub groups: Vec<Group>,
     pub binding: bool,
@@ -90,7 +90,7 @@ impl Runtime {
             word(lane.to_bits());
         }
         if let Some(source) = self.ground_source {
-            // Legacy/test-only terrain owners keep their prior digest.
+            // Terrain without a ground source (test fixtures) hashes none of this.
             word(0x3144_474e); // NGD1
             source.fold(word);
         }

@@ -12,7 +12,7 @@ pub struct FastRandom {
 }
 
 impl FastRandom {
-    /// The seed is a session input; see D009 above.
+    /// The seed is a session input.
     pub fn from_seed(seed: u32) -> Self {
         Self { seed }
     }
@@ -70,7 +70,7 @@ pub struct ParticleRandom<K = EngineRandom> {
 }
 
 impl ParticleRandom {
-    /// Both seeds are explicit session inputs (D009).
+    /// Both seeds are explicit session inputs.
     pub fn new(fast_seed: u32, knuth_seed: u32) -> Self {
         Self {
             fast: FastRandom::from_seed(fast_seed),

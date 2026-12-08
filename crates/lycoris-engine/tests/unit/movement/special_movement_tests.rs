@@ -135,7 +135,7 @@ fn stop_releases_special_controllers_but_preserves_other_owners() {
     let pending = movement.special_pending;
     movement.catch_camera_position(super::catch_camera_params([2.0, 1.0, 3.0, 6.0]));
     let catch = movement.catch_camera();
-    // Retained pointers can coexist independently of current state.
+    // Stored pointers can coexist independently of current state.
     movement.throw = Some(ThrowParams {
         attribute: 0,
         field_08: 0.0,

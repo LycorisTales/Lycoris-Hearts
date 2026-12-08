@@ -187,7 +187,7 @@ impl World {
             let new = self.battle_paf_alias(layout, widescreen).ok()?;
             Some(([old, 0], [new, 0]))
         });
-        // Outer None keeps the fence: its archive is unreadable here.
+        // Outer None keeps the conversation window: its archive is unreadable here.
         let fence = if presentation.fence.window.is_some()
             && let Some(archive) = self.script_sprites.prepared_paf(3)
         {
@@ -699,7 +699,7 @@ impl World {
                 .retiring_volty_damage
                 .retain(|damage| !damage.window.idle());
         }
-        // FenceIn's already-admitted talk archive is distinct from battle
+        // The conversation window's already loaded talk archive is distinct from battle
         // slot 0x18. Missing source members leave the window uncreated.
         if self.battle.presentation.fence.requested
             && self.battle.presentation.fence.window.is_none()

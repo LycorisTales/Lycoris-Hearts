@@ -278,7 +278,7 @@ fn decodes_the_indexed_bank_records_and_track_commands() -> io::Result<()> {
             sequencer: Some(Sequencer::EndOfTrack)
         }
     );
-    // The legacy inspector's only sequence heuristic, kept but not decoded with.
+    // A status-byte scan for inspection only; decoding does not use it.
     assert_eq!(bank.status_scan(0x3c..0x54).len(), 5);
 
     // Record 1 takes its gate from the delay, so the note is three bytes.

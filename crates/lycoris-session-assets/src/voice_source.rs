@@ -74,7 +74,7 @@ pub struct SecondaryVoiceSource {
     lengths: crate::VoiceLengths,
     /// Whether each alias asked for so far resolved. Only the answer is kept:
     /// an authored absence is never re-read, and the counters below describe
-    /// distinct aliases exactly as when every body was retained.
+    /// distinct aliases exactly as if every body were kept.
     resolved: BTreeMap<u32, bool>,
     /// The newest container bodies, so a page spoken twice in a row is one
     /// read. Older bodies are re-read from the read-only source on demand;

@@ -10,7 +10,7 @@ use crate::{
 use std::io;
 
 fn footstep_token(actor: crate::actors::ActorId, lane: u8) -> u64 {
-    // Disjoint from script request serials; each retained node has its own
+    // Disjoint from script request serials; each stored node has its own
     // identity even when several automatic sounds occur between commands.
     (1u64 << 63)
         | (u64::from(actor.generation) << 12)

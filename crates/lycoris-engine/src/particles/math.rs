@@ -1,14 +1,14 @@
 use super::{Matrix, Vector};
 
-/// A `mathfunc.cpp` routine this port evaluates with host arithmetic instead of
-/// the engine's own polynomial.
+/// A math routine evaluated with host arithmetic instead of the game's own
+/// polynomial.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Approximation {
-    /// Retained for stored snapshots; `fast_expf` is [`fast_exp`] and nothing
-    /// pushes this.
+    /// Kept so stored snapshots still load; `fast_expf` is [`fast_exp`] and
+    /// nothing pushes this.
     FastExp,
-    /// Retained for stored snapshots; `fast_tanf` is [`fast_tan`] and nothing
-    /// pushes this.
+    /// Kept so stored snapshots still load; `fast_tanf` is [`fast_tan`] and
+    /// nothing pushes this.
     FastTan,
 }
 

@@ -252,7 +252,7 @@ impl ConversationHost for ConversationBridge<'_> {
         {
             self.world.messages.bustup.erase_start(index, 0.0, fade);
         }
-        // The fence-out is requested even if no bust-up was found.
+        // The conversation window's exit is requested even if no bust-up was found.
         self.world.battle.presentation.conversation_fence_out(fade);
         Ok(())
     }

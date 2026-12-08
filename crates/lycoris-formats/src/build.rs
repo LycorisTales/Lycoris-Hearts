@@ -75,7 +75,7 @@ fn reject(kind: BuildRejection, detail: impl AsRef<str>) -> io::Error {
 pub struct BuildEvidence {
     pub product_code: String,
     pub origin: String,
-    /// The memory-card region letter, for save-namespace evidence only.
+    /// The memory-card region letter, used only to name the save namespace.
     pub save_letter: Option<char>,
 }
 #[derive(Debug, Serialize)]

@@ -863,7 +863,7 @@ pub struct VibrationVector {
 
     pub mode: u8,
 
-    /// The attribute word's retained third byte.
+    /// The attribute word's kept third byte.
     pub reserved_06: u8,
 
     pub control: u8,
@@ -1103,12 +1103,12 @@ pub struct SceneObject {
     pub position: [f32; 3],
     pub pivot: [f32; 4],
     /// Rotation/scale basis, without this object's pivot. A position-only
-    /// provider does not qualify this basis for use as a hierarchy parent.
+    /// provider gives no basis to use as a hierarchy parent.
     pub basis: Option<[[f32; 3]; 3]>,
-    /// Scale, retained when a posture store replaces only the quaternion.
+    /// Scale, kept when a posture store replaces only the quaternion.
     pub scale: [f32; 3],
     /// The quaternion the basis was built from; `None` where the provider
-    /// qualified no basis. A scale store alone keeps it, so the basis is
+    /// gave no basis. A scale store alone keeps it, so the basis is
     /// rebuilt from it and the new scale.
     pub posture: Option<[f32; 4]>,
 }
@@ -3420,7 +3420,7 @@ impl Default for CameraSystem {
 }
 
 impl CameraSystem {
-    /// Heap retained by this value when a camp camera push parks it outside
+    /// Heap held by this value when a camp camera push parks it outside
     /// the live camera slot. Inline controllers and lens fields are counted by
     /// the enclosing `SessionCamera` value; only their Vec buffers appear here.
     #[must_use]
@@ -3461,7 +3461,7 @@ impl CameraSystem {
     }
 
     /// The type 5 / flag 1 wait: Animation, any of eight scalar/vector slots,
-    /// or Rail with the retained pending-selection bit. Mode alone never holds.
+    /// or Rail with the kept pending-selection bit. Mode alone never holds.
     #[must_use]
     pub fn is_movement_waiting(&self) -> bool {
         self.mode == CameraMode::Animation
@@ -3775,7 +3775,7 @@ impl CameraSystem {
         same_object: bool,
     ) {
         // Retargeting clears the outgoing target's pivot. Its base matrix
-        // remains usable through the camera's retained parent.
+        // remains usable through the camera's kept parent.
         self.target.pivot = [0.0, 0.0, 0.0, 1.0];
         if !same_object && self.camera_parent_follows_target() {
             self.camera_parent = Some(CameraParent::RetainedTarget(self.target));
@@ -3940,7 +3940,7 @@ impl CameraSystem {
 
     /// Leaving field mode resets the mode and movement word before deleting
     /// its owned scene camera/target objects.
-    /// The independent capture/rate controllers are retained here.
+    /// The independent capture/rate controllers are kept here.
     pub fn clear_scene_process_state(&mut self) {
         self.mode = CameraMode::None;
         self.moving = 0;

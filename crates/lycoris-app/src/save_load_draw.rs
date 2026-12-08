@@ -1273,7 +1273,7 @@ fn compose_inner(
     Ok(items.len() - start)
 }
 
-/// Retained source cursor state. Advance exactly once per admitted engine tick;
+/// Kept source cursor state. Advance exactly once per accepted engine tick;
 /// compose functions only read it. The caller supplies accepted row-scroll starts
 /// because a clipped page jump can have the same index delta as a row scroll.
 #[derive(Debug, Clone, Default)]
@@ -1464,7 +1464,7 @@ impl SaveLoadVisualState {
     }
 }
 
-/// Optional verification journal of actual admitted menu ticks. It does not
+/// Optional verification journal of the menu ticks actually accepted. It does not
 /// drive input or clocks, and is disabled unless a fresh output path is given.
 pub(crate) fn trace_tick(
     owner: &str,

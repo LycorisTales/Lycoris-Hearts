@@ -3,9 +3,9 @@ use lycoris_formats::{datacenter::DataCenter, kods::Kods, source::AssetSource};
 use std::io;
 
 const READ_LIMIT: usize = 16 * 1024 * 1024;
-/// Distinct `(disk, set)` answers retained for the session.
+/// Distinct `(disk, set)` answers kept for the session.
 ///
-/// A port bound with no engine counterpart (the game re-reads each time). Fixed
+/// A cache bound with no engine counterpart (the game re-reads each time). Fixed
 /// inline storage, so the cost is stated rather than allocated; a longer run
 /// recycles the oldest entry instead of growing.
 const CACHE_ENTRIES: usize = 64;

@@ -20,7 +20,7 @@ pub struct AnimationScript {
 }
 
 impl AnimationScript {
-    /// The retained private EVD block currently owned by this animation.
+    /// The private EVD block this animation currently holds.
     #[must_use]
     pub fn current_slot(&self) -> Option<&ScriptSlot> {
         self.slot.as_ref()

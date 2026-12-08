@@ -63,7 +63,7 @@ impl MeshVolume {
     }
 }
 
-/// Everything this port decodes but does not reproduce, named with enough
+/// Everything decoded but not reproduced, named with enough
 /// context to act on. Nothing here is silently defaulted.
 #[serde_with::serde_as]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -95,23 +95,23 @@ pub enum Diagnostic {
     },
 
     /// A volume-11 emitter whose tree entry carries no mesh. The mode itself
-    /// is ported (`spawn::mesh_volume_point`).
+    /// is implemented (`spawn::mesh_volume_point`).
     MeshVolumeUnsupported,
     /// A launch-6 birth with no sampled mesh normal, whose normal is undefined.
-    /// With a mesh the mode is ported.
+    /// With a mesh the mode is implemented.
     LaunchNormalUnported,
-    /// Retained for stored snapshots; the mode is ported and nothing pushes
+    /// Kept for stored snapshots; the mode is implemented and nothing pushes
     /// this.
     PositionBasedColourUnported,
 
     InvalidAngleRadius,
-    /// Retained for stored snapshots; renderer 5 is drawn
+    /// Kept for stored snapshots; renderer 5 is drawn
     /// (the filter-sprite renderer) and nothing pushes this.
     FilterRendererUnported,
-    /// Retained for stored snapshots; plane life is `step::plane_death` and
+    /// Kept for stored snapshots; plane life is `step::plane_death` and
     /// nothing pushes this.
     PlaneLifeUnported,
-    /// Retained for stored snapshots; callback life never kills (its callback
+    /// Kept for stored snapshots; callback life never kills (its callback
     /// is always null) and nothing pushes this.
     CallbackLifeUnported,
     /// A `mathfunc.cpp` polynomial evaluated with host arithmetic.
@@ -657,7 +657,7 @@ impl ParticleWorld {
     /// Live elements across every engine, ascending by engine then slot - the
     /// order both the integrator and the draw walk use.
     ///
-    /// One head row per element and one per retained POINT tail, written into
+    /// One head row per element and one per kept POINT tail, written into
     /// the caller's reusable storage: the
     /// stored world position, the `(theta, Sx, Sy)` quad the texture pass
     /// advances, the element colour, and the sprite record the quad's corners
@@ -1178,7 +1178,7 @@ impl ParticleWorld {
         }
     }
 
-    /// Include retained birth attenuation before any particle exposes it.
+    /// Include kept birth attenuation before any particle exposes it.
     pub fn fold_attenuation_digest(&self, fold: &mut dyn FnMut(u32)) {
         if !self
             .emitters

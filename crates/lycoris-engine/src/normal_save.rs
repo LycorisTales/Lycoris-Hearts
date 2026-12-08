@@ -70,7 +70,7 @@ pub struct SaveGame {
 
     pub playtime: u32,
     /// Decoded header checksum, copied into persistent state during native loading.
-    /// Legacy host saves do not retain this native identity.
+    /// Host saves without the native header do not carry this identity.
     pub native_header_crc: Option<u32>,
     pub state: PersistentGameState,
 }
@@ -407,8 +407,8 @@ fn recorded_seconds(header: &[u8]) -> Option<u64> {
     Some(days * 86_400 + u64::from(hour) * 3_600 + u64::from(minute) * 60 + u64::from(second))
 }
 
-/// Catalog details come from the validated native menu header. Legacy host
-/// files predate that header; reconstruct their fields from persistent state.
+/// Catalog details come from the validated native menu header. Host files
+/// without that header have their fields rebuilt from persistent state.
 /// `modified` (seconds since 1970) dates a save that records no date.
 fn summary(slot: u8, bytes: &[u8], modified: u64) -> io::Result<SaveSummary> {
     use lycoris_formats::save::SaveLayout;

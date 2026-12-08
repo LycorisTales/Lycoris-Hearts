@@ -85,7 +85,7 @@ impl World {
         key: CharacterFileKey,
         count: u32,
     ) -> io::Result<LoadResult> {
-        // Existing nodes are joined before the metadata lookup.
+        // Existing nodes are reused before the metadata lookup.
         let (span, packed) = if self.character_files.contains(key) {
             (None, None)
         } else {

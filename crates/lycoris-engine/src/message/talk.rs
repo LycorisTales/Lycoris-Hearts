@@ -640,7 +640,7 @@ impl TalkRuntime {
         self.proper_words.insert(offset, words);
     }
 
-    /// Heap retained by in-progress Proper words and callback speaker names.
+    /// Heap held by in-progress Proper words and callback speaker names.
     #[must_use]
     pub fn retained_proper_bytes(&self) -> usize {
         self.proper_words
@@ -2101,8 +2101,8 @@ impl TalkRuntime {
             0x28 => {
                 // The play-SE callback: config voices bit 0 (mode 1) returns
                 // before every RMF SE play, including ordinary banks.
-                // No SE slot is armed, so existing authored text/wait rules
-                // remain authoritative instead of inventing a silent voice.
+                // No SE slot is armed, so the authored text/wait rules still
+                // decide the timing; no silent voice is invented.
                 if self.config.message_speed & 1 != 0 {
                     return Ok((0, false));
                 }

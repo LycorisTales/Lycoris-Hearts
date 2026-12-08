@@ -55,8 +55,8 @@ impl World {
     }
 
     /// The field effect manager's exit clears only its permanent model 1 /
-    /// animation 1401 bits. Counted live actor owners remain admitted.
-    /// No map/Camp boundary substitutes for the not-yet-owned field task Exit.
+    /// animation 1401 bits. Counted live actors stay registered. No map/Camp
+    /// change stands in for the field task Exit, which is not implemented.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn exit_field_effect_resources(&mut self) {
         use crate::model_resources::Key;
@@ -477,7 +477,7 @@ impl World {
                 None,
                 interpreter.as_deref_mut(),
             )? {
-                // A failed model/animation admission or attach deletes the
+                // A failed model/animation load or attach deletes the
                 // effect character. A queued, unattached effect must not
                 // become the duplicate tested by the next contact.
                 attached = false;

@@ -29,7 +29,7 @@ impl World {
         }
         let mut textures = self.battle_prepared_window_textures();
         // Native DetachTexture removes only the source-file handle. Existing
-        // exit sprites still refer to the cached GS page; a new admitted slot
+        // exit sprites still refer to the cached GS page; a newly loaded slot
         // takes precedence if later native work replaces that page.
         for texture in self.battle_results_exit_textures() {
             if !textures.iter().any(|current| current.slot == texture.slot) {

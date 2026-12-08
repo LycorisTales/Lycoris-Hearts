@@ -90,7 +90,7 @@ pub struct WorldState {
     pub debug_editors: crate::debug_editors::DebugEditorState,
     pub application: crate::world::application::ApplicationTasks,
     pub game_mode: crate::world::game_mode::GameMode,
-    /// Source geometry is immutable, but its admitted presence decides whether
+    /// Source geometry is immutable, but whether it is loaded decides whether
     /// a newly opened window can create a cursor in this Run.
     #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub(crate) camp_cursor_layout: Option<Arc<crate::world::camp_cursor_layout::CampCursorLayout>>,
@@ -146,7 +146,7 @@ pub struct WorldState {
     pub audio_camp_settings_opening_order: Option<usize>,
 
     pub movie: crate::movie::MovieManager,
-    /// Concrete ColorFade slots. Dissolve is retained below and BattleIn
+    /// Concrete ColorFade slots. Dissolve is kept below and BattleIn
     /// (including capture generation and exclusive flags) in `battle`.
     pub fade: [Option<ColorFade>; 3],
     pub dissolve: Option<crate::fade::DissolveFade>,
@@ -179,11 +179,11 @@ pub struct WorldState {
     pub pending_rail_arm: bool,
     /// Every emitter, engine and pool, and both generators' positions.
     ///
-    /// The connect-dynamics half is **not** here: a rig lives on its actor
+    /// The connect-dynamics half is not here: a rig lives on its actor
     /// (`Actor::dynamics`), so `actors` above already carries every joint's
     /// position, previous position, velocity and friction. The particle world
     /// is per session rather than per actor, so it is captured here, and with
-    /// it the two D009 streams - a restore that lands mid-burst reproduces the
+    /// it the two random generator streams - a restore that lands mid-burst reproduces the
     /// same births because it restores the same seed positions.
     pub particles: crate::particles::ParticleWorld,
     /// Which actor each live emitter was created for.

@@ -709,7 +709,7 @@ fn atlas_cache_key(
     })
 }
 
-/// The cached atlas for `key`, or `build`'s, which is then retained.
+/// The cached atlas for `key`, or `build`'s, which is then kept.
 fn cached_atlas(
     key: AtlasCacheKey,
     build: impl FnOnce() -> io::Result<OverlayImage>,
@@ -881,7 +881,7 @@ fn shared_outline_atlas_key(
     })
 }
 
-// Retained as the exact GameGlyphs path and the optional-font pixel reference
+// Spanning atlases stay the exact GameGlyphs path and the optional-font pixel reference
 // used by source tests; only optional live publication chooses shared chunks.
 /// Texture keys of a label's second and later spanning atlases: this prefix
 /// over the atlas's content hash.
@@ -4416,7 +4416,7 @@ pub struct OverlayAssets {
 
     pub obi: Option<lycoris_render::obi_mesh::ObiPackage>,
     /// The release this source identified as, so the font option can refuse the
-    /// Japanese one by its own evidence rather than by a path or a file name.
+    /// Japanese one by the disc's own contents rather than by a path or a file name.
     pub build: lycoris_core::GameBuild,
     /// The message font actually in force. `GameGlyphs` unless an outline font
     /// was both asked for and resolved.
@@ -4440,7 +4440,7 @@ pub struct OverlayAssets {
 }
 
 impl OverlayAssets {
-    /// Open the source, identify the build from its own evidence and read the
+    /// Open the source, identify the build from its own contents and read the
     /// font, the roster names and the plate page.
     ///
     /// The font is required — without it there is no glyph metric and no page
@@ -4931,7 +4931,7 @@ impl LiveOverlayChannel {
         pages.push_back(page);
     }
 
-    /// The page published for exactly `tick` under `epoch`, if it is retained.
+    /// The page published for exactly `tick` under `epoch`, if it is still kept.
     #[must_use]
     pub fn page_at(&self, epoch: u64, tick: u64) -> Option<LivePage> {
         let pages = self.pages.lock().ok()?;

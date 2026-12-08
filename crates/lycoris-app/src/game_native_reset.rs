@@ -46,11 +46,12 @@ pub(super) fn reset_restarts_boot(native_title_reset_boot: bool, field_mode: boo
 }
 
 /// Whether the boot controller should still treat the title script as running.
-/// After a game reset the retained session reads `Completed` (its old event
+/// After a game reset the kept session reads `Completed` (its old event
 /// ended and title preparation is not a Run) until the first Run after the
-/// host's `StartTitleAfterReset` admits script 256. That Run publishes
-/// `Playing` before it clears the receipt, so an unconsumed receipt bridges the
-/// gap; without it the boot would fade the new title out and restart the logo.
+/// host's `StartTitleAfterReset` starts script 256. That Run publishes
+/// `Playing` before it clears the reset confirmation, so an unconsumed
+/// confirmation bridges the gap; without it the boot would fade the new title
+/// out and restart the logo.
 pub(super) fn title_script_running(
     phase: &PlaybackPhase,
     native_title_reset_boot: bool,
@@ -66,7 +67,7 @@ pub(super) fn title_script_running(
 
 impl Game {
     /// A logo overlays the already accepted reset picture. Its CPU cut and
-    /// retained GPU history stay valid even though reporting hides that image.
+    /// kept GPU history stay valid even though reporting hides that image.
     pub(super) fn native_reset_retained_cut(&self, target: u64) -> bool {
         self.native_title_reset_boot
             && self.runtime.as_ref().is_some_and(|runtime| {

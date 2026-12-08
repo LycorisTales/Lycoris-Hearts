@@ -116,7 +116,7 @@ fn reserved_shift_and_undefined_filter_separate_the_modes() -> io::Result<()> {
             decode_chain(&reserved, Mode::Hardware)?,
             vec![56i16; BLOCK_SAMPLES]
         );
-        // Both legacy implementations zero the residual instead.
+        // The compatibility mode zeroes the residual instead.
         assert_eq!(
             decode_chain(&reserved, Mode::LegacyReference)?,
             vec![0i16; BLOCK_SAMPLES]

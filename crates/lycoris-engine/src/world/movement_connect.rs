@@ -1,4 +1,4 @@
-//! Event command 0x2A mode 4: retained capture, priority producer and Move-tail consumer.
+//! Event command 0x2A mode 4: stored capture, priority producer and Move-tail consumer.
 use super::{EventAssets, World};
 use crate::{
     actors::{Actor, ActorId},

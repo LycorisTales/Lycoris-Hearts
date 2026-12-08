@@ -31,7 +31,7 @@ impl<T> BackgroundSlots<T> {
             slot.status = 4;
         }
     }
-    /// Attaching the main data: loaded raw or retained decoded data is
+    /// Attaching the main data: loaded raw or kept decoded data is
     /// attachable; ordinary status 2 is not.
     pub fn attach_main(&mut self, index: usize) -> bool {
         let Some(slot) = self.slots.get_mut(index) else {
@@ -374,7 +374,7 @@ pub fn zone_shows(digits: &[u8], zone: u8) -> bool {
 }
 
 impl BackgroundVisibility {
-    /// Heap bytes retained by the ordered request history.
+    /// Heap bytes held by the ordered request history.
     ///
     /// The struct header itself is charged by its owner. Checkpoints use this
     /// value for the separate 256 MiB budget, so the cloned allocation's
@@ -407,7 +407,7 @@ impl BackgroundVisibility {
         &self.light_shadows
     }
 
-    /// Record one executed named request. `limit` bounds the retained history;
+    /// Record one executed named request. `limit` bounds the kept history;
     /// a request past it still counts as applied and is reported as dropped,
     /// because the *state* it wrote is still the last value for its name.
     pub fn push(&mut self, request: VisibilityRequest, limit: usize) -> io::Result<()> {
@@ -431,7 +431,7 @@ impl BackgroundVisibility {
     }
 
     /// Restore the field owner's prior explicit display write, including
-    /// absence when the source map install remains the authority.
+    /// absence when the source map install still decides it.
     pub(crate) fn restore_display(&mut self, slot: usize, visible: Option<bool>) {
         if let Some(entry) = self.display.get_mut(slot) {
             *entry = visible;
@@ -642,7 +642,7 @@ pub struct LandscapeVisibility {
 }
 
 impl LandscapeVisibility {
-    /// Heap bytes retained by the compact last-writer table.
+    /// Heap bytes held by the compact last-writer table.
     pub(crate) fn retained_bytes(&self) -> usize {
         self.ops.capacity() * std::mem::size_of::<LandscapeVisibilityRequest>()
             + self.positions.capacity() * std::mem::size_of::<LandscapePositionRequest>()
@@ -1428,7 +1428,7 @@ impl VisibilityTree {
         Ok(())
     }
 
-    /// Command 0x47's named request on this tree. Every entry is a candidate
+    /// Command 0x47's named request on this tree. Every entry is a possible
     /// root: a root with children under a child request walks them, any other
     /// takes the value itself. Returns how many writes it made.
     pub fn resolve_named(

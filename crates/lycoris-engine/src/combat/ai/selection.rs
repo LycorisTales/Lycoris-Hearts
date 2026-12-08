@@ -265,7 +265,7 @@ impl ComThinkEngine {
                         .any(|trigger| i32::from(*trigger) == a)
             }),
             20 => {
-                // A null select-info pointer is retained. For ailments it tests
+                // A character with a null select-info pointer is kept. For ailments it tests
                 // the raw ailment id, not its bit mask.
                 candidates.retain(|character| {
                     character.attack_select.as_ref().is_none_or(|select| {

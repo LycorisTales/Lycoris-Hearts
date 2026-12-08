@@ -50,7 +50,7 @@ impl PauseStep {
     }
 }
 
-/// The scene's pause mask, counter and last rendered sign, retained in
+/// The scene's pause mask, counter and last rendered sign, kept in
 /// checkpoints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PauseState {
@@ -127,7 +127,7 @@ impl PauseState {
 }
 
 /// The Start toggle: unpausing is unconditional after the input gate; pausing
-/// is admitted only by the pause gate. Preserve every other bit.
+/// is allowed only by the pause gate. Preserve every other bit.
 fn start_toggle(flags_177: u8, gate: PauseGate) -> u8 {
     // Reset, storage backpressure and debug pause keep the scene out of the
     // Start branch. The storage owner clears bit 2 before this call when its
@@ -147,8 +147,9 @@ fn start_toggle(flags_177: u8, gate: PauseGate) -> u8 {
 impl super::World {
     /// Call once at the scene boundary, after the outer watcher/input
     /// latch and before gameplay phases. Start is a pressed edge, never held.
-    /// Unknown lifecycle admission leaves the request unchanged; it is exposed
-    /// in the result so a caller can report an unavailable application owner.
+    /// When the lifecycle state cannot say whether pausing is allowed, the
+    /// request is left unchanged; the result exposes this so a caller can
+    /// report that the application state is unavailable.
     pub fn run_native_pause(&mut self, start_pressed: bool) -> PauseStep {
         let gate = self.native_pause_gate();
         let mut flags = self.system_parameters.app_flags_177();
@@ -159,8 +160,8 @@ impl super::World {
         }
         let gate = self.native_pause_gate();
         let admission = gate.admission();
-        // Independent system causes have known owners even when the manual
-        // and timed causes cannot be qualified. Do not infer an allowed gate.
+        // Independent system causes are known even when the manual and timed
+        // causes cannot be determined. Do not infer an allowed gate.
         let mask = self.script_pause.pause_mask(gate).unwrap_or({
             (if flags & 0x0c != 0 { 2 } else { 0 }) | (if flags & 0x80 != 0 { 8 } else { 0 })
         });

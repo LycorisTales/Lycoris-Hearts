@@ -258,7 +258,7 @@ impl Placement {
     }
 }
 
-/// The precise sine/cosine, lanes z and w; an angle the port refuses (only one
+/// The precise sine/cosine, lanes z and w; a refused angle (only one
 /// large enough to overflow the reduction) draws nothing rather than inventing
 /// a direction.
 fn sincos(angle: f32) -> io::Result<[f32; 2]> {

@@ -164,7 +164,7 @@ fn random_note_variation_runs_velocity_then_fine_for_each_allocated_wet_and_dry_
 -> io::Result<()> {
     let mut bytes = crate::voice_schedule::tests::looping_container([0x77, 0x25, 0xb3]);
     // Both allocations are selected with the original127 velocity. The second
-    // allocation's randomized115 remains admitted despite the zone minimum120.
+    // allocation's randomized115 still plays despite the zone minimum120.
     bytes[0x6e] = 120;
     let mut banks = SeBankSet::new();
     banks.insert(crate::bank::SeBank::load(-1, "native random split", bytes)?);

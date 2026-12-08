@@ -158,12 +158,11 @@ fn ndc_bounds(
         return None;
     }
     if crosses {
-        // A volume with a vertex on or behind the camera plane used to keep the
-        // whole target, which made it overlap every other volume — so it could
-        // share no batch, and its resolve and the next batch's carry copy both
-        // covered the whole screen. The rasteriser does not draw the part behind
-        // the near plane at all, so the extent it can reach is the extent of the
-        // **near-clipped** triangles, which is what this computes.
+        // The rasteriser does not draw the part of a volume behind the near
+        // plane, so the extent it can reach is the extent of the near-clipped
+        // triangles. Using the whole target instead would make the volume
+        // overlap every other one and widen its resolve and carry copy to the
+        // whole screen.
         bounds = near_clipped_bounds(vertices, world_to_clip)?;
     }
     // A clipped volume still covers everything its unclipped part reaches, so
@@ -288,7 +287,7 @@ fn near_clipped_bounds(
 /// Conservatively reject a whole volume against the GPU's homogeneous clip
 /// half-spaces. Every triangle lies inside its vertices' world AABB, and each
 /// clip plane is affine, so a box strictly outside one plane cannot rasterize.
-/// This is deliberately not triangle clipping: a straddling box is retained.
+/// This is deliberately not triangle clipping: a straddling box is kept.
 ///
 /// Evaluate the box in f64 and leave a margin of 32 f32 epsilons times the sum
 /// of the absolute dot-product terms. This covers alternative f32 accumulation
@@ -725,11 +724,11 @@ impl ShadowVolume {
         }
     }
 
-    /// A retained volume set for this counter pipeline.
+    /// A kept volume set for this counter pipeline.
     ///
     /// Every volume of one frame is drawn with the frame's single world-to-clip
     /// transform, so the set holds **one** 64-byte uniform and one bind group
-    /// and rewrites them only when the camera moves. Playback packs retained
+    /// and rewrites them only when the camera moves. Playback packs kept
     /// per-volume ranges into a bounded shared vertex arena; the standalone
     /// retain API keeps independent grow-only buffers as a fallback.
     #[must_use]
@@ -774,7 +773,7 @@ fn pack_vertices(vertices: &[[f32; 3]], size: usize) -> io::Result<Vec<u8>> {
 
 /// One caster volume's identity inside one uploaded scene.
 ///
-/// `caster` is the index of the retained caster in `ScenePass::shadows` (the
+/// `caster` is the index of the kept caster in `ScenePass::shadows` (the
 /// scene's placement order, stable while that scene is uploaded). `light` is
 /// the manager light index the volume was projected for, so a caster's several
 /// selected lights keep separate buffers.
@@ -816,12 +815,12 @@ pub fn volume_keys(pairs: &[(usize, usize)], collapse_repeats: bool) -> io::Resu
     Ok(keys)
 }
 
-/// What the retained set did with a frame's volumes, for the report.
+/// What the kept set did with a frame's volumes, for the report.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VolumeCacheStats {
     /// Newly installed logical volume entries (shared arena or fallback buffer).
     pub allocated: u64,
-    /// Logical volumes whose retained byte range grew.
+    /// Logical volumes whose kept byte range grew.
     pub grown: u64,
     /// Volumes drawn from a buffer they already had.
     pub reused: u64,
@@ -835,7 +834,7 @@ pub struct VolumeCacheStats {
     /// Counter/stencil/resolve batches the last frame encoded, after
     /// `shadow_pass::group_volumes` packed disjoint same-colour volumes.
     pub batches: u64,
-    /// Vertex bytes the retained set held when the last frame ended.
+    /// Vertex bytes the kept set held when the last frame ended.
     pub retained_bytes: u64,
     /// Frames in which the shared world-to-clip uniform was rewritten.
     pub transform_writes: u64,
@@ -871,7 +870,7 @@ struct RetainedVolume {
     epoch: u64,
 }
 
-/// Per-caster volume ranges retained across frames.
+/// Per-caster volume ranges kept across frames.
 ///
 /// Keys follow the current scene's placement order; geometry identity words
 /// invalidate changed contents across layouts. A frame runs [`Self::begin`],
@@ -1032,7 +1031,7 @@ impl RetainedVolumes {
 
     /// Stage one complete frame into stable per-volume ranges and issue at
     /// most one vertex upload. Draw order is still the caller's order; this
-    /// changes storage only. Duplicate keys preserve the legacy fallback.
+    /// changes storage only. Duplicate keys fall back to separate buffers.
     pub fn retain_many(
         &mut self,
         device: &wgpu::Device,
@@ -1194,7 +1193,7 @@ impl RetainedVolumes {
         Ok(())
     }
 
-    /// The submission a key retained, for the frame that retained it.
+    /// The submission a key holds, for the frame that stored it.
     #[must_use]
     pub fn get(&self, key: VolumeKey) -> Option<&VolumeSubmission> {
         self.entries

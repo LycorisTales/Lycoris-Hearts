@@ -1,5 +1,5 @@
 //! Window 20 manager phases.
-//! Readiness is a receipt from the animation owner, never elapsed-time inference.
+//! Readiness is reported by the animation code, never inferred from elapsed time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Phase {
     #[default]

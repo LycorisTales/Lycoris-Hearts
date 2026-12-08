@@ -29,16 +29,16 @@ impl Default for HistoryLimits {
 /// Why an append was refused. Each is a reportable state, never a silent drop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HistoryError {
-    /// The tick is not strictly greater than the newest retained tick.
+    /// The tick is not strictly greater than the newest kept tick.
     Order { newest: u64, offered: u64 },
-    /// The oldest entry cannot be recycled because a lease still reads it, and
+    /// The oldest entry cannot be recycled because a reader still holds it, and
     /// the ring is at its tick or byte ceiling. The producer must apply
-    /// backpressure; the reader owns the memory until it drops its lease.
+    /// backpressure; the reader owns the memory until it drops its hold.
     Leased { tick: u64 },
     /// One snapshot is larger than the whole byte budget, so no amount of
-    /// eviction can admit it.
+    /// eviction can make room for it.
     TooLarge { bytes: usize, budget: usize },
-    /// The history was closed. Existing leases stay readable.
+    /// The history was closed. Existing holds stay readable.
     Closed,
 }
 
@@ -77,9 +77,9 @@ impl From<HistoryError> for std::io::Error {
 
 /// A reader's claim on one published tick.
 ///
-/// The lease owns an `Arc` of the snapshot, so the bytes stay valid for exactly
-/// as long as the reader holds it: leased state is never overwritten, by
-/// ownership rather than by a runtime assertion. Dropping the lease releases
+/// The hold owns an `Arc` of the snapshot, so the bytes stay valid for exactly
+/// as long as the reader keeps it: held state is never overwritten, by
+/// ownership rather than by a runtime assertion. Dropping the hold releases
 /// the entry for recycling; there is no second release and no collector
 /// involvement.
 #[derive(Debug)]
@@ -94,7 +94,7 @@ impl TickLease {
     pub fn tick(&self) -> Tick {
         self.tick
     }
-    /// The session generation the snapshot was published under. A lease whose
+    /// The session generation the snapshot was published under. A hold whose
     /// generation differs from the live session's is stale: its bytes are still
     /// valid, but they describe a retired simulation.
     pub fn generation(&self) -> SessionGeneration {
@@ -136,12 +136,12 @@ impl Entry {
         self.outstanding.load(Ordering::Acquire) != 0
     }
 
-    /// What one retained tick costs the 128 MiB budget.
+    /// What one kept tick costs the 128 MiB budget.
     ///
     /// [`TickSnapshot::bytes`] covers the published state (the actor rows and
-    /// every published pose track). This adds what the *ring* owns on top of
+    /// every published pose track). This adds what the ring owns on top of
     /// it: the `VecDeque` element and the two `Arc` allocations the entry heads
-    /// (the snapshot's and the lease counter's), each carrying two `usize` of
+    /// (the snapshot's and the hold counter's), each carrying two `usize` of
     /// strong/weak counts. As in
     /// [`crate::checkpoint::WorldState::retained_bytes`], a buffer this type
     /// owns is a buffer this type counts.
@@ -170,7 +170,7 @@ pub struct HistoryStats {
     pub leases_issued: u64,
     /// Highest number of entries the ring ever held.
     pub peak_entries: usize,
-    /// Highest retained byte total.
+    /// Highest kept byte total.
     pub peak_bytes: usize,
 }
 
@@ -230,8 +230,8 @@ impl TickHistory {
         self.closed
     }
 
-    /// Stop accepting appends. Leases stay readable and existing entries stay
-    /// addressable: closing keeps leases readable.
+    /// Stop accepting appends. Holds stay readable and existing entries stay
+    /// addressable.
     pub fn close(&mut self) {
         self.closed = true;
     }
@@ -308,13 +308,13 @@ impl TickHistory {
         })
     }
 
-    /// Lease exactly `tick`, when it is still retained.
+    /// Hold exactly `tick`, when it is still kept.
     pub fn acquire(&mut self, tick: Tick) -> Option<TickLease> {
         let index = self.entries.iter().position(|entry| entry.tick == tick)?;
         self.lease_of(index)
     }
 
-    /// Lease the newest retained tick.
+    /// Hold the newest kept tick.
     ///
     /// `acquire_latest` never selects a future tick because the history only
     /// ever holds published ones; audio-gated selection belongs to
@@ -324,7 +324,7 @@ impl TickHistory {
         self.lease_of(index)
     }
 
-    /// Lease the newest retained tick at or before `tick`: the presentation
+    /// Hold the newest kept tick at or before `tick`: the presentation
     /// selection rule, driven by the audio timeline rather than by a redraw.
     pub fn acquire_at_or_before(&mut self, tick: Tick) -> Option<TickLease> {
         let index = self
@@ -334,7 +334,7 @@ impl TickHistory {
         self.lease_of(index)
     }
 
-    /// Read a retained snapshot without taking a lease. Used by digests and
+    /// Read a kept snapshot without taking a hold. Used by digests and
     /// tests; it borrows the history, so it cannot outlive an eviction.
     pub fn peek(&self, tick: Tick) -> Option<&TickSnapshot> {
         self.entries
@@ -343,15 +343,15 @@ impl TickHistory {
             .map(|entry| entry.snapshot.as_ref())
     }
 
-    /// Retained ticks, oldest first. An explicit ordered walk, never a map.
+    /// Kept ticks, oldest first. An explicit ordered walk, never a map.
     pub fn ticks(&self) -> impl Iterator<Item = Tick> + '_ {
         self.entries.iter().map(|entry| entry.tick)
     }
 
     /// Retire the whole timeline: a restore or an invalidation replaces it.
     ///
-    /// The ring is emptied and the ordering watermark reset so the new
-    /// generation may republish from any tick. Outstanding leases are *not*
+    /// The ring is emptied and the newest-tick check reset so the new
+    /// generation may republish from any tick. Outstanding holds are not
     /// touched: each holds its own `Arc`, so its bytes stay valid and readable
     /// until the reader drops it — the ring simply stops referring to them.
     /// That is the difference between retiring a timeline (explicit, at a

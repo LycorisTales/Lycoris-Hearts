@@ -1,6 +1,6 @@
 //! Battle finish conditions, independent of field/runtime ownership.
 //!
-//! Callers must qualify the roster and action evidence before evaluating it.
+//! Callers must check the roster and action state before evaluating it.
 //! In particular, an empty roster has a defined meaning; it is not "still loading".
 
 /// Three script-selected lists, followed by the fixed hero-death list.
@@ -284,7 +284,7 @@ impl FinishList {
     }
 }
 
-/// Inline, checkpointable finish state with no retained heap allocation.
+/// Inline, checkpointable finish state with no heap allocation.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FinishCheck {
     conditions: [FinishCondition; 3],

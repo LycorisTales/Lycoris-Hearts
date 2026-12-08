@@ -180,7 +180,7 @@ fn animated_bone_parent_and_locals_survive_no_store_clip_switch_and_restore() ->
         "the bound second Hand must not also animate the first Hand"
     );
     // A later controller omits the local channels and resolves no parent.
-    // Rebuilding the cache must recover the retained earlier successful link.
+    // Rebuilding the cache must recover the kept earlier successful link.
     pose.prepare(1)?;
     pose.set_name(0, b"Hand");
     pose.row_mut(0).unwrap().link_parent_name = Some(name("Missing"));

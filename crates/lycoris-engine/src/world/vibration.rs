@@ -233,7 +233,7 @@ impl VibrationSources {
     }
 }
 impl World {
-    /// Independent task9, after SceneAfter work. Host eligibility is separate.
+    /// Independent task9, after SceneAfter work. The host decides separately whether it runs.
     pub fn run_vibration(&mut self, sync: f32, current_tick: u64) -> io::Result<()> {
         if let Err(error) = self.vibration.run(sync) {
             return self.accuracy_limitation(
@@ -583,7 +583,7 @@ impl World {
                     .insert((key, incarnation), member);
             }
         }
-        // A newly started script may have retained its archive in the previous Run.
+        // A newly started script may have kept its archive from the previous Run.
         for (script, source) in &mut self.vibration_sources.scripts {
             source.member = member_from_archive(
                 format!("event:{}/script:{script}/2", source.file).into(),

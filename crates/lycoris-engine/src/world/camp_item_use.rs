@@ -386,7 +386,7 @@ impl CampUseSelection {
         }
         // Any field-usable row except kind 4 (read, with a fade) opens the
         // party status. Its init and work are effect-generic; only effects
-        // whose field SE writer is owned here are admitted.
+        // whose field SE writer is implemented here are accepted.
         self.inventory_owner > 0
             && self.inventory_owner < 305
             && !self.battle
@@ -527,7 +527,7 @@ pub enum CampUsePhase {
     Cancelled,
 }
 
-/// Only immutable, source-qualified tracks are retained here. No later global
+/// Only immutable tracks checked against the source are kept here. No later global
 /// cache is consulted when a checkpoint restores this child.
 #[serde_with::serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1115,7 +1115,7 @@ impl CampItemUse {
                 [0, 0],
             )
             .ok_or_else(|| unsupported("Camp Use card point geometry is absent"))?;
-            // The FX anchor is object 22, independently qualified.
+            // The FX anchor is object 22, checked separately.
             if settled
                 .primitives
                 .get(21)
@@ -2133,7 +2133,7 @@ impl World {
             .setup()
             .orders();
         let mut targets = Vec::new();
-        // The provider is indexed by the number of admitted order rows, and
+        // The provider is indexed by the number of accepted order rows, and
         // the source provider count is repeated as the outer loop bound.
         for _ in 0..provider.count {
             let Some(&number) = provider.entries().get(targets.len()) else {
@@ -2502,7 +2502,7 @@ impl World {
             .update_script_domains(flags, seed.state.global_values);
         Ok(())
     }
-    /// There is no Camp Use lease: HP and owner writers write directly while a
+    /// There is no Camp Use hold on writes: HP and other writers write directly while a
     /// Use is on screen and nothing is undone. Kept only for its callers outside
     /// Camp.
     pub(crate) fn require_camp_use_write_access(

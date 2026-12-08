@@ -235,7 +235,7 @@ impl World {
     }
 
     /// The item list writes immediately on a successful selection. The UI
-    /// exchanges its two retained rows only after
+    /// exchanges its two stored rows only after
     /// this method succeeds; closing a screen does not add the leftovers again.
     pub(crate) fn battle_results_swap_inventory(
         &mut self,

@@ -18,7 +18,7 @@ pub const MAX_ENTRIES: usize = 32;
 pub const MAX_BUNDLE_BYTES: usize = 128 * 1024 * 1024;
 /// One decoder at a time. Existing bounded archive, attachment, FAS and tree
 /// decoders determine this conservative transient reservation; it is not a
-/// retained allocation and is reported separately from the cache charge.
+/// lasting allocation and is reported separately from the cache charge.
 pub const SCRATCH_RESERVATION: usize = 768 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -519,7 +519,7 @@ impl Client {
             structure: 1,
         }
     }
-    /// Replace this epoch's interests. Other subscribers retain authority.
+    /// Replace this epoch's interests. An entry other subscribers still want stays queued.
     pub fn reconcile(&self, interests: &[(u32, Priority)]) -> io::Result<()> {
         let keys: Vec<_> = interests.iter().map(|(m, p)| (self.key(*m), *p)).collect();
         let mut state = self.service.lock()?;

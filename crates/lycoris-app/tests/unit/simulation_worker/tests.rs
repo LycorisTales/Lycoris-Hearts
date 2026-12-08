@@ -651,7 +651,7 @@ fn host_epoch_mint_is_checked_and_old_workers_cannot_admit_new_pictures() -> std
 }
 
 /// Run the actual command/debt loop, including a Step budget interrupted by
-/// GPU admission. The bounded sleep models a host that has not painted yet.
+/// the wait for the first picture. The bounded sleep models a host that has not painted yet.
 #[test]
 fn step_budget_survives_first_picture_wait_without_clock_debt() -> std::io::Result<()> {
     let status = Arc::new(Mutex::new(SimulationStatus::default()));

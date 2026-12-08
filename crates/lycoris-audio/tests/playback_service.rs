@@ -541,7 +541,7 @@ impl BlockSink for HandDevice {
 ///
 /// After a load or a field entry the queue settles at the live host-hold
 /// reserve, so between two on-time publications it routinely holds under one
-/// block. The counter used to rise on every such tick with no underrun.
+/// block. Such a tick with no underrun must not count as a stall.
 #[test]
 fn a_lean_queue_is_not_a_producer_stall_but_a_starved_wait_is() -> io::Result<()> {
     let device = HandDevice::default();
@@ -579,7 +579,7 @@ fn a_lean_queue_is_not_a_producer_stall_but_a_starved_wait_is() -> io::Result<()
     Ok(())
 }
 
-/// A clamped queue is backpressure, not loss: the block is retained and
+/// A clamped queue is backpressure, not loss: the block is kept and
 /// submitted intact once room appears, so every tick still reaches the sink.
 #[test]
 fn backpressure_retains_the_block_rather_than_dropping_it() -> io::Result<()> {
@@ -672,8 +672,8 @@ fn pause_voice_worker(service: &AudioPlaybackService) -> io::Result<()> {
     })
 }
 
-// Bounded transport fixtures carry already-produced PCM. They qualify neither
-// a disc SAC body nor a sound-driver decoder receipt; the source-owner tests do so.
+// Bounded transport fixtures carry already-produced PCM. They test neither
+// a disc SAC body nor sound-driver decoding; the sound service tests do that.
 fn native_transport_span(
     service_serial: u64,
     tick: u64,
@@ -992,7 +992,7 @@ fn native_bgm_worker_slow_host_holds_preserve_constant_pcm_without_inserted_zero
     Ok(())
 }
 
-// These are source-delivery transport fixtures. They do not qualify the game's
+// These are sound-delivery transport fixtures. They do not test the game's
 // driver or generate an extra source credit inside the playback worker.
 fn startup_sound_transport_batch(
     serial: u64,
@@ -1071,7 +1071,7 @@ fn native_sound_startup_hold_primes_and_drains_before_the_first_ordinary_waterma
     )?;
     let control = service.control();
     let mut expected = Vec::new();
-    // No host_work flag or EE watermark exists during initial visual warming.
+    // No host_work flag or published EE tick exists during initial visual warming.
     // More than both bounded delivery queues' capacities must still drain.
     for serial in 1..=24 {
         if serial > 3 {
@@ -1124,7 +1124,7 @@ fn native_sound_startup_hold_primes_and_drains_before_the_first_ordinary_waterma
         "an empty source credit interval generates no PCM"
     );
 
-    // The first finite ordinary watermark closes the automatic startup hold.
+    // The first ordinary publication closes the automatic startup hold.
     let ordinary = startup_sound_transport_batch(25, 0)?;
     expected.push(startup_sound_expected(&ordinary)?);
     sender.publish(&native_transport_publication(77, ordinary))?;
@@ -1328,10 +1328,10 @@ fn a_cold_service_restored_at_a_saved_tick_accepts_the_next_batch() -> io::Resul
     Ok(())
 }
 
-/// With a qualified source music owner, the restored engine continues its service
-/// credits after the saved cut under a new attachment. The cold consumer is
+/// With a sound service, the restored engine continues its service credits
+/// after the saved cut under a new attachment. The cold consumer is
 /// placed at that cut, so the next credit is accepted and its PCM — music and
-/// source sound alike — plays as the continuation; the sound lane adopts the
+/// sound alike — plays as the continuation; the sound lane adopts the
 /// IOP ordinal of its first body.
 #[test]
 fn a_restored_native_cut_accepts_the_next_credit_and_plays_its_pcm() -> io::Result<()> {

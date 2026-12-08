@@ -272,7 +272,7 @@ fn emit_member_with_uv(
     Ok(())
 }
 
-/// Draw source map planes and the world map's admitted destination icons.
+/// Draw source map planes and the world map's enabled destination icons.
 /// The PAF setup marks most base fragments hidden; an ON map display has
 /// activated its own background planes. The world map's covers (410
 /// primitives 7..22) follow their flags; primitives 23..47 keep the setup's
@@ -293,7 +293,7 @@ pub fn draw(
     let before = items.len();
     let mut sequence = 0x1A000;
     // The map planes are one picture, not a repeating texture: in Fit to
-    // window the sides are black (decision 8). 1000 is the maps' deepest
+    // window the sides are black. 1000 is the maps' deepest
     // layer, their edge strips.
     crate::camp_menu_draw::push_side_bars(items, 1000, &mut sequence);
     let map = &source.maps[region];

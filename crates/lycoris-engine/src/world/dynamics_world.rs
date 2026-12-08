@@ -157,7 +157,7 @@ impl World {
         let nodes = assets.map_dynamics_world(map).ok().flatten()?;
         let day = self.map.background_phase().ok()?;
         // A copy of the pose state: this query must not move the map's own
-        // retained channels.
+        // stored channels.
         let mut scratch = self.map.background_pose.clone();
         let frame = self.map.animation.evaluated_frame();
         let matrices = assets

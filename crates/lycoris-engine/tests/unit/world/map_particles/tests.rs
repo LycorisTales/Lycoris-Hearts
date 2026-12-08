@@ -9,7 +9,7 @@ fn additional_scalar_particle_writes_reach_spawn_and_pool_consumers() -> io::Res
         .ok_or_else(|| io::Error::other("fixture parameters refused"))?;
 
     // The scalar launch handlers address the same first float that the
-    // native vector setters write; both representations must stay joined.
+    // vector setters write; both representations must stay in step.
     for id in [115, 116] {
         assert!(ParticleWrite::Scalar { id, value: 7.25 }.apply(&mut p));
         assert_eq!(p.launch_base[0], 7.25);

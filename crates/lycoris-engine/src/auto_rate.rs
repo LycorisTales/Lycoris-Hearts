@@ -178,7 +178,7 @@ pub struct ColourRateChannel {
 }
 
 impl CharaAutoRate {
-    /// Heap bytes retained by the palette-morph and programmable-colour rows.
+    /// Heap bytes held by the palette-morph and programmable-colour rows.
     /// The owning struct header is charged separately by checkpoints.
     pub(crate) fn retained_bytes(&self) -> usize {
         self.channels.capacity() * std::mem::size_of::<PaletteMorphChannel>()
@@ -758,7 +758,7 @@ impl CharaAutoRate {
 
     /// A working check with mask 0xFF and no object matches the active
     /// record's low-byte class, across every index and object.
-    /// Retained renderer values after a record retires do not hold a wait.
+    /// Renderer values kept after a record retires do not hold a wait.
     #[must_use]
     pub(crate) fn kind_is_working(&self, kind: u8) -> bool {
         let local = match kind {

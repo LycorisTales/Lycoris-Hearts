@@ -10,7 +10,7 @@ pub struct ComparisonProgress {
 }
 
 /// Return false from `progress` to cancel. Called before reading and after each
-/// <=1 MiB pair, including empty files. No entire-file diagnostics are retained.
+/// <=1 MiB pair, including empty files. No whole-file diagnostics are kept.
 pub fn compare_sources(
     actual: &dyn AssetSource,
     expected: &dyn AssetSource,

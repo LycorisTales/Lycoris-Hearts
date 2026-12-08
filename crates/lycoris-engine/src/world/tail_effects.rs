@@ -19,7 +19,7 @@ use std::io;
 pub struct TailRuntime {
     pub effects: TailStore,
     pub textures: TextureRegistry,
-    /// Tail task identity -> the shared object-manager admission key.
+    /// Tail task identity -> the shared object-manager registration key.
     pub registrations: BTreeMap<u64, u64>,
     pub draws: Vec<TailDraw>,
     /// Mosaic effects in creation order, and their drawables.
@@ -88,8 +88,8 @@ impl World {
             None
         };
         self.tails.textures.attach(id, layout.as_deref())?;
-        // Setting up the character creates the qualified ground class and
-        // enables its flag bit 0 after source model admission. The separate
+        // Setting up the character creates the ground class and enables its
+        // flag bit 0 once the source model is attached. The separate
         // clone callback leaves its ground-class slot empty.
         if let Some(actor) = self.actors.get_mut(id).filter(|actor| {
             actor.data_attached
@@ -252,7 +252,7 @@ impl World {
             .ok_or_else(|| unsupported("tail anchor attach graph missing"))?;
         // Other character readers may have posed this graph from current
         // placement earlier in Run. Tail binds object pointers/ordinals and
-        // observes the actual retained display root at its own level9 stage.
+        // observes the actual stored display root at its own level9 stage.
         self.attach_graphs[graph].posed_this_run = false;
         self.pose_attach_graph(graph, root_matrix)?;
         let skeleton = self.attach_graphs[graph]
@@ -342,8 +342,8 @@ impl World {
                         .map(|name| self.tails.textures.search([name.0, name.1]))
                         .transpose()?
                         .flatten();
-                    // Preflight both admission owners before publishing the new
-                    // ring. A failed texture/registration allocation must not
+                    // Stage both the texture and the registration before
+                    // publishing the new ring. A failed texture/registration allocation must not
                     // leave a half-created character effect.
                     let serial = self.tails.effects.next_creation_serial();
                     let mut textures = self.tails.textures.clone();
@@ -367,7 +367,7 @@ impl World {
                     if !created {
                         return Ok(false);
                     }
-                    // The real SPF object is admitted after the direct packet's
+                    // The real SPF object is registered after the direct packet's
                     // texture handler has been attached.
                     self.tails.textures = textures;
                     self.object_registration = registrations;
@@ -494,7 +494,7 @@ impl World {
         Ok(true)
     }
     /// Independent tail effect task, default level 9. App pause leaves both
-    /// ring and draw admission untouched.
+    /// ring and draw requests untouched.
     pub(crate) fn run_character_tails(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
         let paused = self.in_game_pause.last_mask != 0;
         if !paused {

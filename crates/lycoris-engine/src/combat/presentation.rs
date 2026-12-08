@@ -403,7 +403,7 @@ fn native_byte(value: f32) -> u8 {
     (value.trunc() as i32) as u8
 }
 
-/// Independent state retained by the World battle owner.
+/// Independent state kept by the World's battle state.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BattlePresentation {
     pub battle_in: Option<BattleInFade>,
@@ -988,8 +988,8 @@ impl BattlePafWindow {
         }
         self.pool.offset = offset;
     }
-    /// Renewal for a window whose creation member follows the mode (the fence
-    /// plays member 6 over 5). Like the Config renewal, the pool is rebuilt
+    /// Renewal for a window whose creation member follows the mode (the
+    /// conversation window plays member 6 over 5). Like the Config renewal, the pool is rebuilt
     /// from `layout`, but each live handle keeps its clock: it is replayed up
     /// to that clock, and a creation handle that already finished is settled
     /// to its end.
@@ -1827,9 +1827,9 @@ impl ConversationFence {
             }
         }
     }
-    /// Display renewal of a live fence. The fence reads bit 1 only to play
-    /// member 6 over 5; it seeds no bit 27 and no alias. An absent member
-    /// leaves no window, as the fence then creates none.
+    /// Display renewal of a live conversation window. It reads bit 1 only to
+    /// play member 6 over 5; it seeds no bit 27 and no alias. An absent member
+    /// leaves no window, as none is then created.
     pub fn renew_window(&mut self, layout: Option<Arc<Paf>>) {
         if self.window.is_none() {
             return;
@@ -1844,13 +1844,13 @@ impl ConversationFence {
         };
         window.renew_layout(0x50, layout, [0; 2], false);
         if self.remaining.is_some() {
-            // The fence's exit fade keeps the colours its sprites had at the
+            // The window's exit fade keeps the colours its sprites had at the
             // request; those are now the rebuilt member's.
             self.exit_colors = window.primitives().iter().map(|p| p.colours).collect();
             self.apply_exit_alpha();
         }
     }
-    /// The talk primitive control decrements the fence expiry separately,
+    /// The talk primitive control decrements the window expiry separately,
     /// after the global primitive animation step.
     pub fn run_window(&mut self, sync: f32) {
         if let Some(remaining) = self.remaining.as_mut() {

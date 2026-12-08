@@ -1,4 +1,4 @@
-//! Cache-only admission for background controller phases. Sources are parsed
+//! Cached controllers for background phases. Sources are parsed
 //! during map preparation; numeric sampling never opens or decodes an archive.
 use lycoris_assets::animation::{self, PoseKind, Scratch};
 use lycoris_engine::world::{
@@ -89,8 +89,9 @@ impl PhaseConsumers {
             .get(ti)?
             .channels
             .get(ci)?;
-        // Refusal means unqualified, not absent. The caller retains the
-        // legacy RGB sampler and will report a partial saved environment if requested.
+        // A refusal means this channel shape is not supported, not that it is
+        // absent. The caller falls back to its RGB sampler and reports a partial
+        // saved environment if requested.
         animation::sample_vector_channel_ambient_quad_profile(channel, frame)
             .ok()
             .map(|quad| quad.map(f32::to_bits))
@@ -134,7 +135,7 @@ impl PhaseConsumers {
                     _ => None,
                 };
                 // Reader rejection attaches no numeric controller. Link/look-at
-                // controllers are admitted by their existing independent owner.
+                // controllers are handled elsewhere.
                 if let Some(frame) = frame
                     && channel.type_id != 36
                     && !matches!(

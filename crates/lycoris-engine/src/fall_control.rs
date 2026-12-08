@@ -1,4 +1,4 @@
-//! Character fall control: retained state and ordered calculations.
+//! Character fall control: kept state and ordered calculations.
 //!
 //! Operation order is kept exactly, and raw quad lanes preserve the selector
 //! byte aliased into the inertia quad's w lane. Every FPU and VU0 operation is
@@ -112,7 +112,7 @@ impl MotionGroupRequest {
     }
 }
 
-/// Every field that can affect a later fall-control run is retained.
+/// Every field that can affect a later fall-control run is kept.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FallController {
     pub output: NativeQuad,

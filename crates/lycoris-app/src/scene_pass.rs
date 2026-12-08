@@ -329,7 +329,7 @@ fn framebuffer_alpha_flag(persistence_flags: Option<u8>) -> u32 {
     // The main loop sets the global persistence flag to 1, and the renderer
     // constructor captures it in persistence flags bit 1. Inspection nodes
     // without a publication use that ordinary constructor value; live
-    // objects publish their retained creation flags and later writes.
+    // objects publish their kept creation flags and later writes.
     if persistence_flags.unwrap_or(0x0b) & 2 != 0 {
         FLAG_FRAMEBUFFER_ALPHA
     } else {
@@ -512,7 +512,7 @@ pub enum BackfacePolicy {
     /// The engine reading above.
     #[default]
     CullBackFaces,
-    /// Draw both faces of every record. Retained so the difference the VU1 test
+    /// Draw both faces of every record. Kept so the difference the VU1 test
     /// makes can be measured, and as the fallback if a backend disagrees about
     /// which winding a front face is.
     DrawBothFaces,
@@ -702,7 +702,7 @@ pub struct SceneOptions {
     /// The sub-camera manager's anti-aliased draw dimensions, as the display
     /// setup initialized them.
     pub sub_camera_dimensions: Option<[u16; 2]>,
-    /// The global persistence flag. Only renderer objects whose retained
+    /// The global persistence flag. Only renderer objects whose kept
     /// persistence flags bit 1 is clear receive the polygon alpha cap at
     /// LIGHTSTATE preparation.
     pub polygon_alpha_cap_enabled: bool,
@@ -852,7 +852,7 @@ impl SceneStats {
 
 /// One submission, in build order. Paint order is applied per render.
 ///
-/// `Clone` because a package's content is retained in its own index space and
+/// `Clone` because a package's content is kept in its own index space and
 /// concatenated into the flat submission list, so a content rewrite can
 /// re-prepare one package without disturbing the rest.
 #[derive(Clone)]
@@ -862,12 +862,12 @@ struct SceneItem {
     node: Option<(usize, u32)>,
     key: PipelineKey,
     material: usize,
-    /// Material packet's qualified TEX1_1 carry, checked when the persistence filter
+    /// Material packet's validated TEX1_1 carry, checked when the persistence filter
     /// consumes the preceding GS state. Inspection can retain unknown packets.
     tex1_1: Result<Option<u64>, String>,
     /// A sphere-map second pass, whose UVs are generated from the camera.
-    /// Retained separately from the shader flag for the sphere-only boundary
-    /// control that distinguished the first Queen camera case.
+    /// Kept separately from the shader flag so a sphere-only pass can be told
+    /// apart when deciding pass boundaries.
     sphere_map: bool,
     /// One-based runtime target this submission samples, when it is a consumer.
     multipass_target: Option<u8>,
@@ -1080,7 +1080,7 @@ struct ParticleBuild {
     images: Vec<Option<particle_draw::ParticleImage>>,
     /// Per item, which of the tick's sources its image is decoded out of.
     item_sources: Vec<usize>,
-    /// Retained per-element rows, so a camera change re-expands without
+    /// Kept per-element rows, so a camera change re-expands without
     /// re-preparing the tick.
     draws: Vec<EngineDraw>,
     /// Per submitting draw, in the same order: the shader flag word.
@@ -1252,7 +1252,7 @@ fn build_particle_content(
     }
     // The VU colour-rate stage runs on the whole element stream before the
     // particle loop reads one colour, so the rate is folded here — into the
-    // retained draws `expand_particle_corners` writes from — and not into the
+    // kept draws `expand_particle_corners` writes from — and not into the
     // paint items below, which carry no colour.
     apply_particle_colour_rates(lights, build, diagnostics);
     for (source_index, draw) in particles
@@ -1641,8 +1641,8 @@ struct ClipState {
 
 /// A zero-alpha triangle with the packed GS alpha test enabled cannot write
 /// colour, FBA or depth: shade_fragment discards before those operations.
-/// Use the same retained package/index ownership as alpha_probe::triangle_bin.
-/// Camera-late Fresnel and particles do not use these final retained bytes.
+/// Use the same kept package/index mapping as alpha_probe::triangle_bin.
+/// Camera-late Fresnel and particles do not use these final kept bytes.
 fn alpha_test_discards_triangle(
     builds: &[PackageBuild],
     offsets: &[PackageOffsets],
@@ -2112,7 +2112,7 @@ const MAX_FEEDBACK_WINDOW_MEMBERSHIPS: usize = 16_384;
 /// target spans at most [`MAX_FEEDBACK_FOOTPRINT_TILES`] tiles. Content grows
 /// with the resolution, so the grid keeps the density it has at 720 lines and
 /// a triangle covering most of the picture stays an ordinary footprint rather
-/// than a barrier drawn as its own layer.
+/// than a pass break drawn as its own layer.
 fn feedback_tile_pixels(target: [u32; 2]) -> f64 {
     let tiles =
         |tile: f64| (f64::from(target[0]) / tile).ceil() * (f64::from(target[1]) / tile).ceil();
@@ -2139,7 +2139,7 @@ impl FeedbackTiles {
             if !low.is_finite() || !high.is_finite() || low < 0.0 || low >= high {
                 return None;
             }
-            // Division by a power of two is exact for the retained finite
+            // Division by a power of two is exact for the kept finite
             // integral pixel bounds. Half-open touching tiles need not share
             // an entry; every positive-area bounds overlap necessarily does.
             let first = (low / tile).floor();
@@ -2314,7 +2314,7 @@ type TriangleClips = [[(f64, f64); 4]; 3];
 /// Each corner's NDC x and y intervals.
 type CornerNdc = [[(f64, f64); 2]; 3];
 
-/// The clip-space intervals of one retained triangle's corners, or `None`
+/// The clip-space intervals of one kept triangle's corners, or `None`
 /// for a short index slice, an index out of range or a non-finite value.
 fn triangle_clips(
     triangle: &[u32],
@@ -2334,7 +2334,7 @@ fn triangle_clips(
     Some(clips)
 }
 
-/// Project one retained triangle and expand it to every 2x2 fragment quad any
+/// Project one kept triangle and expand it to every 2x2 fragment quad any
 /// covered sample could execute in. A one-pixel guard precedes quad alignment
 /// for raster edge and viewport rounding. Any uncertainty returns `None`,
 /// which the caller keeps as a singleton pass.
@@ -2696,7 +2696,7 @@ fn culled_triangle_bounds(
 /// volume pass needs beside the light manager and the terrain plane.
 ///
 /// `Clone` for the same reason [`SceneItem`] is: a package's casters are
-/// retained in its own content and concatenated into the scene's list.
+/// kept in its own content and concatenated into the scene's list.
 #[derive(Clone)]
 pub struct RetainedShadow {
     /// The renderer's persistence flags bit 1, restored by the primary colour
@@ -2776,7 +2776,7 @@ pub struct ScenePass {
     visibility: NodeVisibility,
 
     builds: Vec<PackageBuild>,
-    /// What each package's retained content was produced from. A rewrite
+    /// What each package's kept content was produced from. A rewrite
     /// compares this and writes nothing where it agrees.
     keys: Vec<ContentKey>,
     /// Where each package's content landed in the flat buffers.
@@ -2831,7 +2831,7 @@ pub struct ScenePass {
     alpha_input_probe: Option<RefCell<alpha_probe::AlphaInputProbe>>,
     ordered_alpha: Option<RefCell<ordered_alpha::OrderedAlpha>>,
     /// Exact frame transform inputs for the opt-in disjoint-pass diagnostic.
-    /// A missing viewport makes every candidate triangle uncertain/singleton.
+    /// A missing viewport makes every triangle uncertain/singleton.
     pass_viewport: Cell<Option<PassViewport>>,
     /// Fit to window's canvas for this picture ([`Self::set_canvas`]); none
     /// in 4:3, 16:9 and under the inspection orbit.
@@ -2896,10 +2896,10 @@ pub(crate) struct SceneColourTarget<'a> {
 /// paints first inside bucket 0 — which is exactly where the shadow resolve
 /// is inserted.
 pub struct ScenePackage<'a> {
-    /// The ordinary attach/clone camera receipt, distinct from SC2D bustups.
+    /// The ordinary attach/clone camera binding, distinct from SC2D bustups.
     pub model_camera_binding: Option<lycoris_engine::session::ModelCameraBinding>,
     pub filter_capture_mode: Option<u8>,
-    /// The persistence flags at tree creation for a retained map resource. This remains valid for
+    /// The persistence flags at tree creation for a kept map resource. This remains valid for
     /// static maps and every FSS tree, independently of a sampled animation.
     pub renderer_constructor_flags_59d: Option<u8>,
     /// Optional immutable pixels from the loader, pinned to these exact bytes.
@@ -2925,8 +2925,8 @@ pub struct ScenePackage<'a> {
     /// Exact selected-model SPF/IDOM scroll, order and UV modifier values.
     pub texture_modifiers: &'a [lycoris_engine::session::NodeTextureModifierPresentation],
     /// Inspection-only authored-material comparison. Keeps the same live World
-    /// snapshot and pose while bypassing both retained and legacy texture
-    /// animation at material resolution; it is never set by normal playback.
+    /// snapshot and pose while bypassing all texture animation at material
+    /// resolution; it is never set by normal playback.
     pub static_texture_comparison: bool,
 
     pub colour_rate: [f32; 4],
@@ -3532,7 +3532,7 @@ impl ScenePass {
             .map(RefCell::new);
         let resource_time = probe.mark();
         let mut pipelines = BTreeMap::new();
-        // Playback's first-picture admission holds the producer while this
+        // Playback's first-picture hold stops the producer while this
         // initial pass is uploaded, including an authored empty first scene.
         // Prepare the finite set now so the first map/actor cannot compile a
         // new scene pipeline after the audio clock has begun advancing.
@@ -3873,7 +3873,7 @@ impl ScenePass {
         // only those contexts and keeps the rest of the pass: its pipelines,
         // targets and every decoded image the next layout still draws. A new
         // context's target is built here and registered only in the staged
-        // library; the retained targets move at commit. Retiring the whole
+        // library; the kept targets move at commit. Retiring the whole
         // view instead cost the first battle picture after the `archdemon_orbs`
         // map 115-127 ms.
         let mut created_multipass = Vec::new();
@@ -4097,7 +4097,7 @@ impl ScenePass {
             let mut retained = std::mem::take(&mut self.multipass);
             let mut created = created_multipass.into_iter();
             for (source, camera) in incoming_multipass.iter().zip(multipass_cameras) {
-                // Sources were matched against the retained list above, and a
+                // Sources were matched against the kept list above, and a
                 // target was built for every one it lacks, in this order.
                 let mut target = match retained.iter().position(|target| target.source == *source) {
                     Some(position) => retained.swap_remove(position),
@@ -4154,7 +4154,7 @@ impl ScenePass {
     /// placement whose [`ContentKey`] (package bytes, root matrix and pinned
     /// pose page address) is unchanged writes nothing. One whose byte length
     /// **grows or shrinks** makes the scene concatenate again from the
-    /// retained per-package content, counted separately.
+    /// kept per-package content, counted separately.
     pub fn rewrite_content(
         &mut self,
         device: &wgpu::Device,
@@ -4250,7 +4250,7 @@ impl ScenePass {
             // is the geometry this picture draws, so its four colour bytes per
             // vertex are patched and everything else is left where it is: the
             // flat positions, the paint list, the shadow corners and the
-            // retained wave filters are all untouched below.
+            // kept wave filters are all untouched below.
             let shade_only = context.colour_lane
                 && retained.same_geometry(&key)
                 && self
@@ -4412,7 +4412,7 @@ impl ScenePass {
         }
         if relayout {
             // A placement's byte length moved, so every later offset moves with
-            // it: the scene is concatenated again from the retained per-package
+            // it: the scene is concatenated again from the kept per-package
             // content and written whole. Only the buffers grow; the pipelines,
             // the shader module and the material library do not.
             let projector_build = match &projectors {
@@ -4550,7 +4550,7 @@ impl ScenePass {
             self.stats = stats;
         }
         // A pose that moved a record into another blend or depth state names a
-        // pipeline the build never saw. It is compiled from the retained shader
+        // pipeline the build never saw. It is compiled from the kept shader
         // module and layout; every pipeline the scene already has is kept.
         let mut missing: Vec<PipelineKey> = Vec::new();
         for item in &self.items {
@@ -5097,7 +5097,7 @@ impl ScenePass {
     /// Texture tag mode 2 is evaluated at draw preparation, after the worker has
     /// posed each mesh and before this view samples its material. Only a real
     /// game camera supplies the camera pointer; the inspection orbit
-    /// leaves the constructor or last retained counters in place.
+    /// leaves the constructor or last kept counters in place.
     fn prepare_camera_scrolls(
         &self,
         queue: &wgpu::Queue,
@@ -5877,7 +5877,7 @@ impl ScenePass {
     ) -> Option<TriangleCoverage> {
         let (indices, clip_rows, frame) =
             self.feedback_triangle_input(state, target, item, triangle)?;
-        // The retained particle positions are centres used for sorting. Read
+        // The kept particle positions are centres used for sorting. Read
         // the expanded bytes uploaded for this camera to bound the fragments
         // instead. Disjoint sprites can then share an exact GS snapshot, and
         // overlapping sprites copy only their covered rectangle.
@@ -6228,8 +6228,8 @@ impl ScenePass {
         }
     }
 
-    // Disabled in production: the exact DX12 4x comparison failed. Preserve
-    // the candidate only for diagnosis; no runtime knob can enable it.
+    // Off in normal play: it does not match exactly on DX12 at 4x. Kept
+    // for diagnosis only; no runtime knob can enable it.
 
     pub(crate) fn finish_alpha_input_probe(&self) {
         if let Some(ordered) = &self.ordered_alpha {
@@ -6314,7 +6314,7 @@ impl ScenePass {
         })
     }
 
-    /// Diagnostic candidate: retain every established pass boundary except
+    /// Diagnostic variant: keep every established pass boundary except
     /// between consecutive additive triangles whose conservative 2x2 fragment
     /// quad footprints are pairwise disjoint. The canonical record order and
     /// compacted index stream are unchanged.
@@ -6878,7 +6878,7 @@ impl ScenePass {
     ) -> io::Result<crate::wave_filter_pass::Order> {
         self.filter_order_impl(filters, &[])
     }
-    /// `mosaics` are the Myopia and character mosaic admission keys in
+    /// `mosaics` are the Myopia and character mosaic registration keys in
     /// `MyopiaPass` draw order.
     pub(crate) fn myopia_filter_order(
         &self,
@@ -6891,7 +6891,7 @@ impl ScenePass {
         let mut retained = self.registration_order.borrow_mut();
         retained.clear();
         retained.extend(orders.into_iter().filter(|(_, serial)| *serial != 0));
-        // Tail mesh indices encode their shared object-manager admission key,
+        // Tail mesh indices encode their shared object-manager registration key,
         // so unsorted strips interleave with model births in the game's order.
         retained.extend(tails::registration_order(&self.particles.paint));
     }
@@ -6966,7 +6966,7 @@ impl ScenePass {
         Ok(())
     }
 
-    /// Set a sorted map visibility mask without touching retained geometry.
+    /// Set a sorted map visibility mask without touching kept geometry.
     pub(crate) fn set_package_visibility(&mut self, model: u32, hidden: &[(usize, u32)]) {
         self.visibility.model = model;
         self.visibility.hidden.clear();
@@ -7325,7 +7325,7 @@ pub struct ContentRewrite {
     /// corners stayed as uploaded.
     pub shaded_only: usize,
     /// Placements the colour-lane rewrite was offered and **refused**, which
-    /// were then written whole. A refusal is a retained build that cannot
+    /// were then written whole. A refusal is a kept build that cannot
     /// answer for its own offsets; it is counted and said, never absorbed.
     pub shade_refused: usize,
     /// Of [`Self::vertex_bytes`], the bytes those colour-lane rewrites actually
@@ -7345,12 +7345,12 @@ pub struct ContentRewrite {
     /// Diagnostics the rewrite produced.
     pub diagnostics: usize,
     /// Attachments whose pose-independent VIF unpack was served from the
-    /// retained one, over this rewrite.
+    /// kept one, over this rewrite.
     pub unpack_hits: u64,
-    /// Attachments this rewrite had to unpack: a package the retained set does
+    /// Attachments this rewrite had to unpack: a package the kept set does
     /// not hold, or one it had to release.
     pub unpack_misses: u64,
-    /// Heap the retained unpacks hold over every package of the uploaded scene,
+    /// Heap the kept unpacks hold over every package of the uploaded scene,
     /// as `lycoris_formats::model::Unpacked::retained_bytes` accounts for it.
     pub unpack_bytes: usize,
     /// Particle engines this content ordered a draw for.
@@ -7898,7 +7898,7 @@ struct PackageBuild {
     /// decode every image again.
     package_id: Option<materials::PackageId>,
     plan: Option<PackagePlan>,
-    /// This package's **pose-independent** unpack, retained beside the content
+    /// This package's pose-independent unpack, kept beside the content
     /// it feeds: `model::prepare`'s VIF decode of every attached `FPS` reads
     /// only the package bytes, so a per-tick rewrite that re-ran it was
     /// decoding the same records again for every picture. It is released with
@@ -7949,7 +7949,7 @@ struct PackageBuild {
 #[derive(Default)]
 struct ShadeInputs {
     /// Class 110 prepares its lights again after installing flatten*world.
-    /// Own the exact manager facts used by this retained picture.
+    /// Hold the exact manager facts used by this kept picture.
     projected_lights: Option<Arc<materials::LightBindings>>,
     /// Class 110 replaces the colour rate's W before the light preparation's
     /// cap and VU FTOI.
@@ -7972,7 +7972,7 @@ struct ShadeInputs {
     instances: Vec<usize>,
     /// Per item: whether the full write actually shaded this record, or left it
     /// on its stored colour because its object had no LIGHTSTATE or its normals
-    /// did not match its vertex count. Retained rather than re-derived so the
+    /// did not match its vertex count. Kept rather than re-derived so the
     /// shade-only path takes the same branch without the geometry that decided
     /// it.
     shaded: Vec<bool>,
@@ -8423,7 +8423,7 @@ impl PreparedSceneContent {
                 .any(|build| !build.wave_filters.is_empty() || !build.block_filters.is_empty())
     }
 
-    /// Diagnostic view of the actual retained upload stream, without sampling
+    /// Diagnostic view of the actual kept upload stream, without sampling
     /// animation again or substituting independently prepared vertices.
     pub(crate) fn morph_vertex_probe(&self, package: usize, node: usize) -> Option<String> {
         if !self.valid {
@@ -9148,7 +9148,7 @@ struct ContentContext<'a> {
     budget: usize,
     /// Whether the fog-gate diagnostic has already been stated.
     reported_fog_gate: bool,
-    /// Attachments served from a retained pose-independent unpack, and
+    /// Attachments served from a kept pose-independent unpack, and
     /// attachments that had to be unpacked, over this call.
     unpack_hits: u64,
     unpack_misses: u64,
@@ -9410,7 +9410,7 @@ fn assemble(
         .or_else(|| clear_only.then_some(([0.0; 3], [0.0; 3])))
         .ok_or_else(|| other("scene produced no bounds"))?;
     // The camera fits the focus packages; the whole-scene and receiver boxes
-    // are retained so a caller can say where the receivers are relative to what
+    // are kept so a caller can say where the receivers are relative to what
     // is framed.
     // No geometry means no fitted camera. A neutral inspection extent keeps
     // camera housekeeping finite; no vertex, bounds proxy or draw is invented.
@@ -9527,7 +9527,7 @@ fn append_particles(
 }
 
 /// The projector passes of one picture: their own vertices, submissions and
-/// paint items, kept apart from every package's retained content so no
+/// paint items, held apart from every package's kept content so no
 /// package range, plan or item index moves; and the binds lit receivers draw
 /// their own records with this picture.
 #[derive(Default)]
@@ -9651,7 +9651,7 @@ fn report_receiver_address_fault(message: &str) {
 }
 
 /// One receiving record's inputs to the projector pass, read from its
-/// retained package content.
+/// kept package content.
 struct ProjectorReceiverRecord<'a> {
     words: &'a [[u8; VERTEX_STRIDE_BYTES]],
     header_tag_upper: u32,
@@ -10239,7 +10239,7 @@ fn place_sort_spheres(build: &PackageBuild, items: &mut [DrawItem]) {
 
 /// Write one re-prepared package back over the range it already occupies.
 ///
-/// Every length is checked against the retained range rather than assumed: a
+/// Every length is checked against the kept range rather than assumed: a
 /// caller that reached here with a package whose shape moved would otherwise
 /// silently draw another package's vertices. `items` is skipped when the plan
 /// was reused, because then the submissions and their triangles are unchanged
@@ -11158,7 +11158,7 @@ fn prepare_package_content_inner(
     let posed = std::time::Instant::now();
     let (unpack_hits, unpack_misses) = (build.unpack.hits(), build.unpack.misses());
     let instances = match placement {
-        // Stage one is retained: `PackageUnpack` answers the VIF unpack of each
+        // Stage one is kept: `PackageUnpack` answers the VIF unpack of each
         // attached `FPS` from the bytes it already decoded, and stage two — the
         // posed hierarchy, the physique palette, the skinning and the
         // per-vertex world transform — runs over it exactly as it always did.
@@ -11238,10 +11238,10 @@ fn prepare_package_content_inner(
             )?);
         }
     }
-    // The plan and the retained stored colours are moved out of the build for
+    // The plan and the kept stored colours are moved out of the build for
     // the shading stage, which borrows the rest of it mutably, and are put back
     // on every exit — including a failing one, so a refused rewrite leaves the
-    // retained content exactly as it found it.
+    // kept content exactly as it found it.
     let plan = build
         .plan
         .take()
@@ -11286,7 +11286,7 @@ fn prepare_package_content_inner(
     build.plan = Some(plan);
     let shaded = staged?;
     // The instances are finished with: their geometry buffers go back to the
-    // retained unpack, which refills them from the retained records next tick
+    // kept unpack, which refills them from the kept records next tick
     // instead of allocating.
     if placement.is_some() {
         build.unpack.recycle(instances);
@@ -11298,7 +11298,7 @@ fn prepare_package_content_inner(
     if build.items.len() != plan.items.len() {
         return Err(other("package submission and paint plan lengths differ"));
     }
-    // The full write has now filled every retained shade input for this plan,
+    // The full write has now filled every kept shade input for this plan,
     // so a later picture whose geometry half is unchanged may patch the colour
     // lane instead of repeating all of the above.
     build.shade.complete = build.shade.shaded.len() == plan.items.len()
@@ -11447,7 +11447,7 @@ fn lighting_colour_rate(
 }
 
 /// Light preparation already folds the renderer rate into LIGHTSTATE. Keep the
-/// RGBA modifier and the other pose lanes, but let only the admitted shader
+/// RGBA modifier and the other pose lanes, but let only the selected shader
 /// apply that rate. Unshaded records still need the posed-unpack colour path.
 fn colour_pose_before_lightstate(
     mut pose: Option<lycoris_render::pose::NodePose>,
@@ -11543,7 +11543,7 @@ fn shade_only_content(
     Ok(())
 }
 
-/// [`shade_only_content`]'s body, with the plan and the two retained buffers
+/// [`shade_only_content`]'s body, with the plan and the two kept buffers
 /// lent to it.
 #[allow(clippy::too_many_lines)]
 fn shade_only_rows(
@@ -11764,7 +11764,7 @@ struct PosedStage<'a, 'data> {
     scale_flags: lycoris_assets::transform::ScaleFlagMode,
     package_fogged: bool,
     /// Whether the plan was rebuilt for this call, in which case this stage
-    /// mints the package's [`SceneItem`] list; otherwise it checks the retained
+    /// mints the package's [`SceneItem`] list; otherwise it checks the kept
     /// one against the geometry it is about to write.
     replanned: bool,
 }
@@ -11977,7 +11977,7 @@ fn write_posed_content(
                 .ok_or_else(|| other("paint item names no prepared mesh"))?;
             let tint = submission.tint.and_then(|index| plan.tints.get(index));
             // The one FSS node whose `NodePose` the modifier scale comes from,
-            // resolved once and retained: a colour-lane rewrite reads the same
+            // resolved once and kept: a colour-lane rewrite reads the same
             // node of the **new** pose and needs no segment walk to find it.
             let pose_node = attachment_pose_node(
                 placement,
@@ -12016,7 +12016,7 @@ fn write_posed_content(
                 .items
                 .get(index)
                 .ok_or_else(|| other("paint source has no planned item"))?;
-            // Match write_item_rows' actual admission, including the unlit
+            // Match write_item_rows' actual shader choice, including the unlit
             // colour-rate shader and its missing-normal Lambert fallback.
             let shade = object_states
                 .get(instance_index)
@@ -12114,7 +12114,7 @@ fn write_posed_content(
     Ok(shaded)
 }
 
-/// The item loop's own inputs, split out so the retained stored colours can be
+/// The item loop's own inputs, split out so the kept stored colours can be
 /// held by reference while the build is written into.
 struct WriteItems<'a, 'data> {
     plan: &'a PackagePlan,
@@ -12137,7 +12137,7 @@ struct WriteItems<'a, 'data> {
     replanned: bool,
 }
 
-/// Shade each planned submission and write its vertex bytes, its retained
+/// Shade each planned submission and write its vertex bytes, its kept
 /// shadow corners and its bounds.
 fn write_items(
     input: &WriteItems<'_, '_>,
@@ -12147,7 +12147,7 @@ fn write_items(
 ) -> io::Result<()> {
     // One shading buffer for the whole package: `shade_block_into` clears and
     // refills it per record, so it is refilled and never reallocated. It is
-    // retained with the build for the same reason the UV scratch is, and put
+    // kept with the build for the same reason the UV scratch is, and put
     // back on every exit below.
     let mut shaded: Vec<[u8; 4]> = std::mem::take(&mut build.colour_scratch);
     // The UV-shift scratch, taken out of the build for the loop and put back on
@@ -13818,7 +13818,7 @@ pub fn letterbox_clip(
 }
 
 /// Alpha pipelines that blend through framebuffer fetch, when this device
-/// qualified it for `samples` (`fetch`); otherwise Alpha keeps its snapshot
+/// passed its check for `samples` (`fetch`); otherwise Alpha keeps its snapshot
 /// paths.
 #[cfg_attr(not(target_vendor = "apple"), allow(unused_variables))]
 fn fetch_pipelines(

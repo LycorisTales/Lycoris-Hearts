@@ -7,9 +7,9 @@
 //! Only one real-time playback session runs at a time: [`PlaybackRuntime`] is a
 //! single `Option` on the workspace and starting one stops the previous, so no
 //! second simulation or audio stream can be running behind another tab.
-/// Ticks of publication the mailbox retains under the audio clock: the
+/// Ticks of publication the mailbox keeps under the audio clock: the
 /// device's played position lags the newest Run by the service's priming lead
-/// plus the endpoint's output buffer. The retained history covers two seconds.
+/// plus the endpoint's output buffer. The kept history covers two seconds.
 pub const AUDIO_SELECTION_DEPTH_TICKS: usize = 120;
 
 use crate::{
@@ -153,7 +153,7 @@ impl PlaybackRuntime {
         )
     }
 
-    /// Fresh visual/script session sharing the retained global sound owner.
+    /// Fresh visual/script session sharing the kept global sound service.
     pub fn start_with_retained_audio(
         request: PlayRequest,
         build: GameBuild,
@@ -350,7 +350,7 @@ impl PlaybackRuntime {
     }
 
     /// The counters the Cutscenes/Audio inspector shows every frame. Separate
-    /// from [`Self::audio_status`] because that one clones every retained
+    /// from [`Self::audio_status`] because that one clones every kept
     /// clock sample and this one is read once per painted frame.
     pub fn audio_counters(&self) -> crate::audio_lane::AudioCounters {
         self.audio.counters()
@@ -425,7 +425,7 @@ impl PlaybackRuntime {
         self.audio.complete();
     }
 
-    /// True once natural audio completion has reached the device's drain fence.
+    /// True once natural audio completion has drained through the device.
     pub fn audio_drained(&self) -> bool {
         self.audio.is_drained()
     }
@@ -565,7 +565,7 @@ impl PlaybackRuntime {
             .map_err(|error| error.to_string())
     }
 
-    /// Redraw the current retained picture after a renderer settings change.
+    /// Redraw the current kept picture after a renderer settings change.
     pub fn refresh_picture(&self) -> Result<Receiver<Result<(), String>>, String> {
         self.simulation
             .refresh_picture()
@@ -582,7 +582,7 @@ impl PlaybackRuntime {
         self.simulation.set_window_hidden(hidden);
     }
 
-    /// Fail the exact picture admission hold instead of leaving a state
+    /// Fail the hold for the exact first picture instead of leaving a state
     /// capture or restore waiting for an upload that was already refused.
     pub(crate) fn fail_first_picture(
         &self,
@@ -831,7 +831,7 @@ impl PlaybackRuntime {
             // catching `preparation_pending` while it is still true: an event
             // whose session is built in under one frame could otherwise reach a
             // poll that no longer observes the flag, never request its
-            // character packages, and then wait out first-picture admission on
+            // character packages, and then wait out the first-picture hold on
             // a tick-1 actor whose package nothing had asked for. The condition
             // is: this epoch has a session, and its packages have not been
             // asked for yet.
@@ -958,7 +958,7 @@ impl PlaybackRuntime {
             })
         });
         // A save capture can re-arm this exact-picture hold in the same
-        // epoch. The pending epoch/tick below is the acknowledgment authority.
+        // epoch. Only the pending epoch/tick below acknowledges it.
         if let Some((epoch, tick)) = admitted_picture {
             let pending = self
                 .simulation
@@ -1014,9 +1014,8 @@ impl PlaybackRuntime {
         {
             let now = self.now();
             // `synchronized` is true only when the audio clock is what picture
-            // selection reads — an opened endpoint, a running service. The
-            // legacy rule is that a silent or unsynchronized startup can never
-            // pass synchronized acceptance, and it is kept exactly.
+            // selection reads — an opened endpoint, a running service. A silent
+            // or unsynchronized startup never passes synchronized acceptance.
             self.startup
                 .picture(tick, self.audio.master() && self.audio.clock_running(), now);
             self.startup_report = Some(self.startup.report(now));
@@ -1148,7 +1147,7 @@ fn playback_policy_json(policy: Option<&PlaybackPolicy>) -> serde_json::Value {
 
 /// Join what the three stages measured into one report.
 ///
-/// The joined window is presentation's: the ticks it actually presented, its
+/// The combined window comes from presentation: the ticks it actually presented, its
 /// swap-to-swap GUI stamps and the picture cost of each. `correlated_cpu_report`
 /// then joins those against the simulation's own `(tick, ms)` rows, so a Run
 /// whose picture was never presented does not enter the gate and a picture with
@@ -1783,7 +1782,7 @@ impl EventIndex {
 /// Which inspector section is open (one of four).
 ///
 /// The inspector is research tooling and a release build has none of it, so
-/// the selection is retained but unread there.
+/// the selection is kept but unread there.
 #[cfg_attr(not(any(debug_assertions, feature = "debug-ui")), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Inspector {
@@ -1875,7 +1874,7 @@ pub struct CutsceneState {
     pub show_audio_settings: bool,
     pub presenter: Presenter,
     pub runtime: Option<PlaybackRuntime>,
-    /// The source-qualified base, optional continued result, and explicit
+    /// The base for this source, optional continued result, and explicit
     /// named viewer-profile lifecycle for the next Play.
     pub profiles: SessionProfiles,
     profile_editor_character: u16,
@@ -2088,7 +2087,7 @@ impl CutsceneState {
     ///
     /// They are a **read of the source**, so they belong beside the loading
     /// service and not on the UI thread: `OverlayAssets::load_with_font` opens the
-    /// source, identifies the build from its own evidence and decodes the font
+    /// source, identifies the build from its own contents and decodes the font
     /// container, the character parameter records and one 2-D texture page.
     fn start_overlay_assets(&mut self, path: &Path) {
         let slot = Arc::clone(&self.overlay_assets);
@@ -2592,7 +2591,7 @@ impl CutsceneState {
 
     /// `--play-gui` cannot answer a modal. It names a deterministic capture
     /// request, so use the same recommended Fresh defaults choice the modal presents
-    /// and wait until its source-qualified tables are ready.
+    /// and wait until its tables for this source are ready.
     pub fn initialize_fresh_for_automation(&mut self) -> Result<bool, String> {
         if self.profiles.is_initialized() {
             return Ok(true);
@@ -2659,7 +2658,7 @@ impl CutsceneState {
                 self.clock_minute,
             ),
             ticks: self.tick_limit.trim().parse::<u64>().ok(),
-            // A browser-started session has no verification witness: replay
+            // A browser-started session has no verification tick: replay
             // checks belong to the viewer's `--play`, which names the tick.
             witness: None,
             fast_forward: self.fast_forward,

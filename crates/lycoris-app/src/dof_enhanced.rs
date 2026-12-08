@@ -3,10 +3,10 @@
 //! Full-resolution depth determines each pixel's circle of confusion. A disc
 //! gather at a working resolution (half, or a quarter from 1440p) separates
 //! foreground coverage from background colour, then composites in linear
-//! light. Camera focus, aperture and per-side blur limits remain
-//! authoritative.
+//! light. The game's camera focus, aperture and per-side blur limits are used
+//! unchanged.
 //!
-//! Resources are built at scene admission and reused for every filtered frame.
+//! Resources are built when the scene is prepared and reused for every filtered frame.
 use crate::dof_pass::FrameFocus;
 use crate::pass_timing::TimedPasses;
 use egui_wgpu::wgpu;
@@ -24,8 +24,8 @@ const TILE_STEP: u32 = 4;
 
 /// Lines of the shortest target that gathers at a quarter of its resolution.
 /// The blur is a fraction of the frame's width, so at half of 1440p the
-/// gather has four times 720p's texels and twice its radius: 5.4 ms of a
-/// GTX 970's frame against 0.65 ms at 720p.
+/// gather has four times 720p's texels and twice its radius, which makes it
+/// several times slower.
 const QUARTER_FROM_LINES: u32 = 1440;
 
 /// Full-resolution pixels per working texel for a target `height` lines

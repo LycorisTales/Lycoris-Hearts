@@ -49,7 +49,7 @@ use std::{collections::BTreeSet, io, sync::Arc, time::Instant};
 const PUBLICATION_PROBE_SEGMENTS: usize = 12;
 
 /// Optional bounded attribution for source work before the measured Sync.
-/// Prints only boundaries exceeding 2ms; never changes admission or readiness.
+/// Prints only boundaries exceeding 2ms; never changes what is accepted or ready.
 struct PreparationProbe {
     tick: u64,
     map: Option<u32>,
@@ -401,7 +401,7 @@ pub struct PreparedIdentity {
     pub layout_version: u32,
 }
 
-// Retained object visibility is part of each immutable published pose.
+// Kept object visibility is part of each immutable published pose.
 pub const LAYOUT_VERSION: u32 = 17;
 
 /// Which script a session starts.
@@ -949,7 +949,7 @@ pub struct NodePaletteMorphPresentation {
     pub value: f32,
 }
 
-/// One attached FPS/IDOM modifier's retained live field, preserving the game's
+/// One attached FPS/IDOM modifier's kept live field, preserving the game's
 /// attachment order and record identity for duplicate slots and names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NodeTextureModifierPresentation {
@@ -1113,8 +1113,8 @@ impl ModelCameraBinding {
 }
 
 impl ActorPresentation {
-    /// Derived from the retained handler/clone lifetime; no additional mutable
-    /// owner is needed. SC2D's bustup_camera remains an independent context.
+    /// Derived from the kept handler/clone lifetime; no additional mutable
+    /// state is needed. SC2D's bustup_camera remains an independent context.
     #[must_use]
     pub fn model_camera_binding(&self) -> Option<ModelCameraBinding> {
         self.data_attached.then_some(if self.clone_of.is_some() {
@@ -1200,7 +1200,7 @@ pub struct ParticlePresentation {
     pub births: usize,
     pub dropped: usize,
     pub deaths: usize,
-    /// Draws each generator consumed this Run - the two D009 streams, counted
+    /// Draws each generator consumed this Run - the two random streams, counted
     /// so a replay that diverges says which one moved.
     pub fast_draws: usize,
     pub knuth_draws: usize,
@@ -1277,9 +1277,9 @@ impl PublishedTrack {
 
 /// One actor's published track rows, immutable and shared.
 ///
-/// A page is built once, hashed once, and from then on only *read* through an
+/// A page is built once, hashed once, and from then on only read through an
 /// `Arc`, as for [`crate::history::TickLease`]: a Run that finds an actor's
-/// rows unchanged republishes the same page, so retained ticks may share one
+/// rows unchanged republishes the same page, so kept ticks may share one
 /// and none can be disturbed later. The cached [`PosePage::digest`] keeps
 /// publication cheap. The encoding is a track's sixteen name bytes, a presence
 /// mask over [`crate::animation_driver::TRACK_POSE_LANES`] and the present
@@ -1294,7 +1294,7 @@ pub struct PosePage {
     digest: [u8; 32],
 }
 
-/// Hierarchy object channels retained between controller stores. Setting the
+/// Hierarchy object channels kept between controller stores. Setting the
 /// SAF values skips apply-once entries after the controller has applied them;
 /// that is a no-store, not a restoration of the model's authored transform.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -1306,7 +1306,7 @@ pub struct PublishedLocalTransform {
     pub scale: [f32; 3],
 }
 
-/// Retained IDOM kind-6 multiplier, independent of the current SAF write list.
+/// Kept IDOM kind-6 multiplier, independent of the current SAF write list.
 /// Both identities refer to the selected model's exact FSS objects.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PublishedRgbaModifier {
@@ -1315,7 +1315,7 @@ pub struct PublishedRgbaModifier {
     pub value: [f32; 4],
 }
 
-/// A hierarchy object's visibility, retained independently of the current SAF
+/// A hierarchy object's visibility, kept independently of the current SAF
 /// write list and keyed by exact selected-model identity.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PublishedObjectVisibility {
@@ -1469,7 +1469,7 @@ impl PosePage {
         Arc::new(Self::build(tracks, morph_writes, &mut scratch))
     }
 
-    /// Republish a complete retained hierarchy together with its sampled rows.
+    /// Republish a complete kept hierarchy together with its sampled rows.
     pub fn shared_with_local_transforms(
         tracks: Vec<PublishedTrack>,
         local_transforms: Vec<PublishedLocalTransform>,
@@ -1482,7 +1482,7 @@ impl PosePage {
         ))
     }
 
-    /// Build a complete retained RGBA sidecar for an independently supplied pose.
+    /// Build a complete kept RGBA sidecar for an independently supplied pose.
     pub fn shared_with_rgba_modifiers(
         tracks: Vec<PublishedTrack>,
         rgba_modifiers: Vec<PublishedRgbaModifier>,
@@ -1497,7 +1497,7 @@ impl PosePage {
         ))
     }
 
-    /// Republish retained hierarchy visibility without requiring a sampled row.
+    /// Republish kept hierarchy visibility without requiring a sampled row.
     pub fn shared_with_object_visibilities(
         tracks: Vec<PublishedTrack>,
         object_visibilities: Vec<PublishedObjectVisibility>,
@@ -1537,8 +1537,8 @@ impl PosePage {
         &self.digest
     }
 
-    /// What one page costs, capacity-based like every other retained figure in
-    /// this implementation: the rows, the page itself and the `Arc` header the
+    /// What one page costs, capacity-based like every other memory figure in
+    /// this crate: the rows, the page itself and the `Arc` header the
     /// snapshot points at.
     pub fn retained_bytes(&self) -> usize {
         const ARC_HEADER: usize = 2 * std::mem::size_of::<usize>();
@@ -1564,7 +1564,7 @@ impl std::ops::Deref for PosePage {
 ///
 /// [`PublishedTrack::pose`] carries the same fields as
 /// `lycoris_render::pose::NodePose` — whole position, rotation, scale, the
-/// per-axis lanes kept **separate** (defect D007), visibility and the colour
+/// per-axis lanes kept separate, visibility and the colour
 /// rate — so a consumer with the FSS tree binds names to nodes and applies each
 /// row. The published form is per **track**, not per node, because the session
 /// owns no tree and inventing a node index would be inventing a binding.
@@ -1595,7 +1595,7 @@ pub struct ActorPosePresentation {
     /// Persistent parent-link candidates, keyed by exact model object.
     /// They remain published when a later clip has no type-26 track.
     pub link_parents: Vec<PublishedLinkParent>,
-    /// Retained target rolls by exact selected-model FSS identity.
+    /// Kept target rolls by exact selected-model FSS identity.
     pub target_rolls: Vec<PublishedTargetRoll>,
 
     pub billboards: Vec<PublishedBillboardRotation>,
@@ -1638,7 +1638,7 @@ pub(crate) fn publish_link_parents(
         .collect()
 }
 
-/// One object's target roll, including a write retained across clips.
+/// One object's target roll, including a write kept across clips.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PublishedTargetRoll {
     pub object: crate::animation_colour::ColourObjectId,
@@ -1671,7 +1671,7 @@ pub(crate) fn publish_target_rolls(
         })
         .collect()
 }
-/// One ordinary renderer object's retained colour, qualified by source identity.
+/// One ordinary renderer object's kept colour, keyed by source identity.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PublishedObjectColour {
     pub object: crate::animation_colour::ColourObjectId,
@@ -1812,7 +1812,7 @@ pub struct MapPresentation {
     /// whatever the map's colour.
     #[serde(default)]
     pub camp_clear: bool,
-    /// Retained manager RGB for qualified static/script ownership.
+    /// Kept manager RGB while a static or script source controls it.
     pub ambient: Option<[f32; 4]>,
     /// Whether the event still owns the colour; a released animation leaves
     /// its last word installed only until a map day channel writes again.
@@ -1949,7 +1949,7 @@ pub struct TickSnapshot {
     pub generation: SessionGeneration,
     /// The sync count this Run executed at.
     pub sync: f32,
-    /// Retained global visual stores and any explicitly admitted copy plan.
+    /// Kept global visual stores and any explicitly accepted copy plan.
     pub global_visual: crate::world::global_visual::GlobalVisualState,
     /// The background query payload and the source that last wrote it.
     pub background_query: crate::world::fall_ground::BackgroundQueryState,
@@ -2017,9 +2017,9 @@ pub struct TickSnapshot {
 }
 
 impl TickSnapshot {
-    /// Retained bytes, for the history budget.
+    /// Kept bytes, for the history budget.
     ///
-    /// A [`PosePage`] shared with an earlier retained tick is charged to **both**
+    /// A [`PosePage`] shared with an earlier kept tick is charged to both
     /// ticks, so the figure is an upper bound on what the ring holds: the
     /// direction the 128 MiB ceiling must err in, since charging a page only to
     /// the tick that produced it under-reports once that tick is evicted while
@@ -2987,7 +2987,7 @@ pub struct RunOutcome {
     pub tick: Tick,
     /// This Run's audio remains deliverable even when picture history is full.
     pub audio: crate::world::AudioPublication,
-    /// Final retained motor request after this Run commits. Host eligibility is separate.
+    /// Final kept motor request after this Run commits. Whether the host uses it is separate.
     pub vibration: crate::vibration::MotorPair,
     /// What drives that request, for hosts that shape their output by it.
     pub motor_feel: crate::vibration::MotorFeel,
@@ -3174,13 +3174,13 @@ pub struct ReplayBoundary {
     pub settings_completion: Option<crate::world::game_mode::CampSettingsCompletion>,
     pub window_inputs: Vec<crate::message::WindowInput>,
     pub save_load_events: Vec<SaveLoadHostEvent>,
-    /// Save-screen admission performed after this Run's script writes.
+    /// Save-screen preparation performed after this Run's script writes.
     pub prepare_normal_save: bool,
     pub native_save: Option<crate::normal_save_native::NativeSaveRequest>,
-    /// The opening title's init on the retained main loop after an in-game
+    /// The opening title's init on the kept main loop after an in-game
     /// reset.
     pub title_after_reset: Option<bool>,
-    /// Retained-title sound manager fields observed before this Sync.
+    /// Kept-title sound manager fields observed before this Sync.
     pub title_sound_observation: Option<crate::world::audio::TitleSoundObservation>,
     /// A live Audio Language change, in effect from this Run on.
     pub primary_voice_source: Option<VoiceSourceSwitch>,
@@ -3219,7 +3219,7 @@ pub struct ReplayTranscript {
     pub target_tick: u64,
     /// The session digest at `target_tick`; empty skips the check.
     pub target_digest: String,
-    /// Original seed qualification folded into the saved digest. A restored
+    /// Original seed source description folded into the saved digest. A restored
     /// session starts against its local source revision, then transcript install
     /// restores this value before the first Run.
     pub seed_source_revision: Option<String>,
@@ -3401,7 +3401,7 @@ pub struct PlaybackSession {
     /// preparation fills provider caches, then `complete_map_load` publishes
     /// readiness at the next Run boundary.
     pending_map_loads: Vec<u32>,
-    /// Cumulative map ids discovered by dynamic mode-1 event admission. This is
+    /// Cumulative map ids discovered by dynamic mode-1 event starts. This is
     /// host preparation metadata, not checkpointed simulation state.
     visual_map_dependencies: Vec<u32>,
 }
@@ -3463,7 +3463,7 @@ impl PlaybackSession {
         Self::start_with_seed(prepared, assets, options, None, Some(map), false)
     }
 
-    /// Begin a persistent field using a source-qualified development seed.
+    /// Begin a persistent field using a development seed checked against the source data.
     /// The real map-local initializer is the prepared entry; no synthetic script.
     pub fn start_field(
         prepared: PreparedEvent,
@@ -3557,8 +3557,8 @@ impl PlaybackSession {
             interpreter.values.set(*id, *value, None);
         }
         let mut world = World::new_session(build, policy);
-        // The standalone title retains its separately owned legacy route.
-        // A field/event provider explicitly opts in after source qualification.
+        // The standalone title keeps its own separate music route.
+        // A field/event provider explicitly opts in after its source is checked.
         let bgm_service = if title_map == Some(u32::from(crate::boot::TITLE_MAP)) {
             None
         } else {
@@ -3783,7 +3783,7 @@ impl PlaybackSession {
             let Self { world, assets, .. } = &mut session;
             // The main loop builds the persistence filter and the display
             // dimensions before any task runs a script, so every isolated
-            // route, seeded or not, owns the ordinary source-qualified display
+            // route, seeded or not, has the ordinary display from the source data
             // (command 0x68's persistence filter, command 0x67's battle-in)
             // before its first script command.
             world.install_source_visual_main_loop(assets.as_ref())?;
@@ -3856,8 +3856,8 @@ impl PlaybackSession {
     ///
     /// Direct field-origin events begin with their source map already attached,
     /// settled and populated. The table names every source-valid map; an
-    /// explicit session override must be one of those candidates, while the
-    /// default is the unique/first source candidate.
+    /// explicit session override must be one of those maps, while the
+    /// default is the unique or first source map.
     ///
     /// The selected map's script 0 also supplies a conservative standalone-BGM
     /// fallback. Its flag-8000 setup is what the game's script tester uses to
@@ -4335,7 +4335,7 @@ impl PlaybackSession {
     pub fn native_title_reset(&self) -> Option<crate::world::application_reset::TitleResetReceipt> {
         self.world.native_title_reset()
     }
-    /// Install ordinary game playtime before the first Run; retained in replay.
+    /// Install ordinary game playtime before the first Run; kept in replay.
     /// The lens flare coverage values the renderer last held (the game keeps
     /// them in EE state), handed over just before a snapshot so the restored
     /// picture starts from them.
@@ -4548,7 +4548,7 @@ impl PlaybackSession {
         self.assets.particle_cache_stats()
     }
 
-    /// Every map a dynamically admitted event has named so far. Presentation
+    /// Every map a dynamically started event has named so far. Presentation
     /// consumes this cumulative host-preparation list; checkpoints and seeks do
     /// not roll it back because already prepared immutable assets remain valid.
     #[must_use]
@@ -4579,7 +4579,7 @@ impl PlaybackSession {
     pub fn stats(&self) -> WorldStats {
         self.world.stats()
     }
-    /// The retained reported diagnostics, oldest first. A long session keeps
+    /// The kept reported diagnostics, oldest first. A long session keeps
     /// the newest [`SESSION_DIAGNOSTICS_KEPT`] or more; see
     /// [`Self::diagnostics_total`] for everything ever reported.
     pub fn diagnostics(&self) -> &[DiagnosticEvent] {
@@ -4590,7 +4590,7 @@ impl PlaybackSession {
     pub fn diagnostics_total(&self) -> u64 {
         self.diagnostics_trimmed + self.diagnostics.len() as u64
     }
-    /// The retained diagnostics reported after `total` was marked.
+    /// The kept diagnostics reported after `total` was marked.
     pub fn diagnostics_since(&self, total: u64) -> &[DiagnosticEvent] {
         let start = total.saturating_sub(self.diagnostics_trimmed);
         usize::try_from(start)
@@ -4710,7 +4710,7 @@ impl PlaybackSession {
         let _ = enabled;
     }
 
-    /// An in-game configuration choice, applied and retained in the ordinary
+    /// An in-game configuration choice, applied and kept in the ordinary
     /// host-boundary journal so changing preferences cannot alter a replay.
     pub fn set_dialogue_mode(&mut self, mode: crate::game_state::DialogueMode) {
         self.pending_dialogue_mode = Some(mode);
@@ -4792,7 +4792,7 @@ impl PlaybackSession {
         }
         // A seeded session's Sound phase sends its saved choice each Run
         // (run_native_bgm_sound), so Run 1 sets the output on its own
-        // boundary. Sending it here would stamp a ledger operation at tick 0,
+        // boundary. Sending it here would stamp a music operation at tick 0,
         // which belongs to no Run, and Run 1's commit refuses it.
         if let Some(seed) = self.world.session_seed.as_mut() {
             seed.state.config.set_sound_output(mode);
@@ -4802,10 +4802,9 @@ impl PlaybackSession {
         Ok(())
     }
 
-    /// The source-qualified launch baseline owns the entry configuration.
+    /// The entry configuration comes from the launch baseline.
     /// Install it before an initial picture or Run so a replay from tick zero
-    /// cannot discard it as a later live preference. Portable launch DTOs
-    /// retain it.
+    /// cannot discard it as a later live preference. Launch DTOs keep it.
     pub fn configure_entry_dialogue_mode(
         &mut self,
         mode: crate::game_state::DialogueMode,
@@ -4859,7 +4858,7 @@ impl PlaybackSession {
         Ok(())
     }
 
-    /// Queue one save-screen admission for the next completed Run.
+    /// Queue one save-screen preparation for the next completed Run.
     pub fn request_prepare_normal_save(&mut self) -> io::Result<()> {
         if self.pending_normal_save || self.normal_save_result.is_some() {
             return Err(io::Error::new(
@@ -4926,11 +4925,11 @@ impl PlaybackSession {
         self.publication.stats()
     }
 
-    /// Lease the newest published tick.
+    /// Hold the newest published tick.
     pub fn latest(&mut self) -> Option<TickLease> {
         self.history.acquire_latest()
     }
-    /// Lease one published tick.
+    /// Hold one published tick.
     pub fn lease(&mut self, tick: Tick) -> Option<TickLease> {
         self.history.acquire(tick)
     }
@@ -5193,7 +5192,7 @@ impl PlaybackSession {
         match phase {
             RunPhase::BattleScene => {
                 self.world.run_title_mode()?;
-                // The game-mode change dispatches an admitted field mode 1 to
+                // The game-mode change dispatches an accepted field mode 1 to
                 // its field branch in the Scene Run.
                 self.world
                     .run_field_mode(self.assets.as_mut(), &mut self.interpreter)?;
@@ -5495,7 +5494,7 @@ impl PlaybackSession {
         let title_after_reset = self
             .pending_title_after_reset
             .or_else(|| self.recorded_title_after_reset(self.tick().0.saturating_add(1)));
-        // Title admission changes World before the camp-settings wait below
+        // Starting the title changes World before the camp-settings wait below
         // can still refuse this Run, and the host may save during that wait.
         // Fold the previous tick's deferred digest while World is unchanged.
         if title_after_reset.is_some() || self.world.camp_settings_request().is_some() {
@@ -5795,7 +5794,7 @@ impl PlaybackSession {
             }
         }
         // No readiness input commits until every pre-Sync provider operation
-        // has succeeded. A transient IO retry cannot lose an admission.
+        // has succeeded. A transient IO retry cannot lose a ready map.
         self.prepare_and_stage_bgm_run()?;
         self.commit_map_readiness(map_admissions)?;
         // The previous Run's published list was painted.
@@ -6622,7 +6621,7 @@ impl PlaybackSession {
                 .iter()
                 .any(|record| record.serial == resource.serial);
             // Restored slots the game already marks ready require real host
-            // data even if no future journal admission exists for them.
+            // data even if no later journal entry exists for them.
             let answer = self
                 .assets
                 .poll_map_preparation(resource, already_ready || scheduled)?;
@@ -6952,7 +6951,7 @@ impl PlaybackSession {
     /// result replays on a session restored at its
     /// [`ReplayTranscript::base_tick`] ([`Self::install_replay_transcript`]).
     ///
-    /// Joins music at a Save barrier like [`Self::export_snapshot`]; the
+    /// Freezes music for a Save like [`Self::export_snapshot`]; the
     /// caller resumes it with [`Self::resume_bgm_after_export`].
     pub fn take_recorded_inputs(&mut self) -> io::Result<ReplayTranscript> {
         self.resolve_deferred_digest();
@@ -7826,7 +7825,7 @@ impl PublicationCache {
     /// unchanged, a freshly built one when they are not.
     ///
     /// A slot is keyed by the generational [`ActorId`], so a recycled slot never
-    /// inherits its predecessor's rows however similar they look.
+    /// inherits the previous occupant's rows however similar they look.
     fn page(
         &mut self,
         actor: &crate::actors::Actor,

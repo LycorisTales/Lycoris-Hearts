@@ -22,7 +22,7 @@ impl TitleResetReceipt {
     /// memory-card field load (state 0x48), 0 to the power-on checks (0x11)
     /// and every other tag to the publisher logo (0x21). The field leaves 3
     /// and a battle 4, so an event's or a game over's reset 1 both take the
-    /// logo. This port's power-on also starts at the logo, so only the
+    /// logo. Power-on here also starts at the logo, so only the
     /// load-field route has no continuation here.
     pub fn continues_through_logo(&self) -> bool {
         self.reason == 1 && !matches!(self.game_mode_tag, 5 | 6)
@@ -38,8 +38,8 @@ pub struct ApplicationReset {
     /// The display mask, set by the reset before any teardown.
     pub display_masked: bool,
     pub receipt: Option<TitleResetReceipt>,
-    /// Host admission of the real title task/script after its logo phase.
-    /// Retained with the World so seeks recover field/title lifetime correctly.
+    /// When the host started the real title task/script after its logo phase.
+    /// Kept with the World so seeks recover field/title lifetime correctly.
     pub title_started_tick: Option<u64>,
 }
 
@@ -194,7 +194,7 @@ impl World {
         Ok(())
     }
 
-    /// The field game-mode change, for an admitted mode 1 outside a live
+    /// The field game-mode change, for an accepted mode 1 outside a live
     /// battle. Stage 0 is the common prelude and runs stage 1 in the same Run;
     /// every later stage is its own Run. A field row that was live is still
     /// releasing when stage 1 asks for it again, so the task request is
@@ -458,9 +458,8 @@ impl World {
                     self.script_files = Default::default();
                     self.event_file = None;
                     self.pending_script_starts.clear();
-                    // The background is initialized, while this port's
-                    // resource-incarnation serial must never alias an earlier
-                    // admission in the same retained replay journal.
+                    // The background is initialized, but the resource load
+                    // serial keeps counting so it never repeats an earlier load's.
                     let next_load_serial = self.map.next_load_serial;
                     self.map = MapState {
                         next_load_serial,
@@ -590,8 +589,8 @@ impl World {
     /// 0, and when no camera node is found, the camera system's own camera is
     /// selected. The session handler takes the same object in each of those
     /// cases, so `Applied` is the expected result; a named node the session
-    /// could not place, or a request the handler did not apply, is the port's
-    /// own path and is stated here.
+    /// could not place, or a request the handler did not apply, differs from
+    /// the game and is noted here.
     pub(super) fn note_select_camera_outcome(
         &mut self,
         outcome: camera::CameraOutcome,

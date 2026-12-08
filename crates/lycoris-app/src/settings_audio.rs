@@ -82,7 +82,7 @@ pub struct SettingsAudio {
     sounds: Vec<MenuSound>,
     /// Speaker Settings: Flau's lines to start, each with its 3D volume.
     voices: Vec<(i32, u32, SpatialVolume)>,
-    /// The game source, for the banks a retained game sound owner must bind.
+    /// The game source, for the banks a kept game sound service must bind.
     source: PathBuf,
     assets: Option<lycoris_session_assets::SourceAssets>,
     voice_seed: u64,
@@ -98,7 +98,7 @@ impl SettingsAudio {
         let prepared_title_music = if lane.retained_title_sound().is_some() {
             use lycoris_engine::world::EventAssets;
             // Initial Settings selects a new SAC; the
-            // retained owner still owns the source clock and KEEP0.
+            // kept title sound service still drives the source clock and KEEP0.
             // Prepare immutable bytes only, without creating a service.
             let (mut assets, _, _) = lycoris_session_assets::SourceAssets::open(source)?;
             Some(
@@ -115,7 +115,7 @@ impl SettingsAudio {
         );
         let mut audio = Self::with_lane(lane, true, source);
         audio.prepared_title_music = prepared_title_music;
-        // This fence also covers the already-published selection cue if Back
+        // This start tick also covers the already-published selection cue if Back
         // is accepted before Settings has published another menu sound.
         audio.last_sound_tick = Some(0);
         Ok(audio)
@@ -123,7 +123,7 @@ impl SettingsAudio {
 
     pub(crate) fn retain_caller_music(&mut self, hold: Option<SettingsMusicHold>) {
         // This is the caller's existing decoder, including Camp's confirm
-        // sound already playing before the Settings child was admitted.
+        // sound already playing before the Settings child opened.
         self.caller_music = hold;
     }
 
@@ -244,7 +244,7 @@ impl SettingsAudio {
             self.tick,
             start_bgm,
             // The exit stops only after Settings selected its music.
-            // A retained admission still waiting for Idle is not owned.
+            // Prepared music still waiting for Idle is not Settings' to stop yet.
             self.new_game && stopping && self.prepared_title_music.is_none(),
             std::mem::take(&mut self.sounds),
         );
@@ -304,7 +304,7 @@ impl SettingsAudio {
                 .into_iter()
                 .collect();
             // Bind the new immutable SAC and any file vocals at the existing
-            // owner's joined Run boundary; requests are committed only once.
+            // service's next Run boundary; requests are committed only once.
             owner.publish(&publication, prepared, sound_banks, None)?;
         } else if start_bgm && self.prepared_title_music.is_some() {
             return Err(io::Error::other("Settings music has no sound service"));
@@ -324,7 +324,7 @@ impl SettingsAudio {
         Ok(())
     }
 
-    /// The file vocals a retained game sound owner is waiting for, to bind
+    /// The file vocals a kept game sound service is waiting for, to bind
     /// with its next Run (the session does the same before each Run). A vocal
     /// the source lacks is answered as absent, so its Play retires silently.
     fn voice_bank_admissions(

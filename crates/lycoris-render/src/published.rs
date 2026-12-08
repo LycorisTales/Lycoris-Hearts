@@ -213,9 +213,9 @@ pub fn write_published(
         }
     }
     // A controller's skipped/absent channel leaves the object alone.
-    // Current sampled rows are write receipts, not a complete hierarchy pose.
-    // Install the engine's retained local channels by exact FSS identity before
-    // the later option/billboard/dynamics owners. This also survives a picture
+    // Current sampled rows record only what was written, not a complete hierarchy pose.
+    // Install the engine's stored local channels by exact FSS identity before
+    // the later option/billboard/dynamics stages. This also survives a picture
     // worker skipping the sole Run on which an apply-once channel was written.
     for local in published.tracks.local_transforms() {
         if local.object.tree_offset != tree_offset {
@@ -239,9 +239,9 @@ pub fn write_published(
         node.scale_axis = [None; 3];
     }
 
-    // A visibility write is retained on the object, and the renderer still
+    // A visibility write is kept on the object, and the renderer still
     // reads it when the apply-once channel is skipped. Keep the authored gate
-    // policy: publishing a retained value does not enable visibility gating
+    // policy: publishing a stored value does not enable visibility gating
     // on an object whose gate is disabled.
     for row in published.tracks.object_visibilities() {
         if row.object.tree_offset != tree_offset {
@@ -261,7 +261,7 @@ pub fn write_published(
     }
 
     // A sparse/apply-once SAF sample can have no RGBA row while the
-    // IDOM object still owns its previous colour multiplier. The retained
+    // IDOM object still holds its previous colour multiplier. The stored
     // quad replaces the modifier multiplier; the normal vertex-colour and
     // renderer colour-rate multiplication below remains unchanged.
     for (index, row) in published.tracks.rgba_modifiers().iter().enumerate() {
@@ -735,8 +735,8 @@ impl ScenePose {
 ///
 /// This is the "reusable scratch owned by the caller" the per-tick bridge needs
 /// so a picture allocates nothing: [`PublishedPoses::begin`] rewinds the set
-/// without releasing a single buffer, and each `push_*` reuses the slot that
-/// tick's predecessor left behind. The set lives inside the caller's own
+/// without releasing a single buffer, and each `push_*` reuses the slot the
+/// previous tick left behind. The set lives inside the caller's own
 /// frame-buffer set, so its capacity is bounded by the widest picture the
 /// session ever published rather than by the run's length.
 #[derive(Debug, Default, Clone)]
@@ -760,7 +760,7 @@ impl PublishedPoses {
         self.live == 0
     }
 
-    /// Slots retained across pictures, which is the high-water mark of
+    /// Slots kept across pictures, which is the largest value of
     /// [`Self::len`]. Reporting only.
     pub fn retained(&self) -> usize {
         self.poses.len()
@@ -834,7 +834,7 @@ impl PublishedPoses {
         Ok(())
     }
 
-    /// Apply retained command 0x32 scale values to the live selected hierarchy.
+    /// Apply stored command 0x32 scale values to the live selected hierarchy.
     pub fn apply_node_scales<I>(
         &mut self,
         index: usize,
@@ -889,7 +889,7 @@ impl PublishedPoses {
         pose.set_forced_visibilities(nodes, values)
     }
 
-    /// Apply retained IDOM kind-5 values after sparse SAF publication.
+    /// Apply stored IDOM kind-5 values after sparse SAF publication.
     pub fn apply_uv_modifiers(
         &mut self,
         index: usize,

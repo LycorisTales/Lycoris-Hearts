@@ -18,9 +18,9 @@ pub struct BattlePreparation {
     pub configuration: Option<BattlePreparationCommand>,
     pub participants: Vec<BattlePreparationCommand>,
     /// Resolved at command execution, while the originating script's locals
-    /// and party references still exist. Settings are qualified only after
-    /// `configuration` is present; ordinary-boot reset queries have their own
-    /// authority below. Raw commands remain diagnostic data.
+    /// and party references still exist. Settings are valid only once
+    /// `configuration` is present; ordinary-boot reset queries are answered by
+    /// the fields below. Raw commands remain diagnostic data.
     pub decoded: BattleSetup,
 }
 
@@ -41,7 +41,7 @@ pub struct BattleRequest {
     pub result: BattleTransitionResult,
 }
 
-/// Retains only the most recent boundary receipt, not an unbounded log.
+/// Keeps only the most recent battle request, not an unbounded log.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct BattleTransition {

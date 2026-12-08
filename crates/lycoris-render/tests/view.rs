@@ -1,4 +1,4 @@
-//! Engine evidence and consistency checks for `lycoris_render::view`.
+//! Recorded-value and consistency checks for `lycoris_render::view`.
 //!
 //! Numerics: everything the engine computes is `f32` in engine operand order.
 //! `f64` appears only where a test needs a reference value the engine never
@@ -25,8 +25,8 @@ const RECORDED_ANGLE: f32 = f32::from_bits(1058355667);
 /// The same files' `projection.scale_278` at `basis_size` 640x448.
 ///
 /// Quoted verbatim from the recorded JSON, which `serde_json` wrote at `f64`
-/// width; shortening it would make the constant a transcription rather than the
-/// evidence. It is exactly representable, so the value is unchanged.
+/// width, so it matches the recording exactly. It is exactly representable, so
+/// the value is unchanged.
 #[allow(clippy::excessive_precision)]
 const RECORDED_SCALE_278: f32 = 1066.666748046875;
 
@@ -540,7 +540,7 @@ fn ordinary_subcamera_uses_qualified_startup_draw_window_and_shared_gs_depth() -
     let screen = sub.screen_matrix()?;
     assert_eq!(screen[2][2].to_bits(), 0x4b7b_cb4b);
     assert_eq!(screen[2][3].to_bits(), 0x4bb9_4b16);
-    // Host maths of the port's own depth attachment from those lanes.
+    // Host maths of the wgpu depth attachment from those lanes.
     let wgpu = sub.wgpu_projection()?;
     assert_eq!(wgpu[2][2].to_bits(), 0x3c86_9681);
     assert_eq!(wgpu[2][3].to_bits(), 0xbfb9_4b17);

@@ -203,7 +203,7 @@ mod receiver_tests {
                 );
             }
         }
-        // Class admission still precedes even a self order's type checks.
+        // The class check still comes before even a self order's type checks.
         world.battle.plugins.get_mut(&recipient).unwrap().ids[3] = 0x402;
         assert_eq!(
             world.battle_receive_tactics(

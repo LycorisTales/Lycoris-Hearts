@@ -358,7 +358,7 @@ fn every_integrated_family_executes_its_representative_command() -> io::Result<(
 // Host machinery: the publication
 // ---------------------------------------------------------------------------
 
-/// Plan section 3: the snapshot is the only thing that crosses the boundary, so
+/// The snapshot is the only thing that crosses the boundary, so
 /// every new piece of per-tick state has to be in it — the camera frame, the
 /// message page and each actor's head-look, movement and floor state.
 #[test]
@@ -451,8 +451,8 @@ fn the_snapshot_publishes_the_camera_frame_the_message_page_and_the_actor_state(
 // Host machinery: the checkpoint round trip
 // ---------------------------------------------------------------------------
 
-/// Plan section 3: a checkpoint stores "actor/dynamics/particle state, camera,
-/// messages and logical audio decoder/sequence positions". The camera system
+/// A checkpoint stores actor, dynamics and particle state, the camera,
+/// messages and logical audio positions. The camera system
 /// and the talk runtime are world state and the head-look and movement state
 /// ride on the actor store, so a capture-mutate-restore cycle has to bring all
 /// four back.
@@ -564,7 +564,7 @@ fn a_checkpoint_round_trip_restores_the_camera_message_head_look_and_movement_st
 }
 
 // ---------------------------------------------------------------------------
-// Engine evidence: the phase order
+// The phase order
 // ---------------------------------------------------------------------------
 
 #[test]

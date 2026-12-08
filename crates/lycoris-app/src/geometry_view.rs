@@ -150,8 +150,8 @@ pub const CONSOLE_DRAW_TARGET: (u32, u32) = (576, 416);
 /// anti-aliasing, such as it is, happens in the copy to the display buffer.
 /// Rendering this target at 4x and resolving would put edge coverage in the
 /// picture that the GS cannot produce, so a comparison against a reference
-/// frame is run at 1x. A capture taken this way is deliberately **not**
-/// gate-eligible (`capture-gate` requires 1280x720 at 4x), and comparison
+/// frame is run at 1x. A capture taken this way is deliberately not
+/// accepted by `capture-gate` (it requires 1280x720 at 4x), and comparison
 /// reports say so.
 pub const CONSOLE_SAMPLE_COUNT: u32 = 1;
 
@@ -212,7 +212,7 @@ impl Default for CaptureTarget {
 }
 impl CaptureTarget {
     /// The live game picture at the player's Resolution and Anti-Aliasing.
-    /// Only the default 1280x720 at [`SAMPLE_COUNT`] is gate-eligible.
+    /// Only the default 1280x720 at [`SAMPLE_COUNT`] passes the capture gate.
     #[must_use]
     pub fn picture() -> Self {
         use std::sync::atomic::Ordering::Relaxed;
@@ -233,7 +233,7 @@ impl CaptureTarget {
     }
 
     /// True when this is the native draw-target configuration rather than the
-    /// capture gate's. A capture report that says so is not gate-eligible.
+    /// capture gate's. A capture report that says so does not pass the gate.
     #[must_use]
     pub fn is_console_draw_target(&self) -> bool {
         (self.width, self.height) == CONSOLE_DRAW_TARGET
@@ -243,7 +243,7 @@ impl CaptureTarget {
     /// Refuse by name anything this path cannot render or read back exactly.
     ///
     /// Accepted: the capture gate's 1280:720 at 4x MSAA; the player's picture
-    /// at any size up to 16384 on a side and 1, 2, 4 or 8 samples (gate-eligible
+    /// at any size up to 16384 on a side and 1, 2, 4 or 8 samples (passing the gate
     /// only at the gate's own configuration); and the native draw target at
     /// 1x. Fit to window gives the picture the window's own shape, so the
     /// aspect is free; [`GeometryView::read_pixels`] pads readback rows to the
@@ -671,7 +671,7 @@ pub struct GeometryView {
     /// and then draws nothing says which of the two it was instead of leaving
     /// the difference to a pixel diff.
     shadow_batch_rows: std::cell::RefCell<Vec<ShadowBatchRow>>,
-    /// Per-caster volume buffers retained for as long as this scene is
+    /// Per-caster volume buffers kept for as long as this scene is
     /// uploaded. Keyed by the caster's placement identity in
     /// `ScenePass::shadows`, which is this scene's own order, so replacing the
     /// scene replaces the set. `RefCell` because a frame is drawn through
@@ -704,8 +704,8 @@ pub struct GeometryView {
     >,
     persistence_pass: std::cell::RefCell<Option<crate::persistence_pass::PersistencePass>>,
     persistence_advance: std::cell::Cell<bool>,
-    /// The depth-of-field post pass, prepared before playback admission and
-    /// retained while camera focus is inactive (`crate::dof_pass`).
+    /// The depth-of-field post pass, prepared before playback starts and
+    /// kept while camera focus is inactive (`crate::dof_pass`).
     dof: std::cell::RefCell<Option<crate::dof_pass::DofPass>>,
     display_alpha: std::cell::RefCell<Option<crate::display_alpha::DisplayAlpha>>,
     /// Set for one picture by the presenter when the event obi is down: the
@@ -964,7 +964,7 @@ enum LightEffect {
 }
 
 /// The shadow pass for `samples`: on Metal, with one fetched pass per scene
-/// when this device qualified it (`shadow_fetch`).
+/// when this device passed its check (`shadow_fetch`).
 #[cfg_attr(not(target_vendor = "apple"), allow(unused_variables))]
 fn shadow_colour(
     device: &wgpu::Device,
@@ -1598,7 +1598,7 @@ impl GeometryView {
 
     /// The same facts with the shadow pass's own measured result: how many
     /// volume/resolve batches were submitted for this scene and how many
-    /// retained casters selected no light. Both are counted by the caller that
+    /// kept casters selected no light. Both are counted by the caller that
     /// ran the pass, never assumed here.
     pub fn scene_facts_with_shadows(
         &self,
@@ -1662,7 +1662,7 @@ impl GeometryView {
     /// Bring the uploaded scene's content to a new tick without replacing it.
     ///
     /// The scene keeps its offscreen targets, its shadow bindings and its
-    /// retained volume set — none of them depends on where a placement stands —
+    /// kept volume set — none of them depends on where a placement stands —
     /// while [`crate::scene_pass::ScenePass::rewrite_content`] writes the posed
     /// vertex data of the placements that moved back into the buffers they
     /// already occupy. `triangles` is refreshed because a pose whose visibility
@@ -1719,9 +1719,9 @@ impl GeometryView {
         Self::new_with_scene_content(device, queue, packages, live, target, options, lights, None)
     }
 
-    /// Replace topology while retaining targets, shadow pipelines, source
+    /// Replace topology while keeping targets, shadow pipelines, source
     /// bindings and the registered egui texture. Caster ordinals belong to the
-    /// layout, so only their retained volume buffers are reset on success.
+    /// layout, so only their kept volume buffers are reset on success.
     pub fn replace_scene_content(
         &mut self,
         device: &wgpu::Device,
@@ -2196,10 +2196,9 @@ impl GeometryView {
         // a branch rather than a no-op resolve.
         let multisampled = self.target.sample_count > 1;
         // DX12 can change stored MSAA samples when blended submissions share
-        // a pass. Rebinding attachments between draws stabilizes the retained
-        // synthetic differential; this backend emits no resource barrier for
-        // a Store/Load pair alone. Actual-model validation remains separate.
-        // Keep the draw states, sample count and resolve points intact.
+        // a pass. Rebinding attachments between draws keeps them stable; this
+        // backend emits no resource barrier for a Store/Load pair alone. Keep
+        // the draw states, sample count and resolve points intact.
         let ordered_blends = multisampled && device.adapter_info().backend == wgpu::Backend::Dx12;
         let defer_portraits = self.defer_portraits.replace(false);
         self.deferred_portraits.borrow_mut().take();
@@ -2228,7 +2227,7 @@ impl GeometryView {
                 .prepare(queue, &clip, &view_matrix, request.camera)?
         };
 
-        // Map admission creates the clear object even when every receiver is
+        // Map setup creates the clear object even when every receiver is
         // clipped/transparent. Then bucket0 starts at that clear, before any
         // ordinary draw; absence of a surviving receiver is not its absence.
         let resolve_at = if self.scene.receivers.is_empty() {
@@ -2678,7 +2677,7 @@ impl GeometryView {
                 _ => (msaa_view, &self.blend_sources.msaa),
             }
         };
-        // Map admission appends a stencil-clear object after the shadow
+        // Map setup appends a stencil-clear object after the shadow
         // prefix. It writes alpha 128 before later actor geometry, regardless
         // of whether any volume drew.
         let draw_alpha128 =
@@ -3192,7 +3191,7 @@ impl GeometryView {
         Ok(())
     }
 
-    /// Prepare target-bound focus resources during first-picture admission.
+    /// Prepare target-bound focus resources before the first picture is shown.
     /// Pipeline compilation must finish before the playback clock advances.
     /// Camera focus controls execution, not the lifetime of these resources.
     pub(crate) fn prepare_depth_of_field(&self, device: &wgpu::Device) -> io::Result<()> {
@@ -3388,7 +3387,7 @@ impl GeometryView {
 
     /// What the last encoded frame's volumes were scissored to, in draw order.
     ///
-    /// One row per prepared draw that produced a retained volume. Empty until a
+    /// One row per prepared draw that produced a kept volume. Empty until a
     /// frame with shadow batches has been encoded.
     #[must_use]
     pub fn shadow_batch_rows(&self) -> Vec<ShadowBatchRow> {
@@ -3404,7 +3403,7 @@ impl GeometryView {
         self.shadow_volume.draw_stats()
     }
 
-    /// Prepare, upload and draw the scene's own retained casters.
+    /// Prepare, upload and draw the scene's own kept casters.
     ///
     /// Volume geometry is drawn with this camera's exact clip rows and the
     /// counter/stencil/resolve batches sit between the receivers and the
@@ -3448,7 +3447,7 @@ impl GeometryView {
         Ok(retained.len())
     }
 
-    /// What the retained volume set did for the last frame drawn.
+    /// What the kept volume set did for the last frame drawn.
     #[must_use]
     pub fn shadow_volume_stats(&self) -> crate::shadow_volume::VolumeCacheStats {
         self.shadow_volumes.borrow().stats
@@ -3690,7 +3689,7 @@ impl GeometryView {
         self.render_with_shadows(device, queue, camera, &batches)
     }
 
-    /// Submissions retained but excluded from ordinary RGB/depth drawing while
+    /// Submissions kept but excluded from ordinary RGB/depth drawing while
     /// the shadow volume pass is unimplemented. A capture must declare them as a
     /// reduction rather than present the picture as complete.
     pub fn excluded_shadow_draws(&self) -> usize {

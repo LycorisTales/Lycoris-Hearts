@@ -59,7 +59,7 @@ fn vs_main(
     @location(5) palette: vec3<u32>,
 ) -> VertexOutput {
     var output: VertexOutput;
-    // The legacy compositor's own mapping, with the same y flip: x/W*2-1 and
+    // Pixel to clip mapping with a y flip: x/W*2-1 and
     // 1-y/H*2, so a pixel rectangle given in top-left coordinates lands on the
     // rows the readback writes in that order.
     output.clip = vec4(pixel.x / canvas.size.x * 2.0 - 1.0,

@@ -1,4 +1,4 @@
-//! One source-qualified Csd/Csm service and its two physical SPU2 cores.
+//! The Csd/Csm sound service and its two SPU2 cores.
 //!
 //! EE management, sound handles, and synthesized PCM share the existing IOP
 //! credits. Reverb DMA advances in IOP cycles while the frame thread waits;
@@ -98,8 +98,8 @@ struct Binding {
     index: usize,
     hash: [u8; 32],
     source_hash: [u8; 32],
-    /// Immutable file preparation may precede its genuine service wake.
-    /// Retain the source until that selected request is actually attempted.
+    /// A file bank may be prepared before the service wake that plays it.
+    /// Keep it until that Play is actually attempted.
     pending_play: bool,
     /// Derived from the bound bytes; listener-only, so never folded.
     speech: Speech,
@@ -117,8 +117,8 @@ impl Binding {
 
 fn effective_bank_identity(bytes: &Arc<Vec<u8>>, admission: &NativeSoundBankAdmission) -> [u8; 32] {
     let mut hash = lycoris_core::digest::Digest::new();
-    // Preserve the composed identity schema while reusing the actual byte
-    // hash already proved for this immutable allocation during admission.
+    // Keep the composed identity layout, reusing the byte hash already
+    // computed for these bytes when the sound bank was loaded.
     hash.update(&lycoris_engine::native_sound::bank_content_sha256(bytes));
     hash.update(&[u8::from(admission.vocal.is_some())]);
     if let Some(vocal) = &admission.vocal {
@@ -162,11 +162,11 @@ struct SoundLane {
     synth: Synth,
     mixer: Mixer,
     cores: [ReverbCore; 2],
-    /// Handle incarnation -> physical sequence slot. Sequence replacement is
-    /// qualified by this map, not by a repeated packed EE identity.
+    /// Sound handle -> sequence slot. Sequence replacement is decided by this
+    /// map, not by a repeated packed EE identity.
     handles: BTreeMap<i32, usize>,
     pending_events: Vec<VoiceEvent>,
-    /// File sources (bank, alias) whose admission answered "no body": the
+    /// File sources (bank, alias) whose load answered "no body": the
     /// sound-data lookup failed. Held only while a queued Play still names one;
     /// that Play retires with no handle.
     absent_files: Vec<(i32, u32)>,
@@ -193,7 +193,7 @@ impl SoundLane {
         self.selected_binding(admission, hash).is_some()
     }
 
-    /// The binding whose body is already selected for this admission.
+    /// The binding whose body is already selected for this sound bank.
     fn selected_binding(
         &self,
         admission: &NativeSoundBankAdmission,
@@ -231,7 +231,7 @@ impl SoundLane {
         let Some(selected) = self.selected_binding(admission, hash) else {
             return false;
         };
-        // A replaced incarnation is collected only by the next bind, so a lane
+        // A replaced bank is collected only by the next bind, so a lane
         // still holding one would change.
         let collectable = self
             .bindings
@@ -350,7 +350,7 @@ impl SoundLane {
         Ok(())
     }
 
-    /// Whether an admission's collection releases `binding`'s bank.
+    /// Whether collecting before a bank load releases `binding`'s bank.
     fn collectable(
         &self,
         binding: &Binding,
@@ -367,12 +367,11 @@ impl SoundLane {
                     && (binding.slot >= 0 || play.request.id == binding.alias)
             });
         // The transient TAP pool queries its four handles and clears
-        // completed holders before admitting the next body. File aliases
-        // are not permanent residents. Collect at admission, retaining
-        // physical ADPCM/ADSR tails and pending KON packets independently
-        // of sequence EOS. A superseding immutable admission replaces the
-        // same selection; its queued requests will use the newly selected
-        // incarnation.
+        // completed holders before loading the next body. File aliases
+        // are not permanent residents. Collect at each bank load, keeping
+        // ADPCM/ADSR tails and pending KON packets regardless of sequence
+        // EOS. A newer load of the same source replaces the selection; its
+        // queued requests use the newly selected bank.
         (binding.slot < 0 || !selected)
             && !reserved
             && !requested
@@ -427,7 +426,7 @@ impl SoundLane {
     }
 
     /// Absent marks live only while a queued Play still names them, the way
-    /// a file incarnation is reserved only for its pending attempt.
+    /// a loaded file bank is reserved only for its pending attempt.
     fn retain_absent(&mut self, deferred: &[DeferredPlay]) {
         self.absent_files.retain(|&(bank, alias)| {
             deferred
@@ -675,8 +674,8 @@ impl SoundLane {
             word(*handle as u32);
             crate::voice::fold_usize(word, *slot);
         }
-        // Pending events have already changed Synth but await Csm's real KON
-        // fence. Their full register values are required to restore that cut.
+        // Pending events have already changed Synth but wait for Csm's real KON
+        // write. Their full register values are required to restore that cut.
         word(self.pending_events.len() as u32);
         for event in &self.pending_events {
             fold_event(*event, word);
@@ -781,7 +780,7 @@ impl DmaClear {
 /// The driver's whole state is its snapshot: [`NativeSoundWork::snapshot`]
 /// encodes every field, bound bank bodies included, and
 /// [`NativeSoundWork::restore_snapshot`] decodes it on a cold driver of the
-/// same qualified profile.
+/// same profile.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct NativeSoundDriver {
     profile: NativeSoundProfile,
@@ -801,17 +800,17 @@ pub struct NativeSoundDriver {
     wet_mask: bool,
     last_command_serial: u64,
     deferred_plays: Vec<DeferredPlay>,
-    /// The EE manager owns one ready-data source. Held service credits
-    /// can receive its command before the next joined immutable preparation.
+    /// The EE manager holds one ready-data source. Held service credits
+    /// can receive its command before the next bank preparation finishes.
     deferred_bank_load: Option<DeferredBankLoad>,
-    /// Map Attach's decoded member9 is prepared outside Run. Its physical bank8
-    /// selection belongs to the credited ready-data completion, not to that
-    /// immutable preparation.
+    /// Map Attach's decoded member9 is prepared outside Run. Its bank8
+    /// selection happens at the credited ready-data completion, not at that
+    /// preparation.
     pending_map_bank: Option<NativeSoundBankAdmission>,
     reported_gap: Option<(String, String)>,
 }
 
-/// One credited span's next driver, its receipts and its PCM.
+/// One credited span's next driver, its command replies and its PCM.
 type Credited = (
     NativeSoundDriver,
     Vec<(u64, NativeSoundReceipt)>,
@@ -1096,8 +1095,8 @@ impl NativeSoundDriver {
             }
             let receipt = self.accept_play(play.admin, play.request)?;
             self.deferred_plays.remove(0);
-            // Command ingress is already committed. Its delayed callback keeps
-            // the original producer serial without rewinding the ingress fence.
+            // The command was already accepted. Its delayed reply keeps the
+            // original producer serial without rewinding the last command serial.
             receipts.push((play.serial, receipt));
         }
         Ok(())
@@ -1271,7 +1270,7 @@ impl NativeSoundDriver {
             }
         })
     }
-    /// The held map ReadyData request names another source than `admission`.
+    /// The held map ReadyData request names another source than this bank load.
     fn map_load_conflicts(&self, admission: &NativeSoundBankAdmission) -> bool {
         self.deferred_bank_load.is_some_and(|load| {
             load.request.slot == 8
@@ -1310,8 +1309,8 @@ impl NativeSoundDriver {
         let mut next = self.clone();
         let mut receipts = Vec::new();
         // The ready-data source completion is independent of the driver's frame
-        // semaphore. Admission alone emits no receipt; the next real credit
-        // delivers this RPC identity before ready deferred Plays.
+        // semaphore. Loading the bank alone sends no reply; the next real credit
+        // replies to this RPC before ready deferred Plays.
         next.drain_deferred_bank_load(&mut receipts)?;
         if !next.frame_waiting {
             // This accepted credit is the next driver wake after preparation.
@@ -1455,15 +1454,15 @@ impl NativeSoundWork for NativeSoundDriver {
                 return Err(invalid("map ReadyData bank differs from pending request"));
             }
             // A held credit can complete the ready-data load after the host snapshots
-            // its preparation demands. Re-admitting that completed selection
+            // its preparation demands. Loading that completed selection again
             // must not create another pending load with no RPC to retire it.
             if next.map_bank_selected(admission) {
                 next.validate()?;
                 return Ok(Arc::new(next));
             }
-            // The map's sound row owns one ready-data source at a time.
-            // Keep the current bank and all keyed tails until the actual
-            // joined source credit selects this replacement.
+            // The map's sound row holds one ready-data source at a time.
+            // Keep the current bank and all keyed tails until the next
+            // credit selects this replacement.
             if next.pending_map_bank.as_ref().is_some_and(|pending| {
                 (pending.kind, pending.alias, pending.content_sha256)
                     != (admission.kind, admission.alias, admission.content_sha256)
@@ -1507,7 +1506,7 @@ impl NativeSoundWork for NativeSoundDriver {
         &self,
         admission: &NativeSoundBankAdmission,
     ) -> io::Result<Option<NativeSoundBankRecovery>> {
-        // This fallback owns only the immutable preparation cache. Malformed
+        // This fallback covers only the bank preparation cache. Malformed
         // bytes, source identities, and actual ready-data RPCs are not ignored.
         admission.validate()?;
         self.validate()?;
@@ -1761,7 +1760,7 @@ impl NativeSoundWork for NativeSoundDriver {
     fn snapshot(&self) -> io::Result<Vec<u8>> {
         lycoris_core::snapshot::encode(self)
     }
-    /// Rebuild a saved driver. The cold driver only qualifies it: a driver
+    /// Rebuild a saved driver. The cold driver only checks its profile: a driver
     /// saved under another sound profile is refused, and every bound bank
     /// body comes from the snapshot itself.
     fn restore_snapshot(&self, bytes: &[u8]) -> io::Result<Arc<dyn NativeSoundWork>> {

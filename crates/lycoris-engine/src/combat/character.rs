@@ -155,7 +155,7 @@ pub struct BattleCharacter {
     pub volty: VoltyGauge,
     /// Active Param401/402 virtuals expose a gauge; base Param400 returns zero.
     pub volty_enabled: bool,
-    /// Own Volty gauge, retained even while the gauge reference borrows a leader's.
+    /// Own Volty gauge, kept even while the gauge reference borrows a leader's.
     pub owned_volty: VoltyGauge,
     /// Canonical status-parameter key. None means this character's own gauge.
     pub volty_reference: Option<ActorId>,
@@ -622,8 +622,8 @@ pub(crate) fn fold_actor(actor: Option<ActorId>, fold: &mut impl FnMut(u32)) {
 
 /// Adding Volty mutates the referenced status parameter immediately. Mirroring
 /// the aliases after each write preserves carry when both ends of one hit share
-/// the same team gauge. A retired owner retains its gauge in alias snapshots;
-/// the World commits that key to its retained status object after the hit.
+/// the same team gauge. A retired gauge holder keeps its gauge in alias snapshots;
+/// the World writes that key back to its stored status object after the hit.
 pub fn add_shared_volty(
     characters: &mut [BattleCharacter],
     index: usize,

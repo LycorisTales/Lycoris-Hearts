@@ -1,4 +1,4 @@
-//! Host admission for the engine-owned native BGM service.
+//! Host-side clock and delivery for the engine's native BGM service.
 //!
 //! A held EE receives explicit 60 Hz IOP credits. The physical audio endpoint
 //! does not determine this clock. A loaded state restores the owner at its
@@ -26,7 +26,7 @@ const NANOS_PER_SECOND: u128 = 1_000_000_000;
 
 /// Rational IOP deadlines during active playback. Ordinary BeforeRun credits
 /// pay these same deadlines, so a held scope never grants a duplicate credit.
-/// Short preparation scopes and transient Run barriers retain fractional time;
+/// Short preparation holds and brief stops around a Run keep fractional time;
 /// a real transport pause starts a fresh epoch without catch-up debt.
 #[derive(Debug, Default)]
 pub(crate) struct HeldClock {
@@ -76,7 +76,7 @@ impl HeldClock {
     /// A running <-> held flip while the clock stays active (Pause into the
     /// Camp Config music hold, Play out of it). The IOP did not stop, so the
     /// elapsed part of the current period is kept rather than restarting a
-    /// full period, which starved the queued lead by up to 16.7 ms of music.
+    /// full period, which would starve the queued lead by up to 16.7 ms of music.
     /// At most the one credit already due is kept, so no catch-up burst.
     pub(crate) fn hand_over(&mut self) {
         let next = u128::from(self.accepted)
@@ -87,8 +87,8 @@ impl HeldClock {
     }
 }
 
-/// The app driver observes the accepted engine boundary. It cannot thaw a
-/// service barrier or derive native progress from a physical delivery receipt.
+/// The engine state the app driver reads. The driver cannot thaw a frozen
+/// service, and native progress never comes from what the audio device delivered.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct HeldServiceStatus {
     pub(crate) ee_tick: u64,
@@ -100,11 +100,11 @@ pub(crate) struct HeldServiceStatus {
 
 pub(crate) trait HeldService: Send + Sync + 'static {
     fn status(&self) -> io::Result<HeldServiceStatus>;
-    /// False means a freeze, an in-flight lease, or a changed EE boundary won
-    /// admission. It consumes no clock deadline and is not a source failure.
+    /// False means the service is frozen, a batch is still in flight, or the EE
+    /// tick changed first. It consumes no clock deadline and is not a source failure.
     fn held_credit(&self, ee_tick: u64) -> io::Result<bool>;
-    /// Nonblocking physical bookkeeping. A delivery refusal is retained by the
-    /// bridge, while the logical service remains eligible for its next credit.
+    /// Nonblocking delivery bookkeeping. A refused delivery is kept by the
+    /// bridge, and the service can still take its next credit.
     fn poll_delivery(&self);
 }
 
@@ -120,9 +120,10 @@ struct DriverControl {
 
 type SharedControl = Arc<(Mutex<DriverControl>, Condvar)>;
 
-/// Preparation may admit fixed-EE work until Run returns. Closing this scope
-/// joins any credit already admitted and fences driver iterations that sampled
-/// the old scope before the ordinary Run publication became available.
+/// While preparation holds the EE, the driver may grant IOP credits until Run
+/// returns. Closing this hold waits for a credit already being granted, and
+/// driver passes that read the old hold grant nothing more before the ordinary
+/// Run publication is available.
 pub(crate) struct BgmPreparationHold {
     control: SharedControl,
 }
@@ -133,7 +134,7 @@ impl Drop for BgmPreparationHold {
     }
 }
 
-/// Runs only the independent native work owner while the EE is held. Normal
+/// Advances only the native BGM service while the EE is held. Normal
 /// BeforeRun credits, strict commit/rollback, and service thaw remain session
 /// operations. This driver exists even when the physical audio lane is absent.
 pub(crate) struct BgmHostDriver {
@@ -155,7 +156,7 @@ impl BgmHostDriver {
         })
     }
 
-    /// Opening a scope changes admission eligibility; it grants no IOP credit.
+    /// Opening a hold lets the driver grant credits; it grants no IOP credit itself.
     pub(crate) fn set_held(&self, held: bool) {
         set_held(&self.control, held);
     }
@@ -235,8 +236,8 @@ fn set_held(shared: &SharedControl, held: bool) {
 }
 
 /// Return None when the sampled scope has closed or changed. The control lock
-/// covers this finite, prepared-source job so closing a hold also joins a credit
-/// already admitted; it never waits for provider preparation or PCM delivery.
+/// covers this finite, prepared-source job so closing a hold also waits for a
+/// credit already being granted; it never waits for provider preparation or PCM delivery.
 fn admit_held_credit(
     service: &dyn HeldService,
     shared: &SharedControl,
@@ -361,9 +362,9 @@ fn predecessor_deadline(
     }
 }
 
-/// Retention can legitimately wait across a frozen source or paused endpoint.
+/// A delivery may wait across a frozen source or paused endpoint.
 /// Keep the elapsed active budget instead of resetting it on Resume. A poll
-/// straddling a pause boundary counts no time because its eligible fraction is
+/// straddling a pause counts no time because its unpaused share is
 /// unknown; the driver observes the next interval normally.
 struct DeliveryWait {
     checked_at: Instant,
@@ -417,8 +418,8 @@ struct DeliveryState {
 /// Back-off after the consumer refused a rebind (for example a stopped worker).
 const REBIND_RETRY: Duration = Duration::from_secs(1);
 
-/// Shared by the host driver and the simulation's ordinary publication fence.
-/// This owns only delivery receipts; the port remains the native work authority.
+/// Shared by the host driver and the simulation's ordinary publication step.
+/// This tracks only delivery replies; the service port does the native work.
 pub(crate) struct BgmBridge {
     port: Arc<dyn BgmServicePort>,
     sender: Option<SessionPublicationSender>,
@@ -585,7 +586,7 @@ impl BgmBridge {
             ) {
                 if deadline == PredecessorDeadline::RetainPaused {
                     // A debug Step may publish while the physical consumer is
-                    // paused. Keep its prior receipt/attachment for Resume;
+                    // paused. Keep its prior reply/attachment for Resume;
                     // the caller can still enqueue its bounded normal batch.
                     return Err(io::Error::new(
                         io::ErrorKind::WouldBlock,
@@ -599,8 +600,8 @@ impl BgmBridge {
                 self.detach(&mut delivery, "earlier music delivery timed out")?;
                 drop(delivery);
                 self.pump_delivery()?;
-                // Keep the asynchronous detach receipt for reconciliation.
-                // The caller can report the physical fence refusal while
+                // Keep the asynchronous detach reply for reconciliation.
+                // The caller can report the refused delivery while
                 // source credits and subsequent EE publications continue.
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
@@ -892,8 +893,8 @@ impl RetainedTitleSound {
                     if error.kind() != io::ErrorKind::WouldBlock {
                         return Err(error);
                     }
-                    // Match the ordinary worker: a paused predecessor keeps
-                    // its receipt while this bounded normal batch is queued.
+                    // Match the ordinary worker: a paused earlier batch keeps
+                    // its reply while this bounded normal batch is queued.
                     eprintln!("title sound: {error}");
                 }
                 sender.publish(&audio)?;
@@ -912,7 +913,7 @@ impl RetainedTitleSound {
         result
     }
 
-    /// Continuous/Held clock eligibility is separate from the source barrier.
+    /// Whether the Continuous/Held clock runs is separate from the source freeze.
     /// In particular, thawing for one debug Step must not start a running clock.
     pub(crate) fn set_driver_activity(&self, running: bool, held: bool) -> io::Result<()> {
         let mut state = self
@@ -922,8 +923,8 @@ impl RetainedTitleSound {
         state.driver_running = running;
         state.driver_held = held;
         if let Some(error) = &state.failure {
-            // The first fault already stopped native admission. A paused
-            // worker may keep applying its disabled eligibility each pass.
+            // The first fault already stopped native credits. A paused
+            // worker may keep switching the clock off each pass.
             return if running || held {
                 Err(io::Error::other(error.clone()))
             } else {
@@ -1066,7 +1067,7 @@ mod tests {
     fn transaction_delay_keeps_deadlines_but_pause_and_attachment_change_do_not() {
         let mut clock = HeldClock::default();
         clock.observe_source(4, 700);
-        // A Run transaction temporarily forbids admission. Its committed
+        // A Run transaction temporarily forbids credits. Its committed
         // ordinary credit pays one deadline, not all of the elapsed time.
         clock.advance(Duration::from_millis(50));
         clock.observe_source(4, 701);
@@ -1095,7 +1096,7 @@ mod tests {
         let preparation = driver.preparation_hold(true);
         let preparation_revision = driver.control.0.lock().unwrap().revision;
 
-        // The driver sampled an eligible preparation scope, then Run returned.
+        // The driver read an open preparation hold, then Run returned.
         // Its normal publication has not reached the audio lane yet.
         drop(preparation);
         assert_eq!(
@@ -1105,7 +1106,7 @@ mod tests {
         assert!(service.credits.lock().unwrap().is_empty());
 
         // After ordinary publication, a real transition paint hold may reopen.
-        // The old iteration cannot borrow that new scope's eligibility.
+        // The old pass cannot grant a credit under that new hold.
         driver.set_held(true);
         let transition_revision = driver.control.0.lock().unwrap().revision;
         assert_ne!(preparation_revision, transition_revision);
@@ -1177,7 +1178,7 @@ mod tests {
         let publication = std::thread::spawn(move || {
             closing.send(()).unwrap();
             drop(preparation);
-            // The caller can publish only after the accepted job has joined.
+            // The caller can publish only after the accepted job has finished.
             published
                 .send(publication_service.credits.lock().unwrap().clone())
                 .unwrap();

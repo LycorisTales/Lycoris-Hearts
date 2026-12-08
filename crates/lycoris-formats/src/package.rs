@@ -101,8 +101,8 @@ impl Inventory {
                     }
                     let outgoing = record.outgoing_vif_state(segment.data, Default::default())?;
                     *outgoing_states.entry(outgoing).or_insert(0) += 1;
-                    // Geometry and carried VIF state were retained by prepare above.
-                    // External DMA packets remain separate evidence.
+                    // Geometry and carried VIF state were kept by prepare above.
+                    // External DMA packets are reported separately.
                     geometry_records += 1;
                     let mut packets = Vec::new();
                     for address in record.packets {

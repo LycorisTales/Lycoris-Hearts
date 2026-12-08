@@ -199,7 +199,7 @@ impl TerrainHeightProvider<'_, '_, '_, crate::terrain_scene::StaticTerrainScene>
     ) -> io::Result<crate::lights::PreparedShadowLights> {
         let loaded = self.scene.volume(bound.shadow)?;
         let caster = loaded.caster;
-        // The volume's retained colour rate.
+        // The volume's stored colour rate.
         let base_shadow_rate = loaded.projection.colour_rate;
         let caster_mask = self.scene.light_mask(caster)?;
         self.prepare_bound_volume_lighting(
@@ -384,7 +384,7 @@ impl TerrainHeightProvider<'_, '_, '_, crate::terrain_scene::StaticTerrainScene>
     ) -> io::Result<crate::lights::PreparedShadowLights> {
         let loaded = self.scene.volume(shadow)?;
         let node_limit = loaded.projection.parameters.max_shadows;
-        // Validate the retained caster even when the row set is empty.
+        // Validate the stored caster even when the row set is empty.
         self.scene.flags(loaded.caster)?;
         let shadow_y = self.scene.world_position(shadow)?[1];
         crate::lights::prepare_shadow_rows(

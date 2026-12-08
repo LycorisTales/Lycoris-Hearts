@@ -7,9 +7,8 @@
 #[serde(default)]
 pub struct FieldGame {
     /// The step-5 state while the field game is in step 5: 1 after a Triangle
-    /// camp request, 2 after an R1 request; 0 when not in step 5. The port runs
-    /// step 2 (`run_field_control`) for every other step, so only this one is
-    /// kept.
+    /// camp request, 2 after an R1 request; 0 when not in step 5. Every other step
+    /// runs as step 2 (`run_field_control`), so only this one is kept.
     pub step5_state: u32,
     /// The kick lockout. Pad control counts it down; the kick start needs it
     /// at 0.

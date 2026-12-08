@@ -182,10 +182,10 @@ pub enum PoseKind {
     RgbaAlpha,
 
     UvShift(u8),
-    /// A float channel whose handler is not transcribed: the value is real, its
+    /// A float channel whose handler is not implemented: the value is real, its
     /// destination is not claimed.
     Scalar,
-    /// A vector or quaternion channel whose handler is not transcribed.
+    /// A vector or quaternion channel whose handler is not implemented.
     Raw,
 }
 
@@ -1034,8 +1034,7 @@ pub fn sample_vector_channel_fog_profile(
 /// clamped side returns its boundary key's whole quad, so W is that key's
 /// time; inside the keys clamp takes the same segment, and only a cycle side
 /// substitutes key 0 at the far end. RGB follows the existing fog arithmetic
-/// profile. Other controller/wrap/domain combinations remain explicitly
-/// unqualified here.
+/// profile. Other controller/wrap/domain combinations are refused here.
 pub fn sample_vector_channel_ambient_quad_profile(
     channel: &Channel<'_>,
     frame: f32,
@@ -1445,8 +1444,8 @@ fn sample_compressed_endpoints(
     value
 }
 
-/// Reusable sampling storage retained for API compatibility. Preparation sizes
-/// it from the widest compressed channel; endpoint sampling no longer fills it.
+/// Reusable sampling storage. Preparation sizes it from the widest compressed
+/// channel; endpoint sampling does not fill it.
 #[derive(Debug, Default)]
 pub struct Scratch {
     times: Vec<f32>,
@@ -1569,7 +1568,7 @@ pub struct Refused {
     pub reason: Refusal,
 }
 
-/// A float channel whose handler is not transcribed: the value with its type id,
+/// A float channel whose handler is not implemented: the value with its type id,
 /// never a claimed destination.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScalarValue {
@@ -1601,7 +1600,7 @@ pub struct NamedValue {
     pub name: [u8; 16],
 }
 
-/// Numeric output of a collision-target entry, retained outside TrackPose
+/// Numeric output of a collision-target entry, kept outside TrackPose
 /// because F0..F3 point at RTA volume bytes rather than an FSS node.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CollisionSample {
@@ -1727,7 +1726,7 @@ impl Pose {
     pub fn scalars(&self) -> &[ScalarValue] {
         &self.scalars
     }
-    /// Wide samples whose handler is not transcribed, in control-list order.
+    /// Wide samples whose handler is not implemented, in control-list order.
     pub fn raw_values(&self) -> &[RawValue] {
         &self.raw_values
     }

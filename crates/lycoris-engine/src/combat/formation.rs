@@ -1195,8 +1195,8 @@ impl FormationController {
             slot: 0,
             assigned: true,
         });
-        // Start is called only after a follower was admitted. Start visits
-        // slots 0..3, independently of the admission order.
+        // Start is called only after a follower was added. Start visits
+        // slots 0..3, independently of the order they were added in.
         for member in manager.members.iter().flatten() {
             output
                 .commands

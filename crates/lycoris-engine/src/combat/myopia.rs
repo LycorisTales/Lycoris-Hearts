@@ -7,7 +7,7 @@ pub struct MyopiaFrame {
     pub intensity: f32,
     /// The manager's append serial, independent of the owning character slot.
     pub registration: u64,
-    /// Retained filters continue drawing after controlled-hero changes.
+    /// Kept filters continue drawing after controlled-hero changes.
     /// ActorStore bounds one filter per live owner to196, in task order.
     pub extra_count: u8,
     #[serde_as(as = "[_; crate::actors::ACTOR_SLOTS - 1]")]

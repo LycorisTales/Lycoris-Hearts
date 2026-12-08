@@ -136,14 +136,14 @@ pub enum MovieFeedbackKind {
 
     NaturalEnd,
 
-    /// The host's explicit source-qualified policy omitted this request before
+    /// The host's explicit per-source policy omitted this request before
     /// opening a decoder. No decoded or painted movie frame is claimed.
     Omitted,
 
     StartFailed,
 }
 
-/// Feedback is qualified by the exact Play ownership token.
+/// Feedback is matched to its Play by the exact token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MovieFeedback {
     pub generation: u64,

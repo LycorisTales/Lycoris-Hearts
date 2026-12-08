@@ -228,7 +228,7 @@ impl DofPass {
         if width == 0 || height == 0 {
             return Err(io::Error::other("depth of field needs a non-empty target"));
         }
-        // Invalid shader/pipeline creation must fail admission, rather than
+        // Invalid shader/pipeline creation must fail preparation, rather than
         // silently dropping a later scene submission.
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let (composite_texture, composite_view) = composite_target(device, format, width, height);

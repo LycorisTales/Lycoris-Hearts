@@ -54,7 +54,7 @@ fn registration_bounds_map_lifetimes_without_recycling_serials() -> io::Result<(
     registrations.retain_maps(&maps[1..]);
     assert_eq!(registrations.map(maps[0]), 0);
     assert_eq!(registrations.register_map(next)?, 5);
-    // Re-developing retained data keeps its file identity, but the new
+    // Re-developing kept data keeps its file identity, but the new
     // object tree is appended after intervening filters/characters.
     let intervening_filter = registrations.allocate()?;
     let recreated = registrations.register_map_tree(maps[1], true)?;

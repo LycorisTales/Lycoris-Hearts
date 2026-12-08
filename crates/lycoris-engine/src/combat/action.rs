@@ -292,9 +292,9 @@ pub struct ActionParameters {
     pub attack_guards: u32,
 }
 
-/// Admission reads the live parameter getters and the retained class pointer.
-/// The visual owner supplies presence only after an actual effect was created;
-/// no elapsed-time substitute is valid.
+/// Starting the aura reads the live parameter getters and the stored class
+/// pointer. The visual code reports presence only after an effect was actually
+/// created, never from elapsed time.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FullVoltyAuraFacts {
     pub team: u8,
@@ -329,7 +329,7 @@ pub struct ActionFrameFacts {
     pub delta: f32,
     pub attach_status: u8,
     pub target: Option<ActorId>,
-    /// An active move's moving state takes precedence over its retained stop status.
+    /// An active move's moving state takes precedence over its stored stop status.
     pub approach: ApproachStatus,
     pub detouring: bool,
     pub direction_difference: f32,
@@ -427,7 +427,7 @@ pub struct ActionState {
     pub no_down_freeze: bool,
     /// Constructor idle request, cleared by the next process.
     pub initial_idle_request: bool,
-    /// A direct request was admitted (even a duplicate).
+    /// A direct request was accepted (even a duplicate).
     pub direct_motion_requested: bool,
     pub motion_locked: bool,
     pub motion_attribute: u32,

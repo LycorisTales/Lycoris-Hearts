@@ -1,7 +1,7 @@
-//! Device-owned admission for the exact ordered Alpha implementation.
-//! RenderState/headless owners carry the actual Device and Queue together with
-//! their receipt. Model names, driver strings and process-global Device IDs are
-//! never permission keys.
+//! Per-device self-test that decides whether the exact ordered Alpha path runs.
+//! RenderState/headless contexts carry the actual Device and Queue together with
+//! the test result. Model names, driver strings and process-global Device IDs
+//! never decide it.
 use egui_wgpu::{RenderState, wgpu};
 use std::{
     sync::{
@@ -26,7 +26,7 @@ const SAMPLE_COUNTS: [u32; 4] = [1, 2, 4, 8];
 const QUALIFICATION_ORDER: [u32; 4] = [1, 4, 2, 8];
 const ARENA_BYTES: u64 = 64 * 1024 * 1024;
 
-/// The handles and qualification travel together. An owned scene constructor
+/// The handles and the self-test result travel together. An owned scene constructor
 /// derives both handles from this context; it accepts no second Device/Queue.
 #[derive(Clone)]
 pub struct Owner(Arc<Admission>);
@@ -35,7 +35,7 @@ struct Admission {
     queue: wgpu::Queue,
     modes: AtomicU8,
     targets: super::ordered_alpha::gpu::SharedTargets,
-    /// Framebuffer-fetch Alpha per sample count: the qualified module, or
+    /// Framebuffer-fetch Alpha per sample count: the module that passed its check, or
     /// `None` once it failed (`fetch`).
     fetch: std::sync::Mutex<Vec<(u32, Option<wgpu::ShaderModule>)>>,
     /// The single shadow pass per sample count, the same way
@@ -49,8 +49,8 @@ impl Owner {
     pub(crate) fn queue(&self) -> &wgpu::Queue {
         &self.0.queue
     }
-    /// The framebuffer-fetch module for `samples`, qualified once per device
-    /// by `qualify`.
+    /// The framebuffer-fetch module for `samples`, built and checked once per
+    /// device by `qualify`.
     #[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
     pub(super) fn fetch_module(
         &self,
@@ -69,8 +69,8 @@ impl Owner {
         known.push((samples, module.clone()));
         module
     }
-    /// The single shadow pass's modules for `samples`, qualified once per
-    /// device by `qualify`.
+    /// The single shadow pass's modules for `samples`, built and checked once
+    /// per device by `qualify`.
     #[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
     pub(crate) fn shadow_fetch(
         &self,
@@ -122,16 +122,17 @@ fn mode(samples: u32) -> u8 {
     }
 }
 
-/// Explicit zero/off preserves same-binary legacy comparisons. No environment
-/// value can bypass native capabilities or finite arithmetic qualification.
+/// Explicit zero/off turns the path off, so one binary can be compared with and
+/// without it. No environment value can bypass native capabilities or the
+/// finite arithmetic self-test.
 pub(crate) fn requested() -> bool {
     std::env::var_os("LYCORIS_ORDERED_ALPHA").is_none_or(|value| value == "1" || value == "auto")
 }
 
 /// Grouped draws: with `@builtin(primitive_index)` the collector draws a
 /// batch's adjacent compatible triangles in one call instead of one each.
-/// The Archdemon battle's ~2,970 ordered triangles took 117 draws instead
-/// of 2,970, about 2 ms of the GTX 970 machine's encoder `finish`.
+/// A busy battle's ~2,970 ordered triangles take 117 draws instead of 2,970,
+/// which noticeably shortens the encoder's `finish`.
 /// `LYCORIS_ORDERED_ALPHA_GROUP_DRAWS=0` keeps one draw per triangle. Preserve
 /// the complete existing device descriptor callback, including timestamp
 /// features and requested limits.
@@ -158,7 +159,7 @@ pub(crate) fn configure(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
 }
 
 /// FrameSurface calls this once at device creation, before any music/picture
-/// clock admission. Scene rebuilds never call it and never repeat GPU readbacks.
+/// clock starts. Scene rebuilds never call it and never repeat GPU readbacks.
 pub(crate) fn install(render: &RenderState, compiler_policy: String) {
     if render
         .renderer
@@ -179,8 +180,8 @@ pub(crate) fn install(render: &RenderState, compiler_policy: String) {
 }
 
 /// Clone the explicit renderer context without holding its lock during GPU work.
-/// A caller without startup registration gets a legacy owner, never a guessed
-/// receipt or a fresh qualification in the middle of a frame.
+/// A caller without startup registration gets a context with ordered Alpha off,
+/// never a guessed result or a fresh self-test in the middle of a frame.
 pub fn for_render(render: &RenderState) -> Owner {
     render
         .renderer
@@ -191,7 +192,7 @@ pub fn for_render(render: &RenderState) -> Owner {
         .unwrap_or_else(|| Owner::legacy(&render.device, &render.queue))
 }
 
-/// Headless owners and fixtures retain this same context alongside their work.
+/// Headless owners and fixtures keep this same context alongside their work.
 /// Arguments must come from the single actual adapter.request_device result,
 /// as they do in FrameSurface and the explicit headless owner seams.
 pub fn qualify(
@@ -214,7 +215,7 @@ pub fn qualify(
                 std::thread::Builder::new()
                     .name("lycoris-alpha-qualification".into())
                     .spawn(move || {
-                        // Each count qualifies on its own, the shipped 1x and
+                        // Each count is checked on its own, the shipped 1x and
                         // 4x first, so a failing or slow 2x/8x check cannot
                         // take the default picture off ordered Alpha.
                         for samples in QUALIFICATION_ORDER {
@@ -225,7 +226,7 @@ pub fn qualify(
                                 mask_check::run(&device, &queue, samples, deadline)
                             })
                             .map(|()| mode(samples));
-                            // Only the caller constructs a receipt. A late worker
+                            // Only the caller builds the result. A late worker
                             // cannot mutate it or enable a path after the deadline.
                             if send.send(result).is_err() {
                                 return;
@@ -347,7 +348,7 @@ impl Capabilities {
     }
     fn modes(&self) -> Result<u8, String> {
         use wgpu::{DownlevelFlags as D, TextureFormatFeatureFlags as F, TextureUsages as U};
-        // Metal is admitted on the same terms: the capability, limit and
+        // Metal is accepted on the same terms: the capability, limit and
         // mask self-test checks below decide, not the backend's name.
         if !matches!(
             self.backend,

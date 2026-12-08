@@ -6,7 +6,7 @@
 //! [`ServiceConfig::lead_blocks`] (default [`DEFAULT_LEAD_BLOCKS`], 133.3 ms at 48 kHz), starts
 //! the device after [`ServiceConfig::prime_blocks`], and publishes the [`AudioClockReading`]
 //! pictures are selected against. Nothing runs in the device callback, which only drains PCM
-//! from [`crate::transport`]; a block the queue refuses is retained and offered again. Late
+//! from [`crate::transport`]; a block the queue refuses is kept and offered again. Late
 //! events, producer stalls, device underruns and recovery gaps stay four separate counters
 //! ([`ServiceDiagnostics`]). A batch from a generation the service has left is refused and
 //! counted; a snapshot restore ([`ServiceControl::restore_snapshot`]) starts a new generation
@@ -61,9 +61,8 @@ const MAX_RECOVERY_TICKS: u64 = 1_000_000;
 
 /// One decoded audio request, on whichever schedule owns it.
 ///
-/// Opcode decoding is deliberately **not** here: the transcribed operand
-/// layouts live with the caller that reads them, so this module never becomes
-/// a second, divergent command table.
+/// Opcode decoding is not here: the operand layouts live with the caller that
+/// reads them, so this module never becomes a second, divergent command table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AudioRequestKind {
     Se(AudioRequest),
@@ -191,8 +190,8 @@ fn reserve_bgm_delivery(
     })
 }
 
-/// A single fixed-EE delivery, acknowledged after atomic consumer admission.
-/// Dropping it releases the service lane's independent bounded reservation.
+/// A single fixed-EE delivery, acknowledged once the consumer has accepted it whole.
+/// Dropping it releases the service lane's own bounded reservation.
 #[derive(Debug)]
 pub struct BgmServiceDelivery {
     batch: BgmCommittedBatch,
@@ -505,7 +504,7 @@ impl SessionRequestSender {
 // The live publication adapter
 // ---------------------------------------------------------------------------
 
-/// A tick watermark of `NO_TICK` means "no batch has been released yet".
+/// A newest-released tick of `NO_TICK` means "no batch has been released yet".
 const NO_TICK: u64 = u64::MAX;
 
 /// What the publication adapter did, for a report.
@@ -530,9 +529,9 @@ pub struct PublicationStats {
     /// which the adapter adopts and counts: the producer moved on without the
     /// transport saying so.
     pub generations_adopted: u64,
-    /// Batches whose tick was at or before the watermark inside one generation.
-    /// A batch is a watermark and a watermark never moves back, so this is an
-    /// out-of-order or repeated publication and it is dropped, not replayed.
+    /// Batches whose tick was at or before the newest released tick inside one
+    /// generation. Released ticks never move back, so this is an out-of-order or
+    /// repeated publication and it is dropped, not replayed.
     pub out_of_order: u64,
     /// The generation the adapter is releasing.
     pub generation: u64,
@@ -702,7 +701,7 @@ impl PublicationLink {
             .map(|manager| manager.snapshot())
             .map_err(|_| io::Error::other("published music manager lock poisoned"))
     }
-    /// Producer watermark, independent of the consumer's queued-audio lag.
+    /// The newest tick the producer submitted, independent of the consumer's queued-audio lag.
     pub fn last_submitted_tick(&self) -> Option<u64> {
         let tick = self.cell.last_submitted_tick.load(Ordering::Acquire);
         (tick != NO_TICK).then_some(tick)
@@ -726,8 +725,8 @@ impl PublicationLink {
         self.generation().saturating_add(1)
     }
 
-    /// Discard queued batches from older generations and restart the tick
-    /// watermark.
+    /// Discard queued batches from older generations and forget the newest
+    /// released and submitted ticks.
     fn begin_generation(&self, generation: u64) -> bool {
         if generation <= self.cell.generation.load(Ordering::Acquire) {
             return false;
@@ -741,8 +740,8 @@ impl PublicationLink {
     }
 
     /// Declare a snapshot restore at `tick` (service coordinates): queued
-    /// batches from older generations are discarded, and the producer watermark
-    /// becomes `tick` itself — the restored session already ran it, and its next
+    /// batches from older generations are discarded, and the newest submitted
+    /// tick becomes `tick` itself — the restored session already ran it, and its next
     /// publication is `tick + 1`. The sound-manager mirror starts empty. The
     /// service must then be told with [`ServiceControl::restore_snapshot`]
     /// under the same generation.
@@ -786,7 +785,7 @@ fn translate_publication(
     Ok(translated)
 }
 
-/// Map a new producer's EE coordinate into its retained audio timeline exactly
+/// Map a new producer's EE coordinate into the kept audio timeline exactly
 /// once. Logical source/slot/reset and service/output serials remain intact.
 pub fn translate_bgm_batch_for_delivery(
     batch: &BgmCommittedBatch,
@@ -845,7 +844,7 @@ impl SessionPublicationSender {
             .ok_or_else(|| io::Error::other("music consumer tick overflow"))?;
         Ok(cut)
     }
-    /// Continue a retained sound owner from a new producer's local tick zero.
+    /// Continue a kept sound service from a new producer's local tick zero.
     /// This translates publications only; it does not seek or reset decoder state.
     pub fn with_tick_origin(mut self, origin: u64) -> Self {
         self.tick_origin = origin;
@@ -867,8 +866,8 @@ impl SessionPublicationSender {
         self.send_batch(batch)
     }
 
-    /// Publish one retained fixed-EE BGM batch. Its acknowledgement describes
-    /// consumer admission only; no ordinary Run or SE/voice request is replayed.
+    /// Publish one kept fixed-EE BGM batch. Its acknowledgement only says the
+    /// consumer accepted it; no ordinary Run or SE/voice request is replayed.
     pub fn publish_bgm_service(
         &self,
         batch: &BgmCommittedBatch,
@@ -950,7 +949,7 @@ impl SessionPublicationSender {
 /// never blocks: the service polls it.
 ///
 /// * **Tick order.** A batch for tick *T* says no further request for *T*
-///   will arrive, so a batch at or before that watermark inside one
+///   will arrive, so a batch at or before the newest released tick inside one
 ///   generation is dropped and counted, never replayed.
 /// * **Generations.** A snapshot restore starts a new generation
 ///   ([`PublicationLink::begin_snapshot_generation`]) and flushes what is
@@ -1169,12 +1168,12 @@ pub trait BlockSink: Send {
     fn start(&mut self) -> io::Result<()>;
     fn pause(&mut self) -> io::Result<()>;
     /// Publish ordered completion after the final PCM block. `false` means
-    /// backpressure: retain completion and retry on the next worker pass.
+    /// backpressure: keep the completion and retry on the next worker pass.
     fn finish(&mut self) -> io::Result<bool> {
         Ok(true)
     }
-    /// Poll the final sample's playback fence without waiting. The default is
-    /// for sinks with no endpoint delay; a real device checks its own fence.
+    /// Check, without waiting, whether the final sample has been played. The default is
+    /// for sinks with no endpoint delay; a real device checks its own playback position.
     fn drained(&self) -> io::Result<bool> {
         Ok(self.consumed_timeline_sample() >= self.cursor())
     }
@@ -2021,7 +2020,7 @@ pub struct FaultInjection {
     /// the queue and then runs dry: an **underrun**, not starvation.
     pub stall_after_tick: Option<u64>,
     pub stall_blocks: u64,
-    /// Clamp the sink's queue to this many device frames, forcing the retained
+    /// Clamp the sink's queue to this many device frames, forcing the kept
     /// block path. Backpressure, not loss.
     pub clamp_queue_device_frames: Option<u64>,
 }
@@ -2047,7 +2046,7 @@ pub struct ServiceConfig {
     /// Arm recording lane `i`, so its sound bus is mixed and submitted. A
     /// sink endpoint alone never arms a lane.
     pub voice_lanes: [bool; RECORDING_LANES],
-    /// How long a qualified sound owner waits, silent, for the host's rebind
+    /// How long a lane fed by the sound service waits, silent, for the host's rebind
     /// after a physical BGM delivery overrun before the worker stops with it.
     pub bgm_rebind_wait: Duration,
     pub faults: FaultInjection,
@@ -2073,7 +2072,7 @@ impl Default for ServiceConfig {
     }
 }
 
-/// How long a qualified sound owner waits, silent, for the host to rebind
+/// How long a lane fed by the sound service waits, silent, for the host to rebind
 /// physical BGM delivery after an overrun before the worker stops with it.
 pub const BGM_REBIND_WAIT: Duration = Duration::from_secs(10);
 /// Tick states and scheduled requests the timeline may hold ahead of its
@@ -2230,9 +2229,9 @@ enum ServiceCommand {
     Stop,
 }
 
-/// An independent owner of already credited PCM while the next EE Run is held.
-/// Temporary Run/preparation scopes cannot release this owner's permission.
-/// This lease grants no source credits and never resumes a paused endpoint.
+/// A hold that keeps already credited PCM playing while the next EE Run is held.
+/// Temporary Run/preparation scopes cannot release it; dropping it does.
+/// The hold grants no source credits and never resumes a paused endpoint.
 #[must_use]
 #[derive(Debug)]
 pub struct RetainedHostWork {
@@ -2263,7 +2262,7 @@ pub struct ServiceControl {
 
 impl ServiceControl {
     /// Actual worker acknowledgment, independent of a queued Pause command.
-    /// A producer uses this only to suspend physical delivery receipt timeouts.
+    /// A producer uses this only to suspend physical delivery reply timeouts.
     pub fn is_paused(&self) -> bool {
         ServiceState::from_code(self.counters.state.load(Ordering::Acquire)) == ServiceState::Paused
     }
@@ -2323,7 +2322,7 @@ impl ServiceControl {
     pub fn set_host_hold(&self, active: bool) {
         self.host.mode.store(u8::from(active), Ordering::Release);
     }
-    /// Live Runs and presentation fences need only the callback reserve.
+    /// Live Runs and presentation waits need only the callback reserve.
     /// Queuing a full startup reserve of fixed-EE PCM makes the audible clock
     /// pause long after that work finished, delaying the following pictures.
     pub fn set_realtime_host_hold(&self) {
@@ -2331,8 +2330,8 @@ impl ServiceControl {
             .mode
             .store(HostAudioState::REALTIME, Ordering::Release);
     }
-    /// Retain fixed-EE consumption across a producer handoff or host menu.
-    /// Each returned lease releases only its own permission; ordinary host
+    /// Keep fixed-EE consumption going across a producer handoff or host menu.
+    /// Each returned hold releases only itself when dropped; ordinary host
     /// mode changes keep their existing preparation and presentation scope.
     pub fn retain_realtime_host_work(&self) -> io::Result<RetainedHostWork> {
         self.host
@@ -2379,7 +2378,7 @@ impl ServiceControl {
     /// re-primed at `tick`'s first sample and left paused (`resume` starts
     /// it). The restored session's first publication afterwards is `tick + 1`.
     ///
-    /// `native_bgm` is the restored music owner's attachment and consumer cut:
+    /// `native_bgm` is the restored sound service's attachment and consumer cut:
     /// its next batch (serial `cut.service_serial + 1`) continues the music at
     /// its saved position. `None` is a lane with no sound service. Call
     /// [`PublicationLink::begin_snapshot_generation`] with the same generation
@@ -2626,7 +2625,7 @@ fn discarded_bgm_receipt(batch: &BgmCommittedBatch) -> BgmDeliveryReceipt {
 
 /// Extra publications must not grow the request lookahead without bound. A
 /// stop can fan out into two scheduled operations; reserve that worst case
-/// before changing any schedule or watermark.
+/// before changing any schedule or the newest submitted tick.
 fn native_ordinary_admission_fits(
     timeline: &AudioTimeline,
     batch: &TickAudioRequests,
@@ -2683,7 +2682,7 @@ fn submit_batch_state(
     batch: &TickAudioRequests,
 ) {
     // Requests in an older batch can still take the existing late-request
-    // path. Its watermark control must not rewind the newer published state.
+    // path, but their tick state must not rewind the newer published state.
     if last.is_some_and(|tick| batch.tick <= tick)
         || !timeline.submit_tick_state(batch.tick, batch.pause)
     {
@@ -2763,7 +2762,7 @@ impl WorkerTiming {
 // The per-block worker probe
 // ---------------------------------------------------------------------------
 
-/// Rows one probe retains before it starts counting drops instead. A 20,000-Run
+/// Rows one probe keeps before it starts counting drops instead. A 20,000-Run
 /// event renders 20,001 blocks, so this is an order of magnitude of headroom
 /// and it is still a bound: the probe allocates once and never grows past it.
 const PROBE_ROW_LIMIT: usize = 262_144;
@@ -2935,7 +2934,7 @@ native_bgm_queued_frames,native_bgm_staged_batches,native_bgm_overrun";
         let tick = report.tick;
         let wanted_micros = self.wanted.remove(&tick).unwrap_or(render_start_micros);
         // A tick with no batch of its own was released by the first batch that
-        // carried the watermark past it, and the remaining arrivals are all at
+        // carried the released tick past it, and the remaining arrivals are all at
         // or after this tick because ticks are consumed in order. Reading the
         // earliest of them — without removing it, since it is still its own
         // tick's stamp — is what makes the first block of a run report the
@@ -3233,7 +3232,7 @@ where
 
     let mut generation = config.generation;
     let mut bgm_attachment = None;
-    // When a qualified sound owner's physical BGM overrun began.
+    // When the sound service's physical BGM overrun began.
     let mut bgm_overrun_since: Option<Instant> = None;
     let mut published_through: Option<u64> = None;
     let mut state = ServiceState::Priming;
@@ -3398,7 +3397,7 @@ where
                     };
                     shared.host.clear_output();
                     shared.host.mode.store(0, Ordering::Release);
-                    // The restored music owner's next batch continues its cut.
+                    // The restored sound service's next batch continues its cut.
                     bgm_attachment = native_bgm.map(|(attachment, _)| attachment);
                     bgm_overrun_since = None;
                     *shared
@@ -3481,7 +3480,7 @@ where
                         sink.pause()?;
                         state = ServiceState::Paused;
                         // A user pause is not a stalled endpoint. Resume
-                        // starts a fresh bounded wait for the same EOF fence.
+                        // starts a fresh bounded wait for the same final sample.
                         drain_started = None;
                     }
                 }
@@ -3505,8 +3504,8 @@ where
 
         // Fixed-EE source batches use an independent bounded lane. Poll it
         // even while paused.
-        // One fixed delivery per pass lets its missing ordinary predecessor
-        // enter before successors occupy the bounded reorder reservation.
+        // One fixed delivery per pass lets the ordinary batch it waits for
+        // arrive before later deliveries fill the bounded reorder reservation.
         if let Some(delivery) = pending_bgm_delivery
             .take()
             .or_else(|| source.next_bgm_service())
@@ -3525,11 +3524,10 @@ where
             }
         }
 
-        // A qualified sound owner cannot fall back to a silent BGM
-        // bus after physical delivery was detached: its render gate waits for
-        // the host's explicit rebind (RebindBgmDelivery). Stop the physical
-        // worker at that fault only when no rebind follows; canonical source
-        // work keeps its own ledger either way.
+        // A lane fed by the sound service cannot fall back to a silent BGM
+        // bus after physical delivery was detached: its render waits for
+        // the host's explicit rebind (RebindBgmDelivery). Stop the worker at
+        // that fault only when no rebind follows in time.
         if timeline.native_sound_delivery()
             && let Some(overrun) = timeline
                 .bgm_consumer_probe()
@@ -3660,15 +3658,15 @@ where
                     pending_tick_batch = Some(batch);
                     break;
                 }
-                // A batch is a watermark, and a watermark never moves back: an
-                // out-of-order batch is a late request, not a rewind.
+                // The published tick never moves back: an out-of-order batch
+                // is a late request, not a rewind.
                 published_through =
                     Some(published_through.map_or(batch.tick, |through| through.max(batch.tick)));
                 let native = matches!(&batch.bgm_dispatch, BgmDispatch::NativeCommitted(_));
                 staged.push(batch);
                 if native {
                     // Sound-driver PCM has its own bounded ready queue. Render its
-                    // retained frames between admissions; ordinary lookahead
+                    // kept frames between batches; ordinary lookahead
                     // must not fill that queue before its first render.
                     break;
                 }
@@ -3733,8 +3731,8 @@ where
         }
 
         // The ordinary publisher can close with fixed-EE deliveries still
-        // queued. Retain one bounded lookahead instead of treating its absence
-        // of ordinary watermarks as completion of the physical source prefix.
+        // queued. Keep one bounded lookahead instead of treating the lack of
+        // ordinary batches as the end of the sound service's output.
         if source_finished && pending_bgm_delivery.is_none() {
             pending_bgm_delivery = source.next_bgm_service();
         }
@@ -3744,7 +3742,7 @@ where
             sink.cursor()
                 .saturating_sub(sink.consumed_timeline_sample()),
         );
-        // --- the retained block --------------------------------------------
+        // --- the kept block -------------------------------------------------
         if matches!(state, ServiceState::Paused) {
             publish_clock(
                 &config,
@@ -3826,14 +3824,14 @@ where
             // is the startup hold. It must be allowed to prime and then drain
             // at the existing bounded device lead during host preparation.
             // Every block still requires complete credited PCM below; this
-            // neither grants an IOP credit nor advances the EE watermark.
-            // An ordinary watermark ends this automatic startup scope. Later
-            // holds require the explicit host-work flag as before.
+            // neither grants an IOP credit nor advances the published EE tick.
+            // The first ordinary publication ends this automatic startup hold.
+            // Later holds require the explicit host-work flag.
             let source_startup_hold =
                 published_through.is_none() && timeline.native_sound_delivery();
-            // At EOF, drain only the already credited terminal PCM without
-            // creating another ordinary tick. A missing promised watermark
-            // is handled as an explicit incomplete source prefix below.
+            // At EOF, drain only the already credited final PCM without
+            // creating another ordinary tick. A tick that was never published
+            // is handled as incomplete sound output below.
             let source_terminal_hold = source_finished
                 && timeline.native_sound_delivery()
                 && published_through.is_none_or(|through| through < tick);
@@ -3893,7 +3891,7 @@ where
                 // Explicit preparation and automatic source startup keep the
                 // prime reserve for bursty delivery. An explicit live
                 // hold still uses the callback reserve, including at startup.
-                // Live work cannot queue a startup-sized pause after the fence
+                // Live work cannot queue a startup-sized pause after the hold
                 // ends.
                 // Both paths consume only committed PCM within the lead bound.
                 let callback_frames = u64::try_from(
@@ -4142,8 +4140,8 @@ where
         notes.extend(sink.take_reports());
         notes.truncate(4_096);
 
-        // This is a render fence, followed by the ordinary endpoint drain
-        // fence when the owner closes its publication stream.
+        // This confirms the tick has been rendered. Waiting for the device to
+        // drain happens separately when the publication stream closes.
         if pending.is_none() {
             effects_completions.retain(|(tick, complete)| {
                 if timeline.clock().tick() > *tick {

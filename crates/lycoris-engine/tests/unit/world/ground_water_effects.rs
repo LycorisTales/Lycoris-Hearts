@@ -104,8 +104,8 @@ impl Assets {
         for offset in [u32::MAX, u32::MAX, 0, u32::MAX] {
             animation.extend_from_slice(&offset.to_le_bytes());
         }
-        // A complete, empty-controller FAS/HFAS package keeps the retained
-        // member valid if this fixture later admits animation sampling.
+        // A complete, empty-controller FAS/HFAS package keeps the stored
+        // member valid if this fixture later allows animation sampling.
         animation.extend_from_slice(b"FAS\0");
         for word in [0u32, 0, 16] {
             animation.extend_from_slice(&word.to_le_bytes());

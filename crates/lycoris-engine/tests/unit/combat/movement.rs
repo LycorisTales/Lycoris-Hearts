@@ -433,7 +433,7 @@ fn crowded_fallback_cannot_reintroduce_an_actor_outside_initial_search() {
         &[],
     )
     .unwrap();
-    // Only actors within 20 are admitted, and the later pass can only reduce
+    // Only actors within 20 are counted, and the later pass can only reduce
     // that set. It must not add the actor 50 units away and restore forward
     // motion.
     assert_eq!(baseline, with_outside);
@@ -485,7 +485,7 @@ fn attack_approach_rejects_dead_targets_before_geometry_but_character_move_does_
             assert!(frame.desired_move.is_none());
             assert!(query.requests.borrow().is_empty());
         }
-        // The same retained dead actor remains a valid move-to-character
+        // The same dead actor, still kept, remains a valid move-to-character
         // target.
         state.start(id(0), character_request(), 0.0).unwrap();
         let frame = state.process(facts(), &query).unwrap();

@@ -557,7 +557,7 @@ fn script_bridge_preserves_movie_ownership_token() -> Result<(), String> {
 
 /// Decoder completion cannot bypass a still-running audio clock. Movie 5
 /// has 151 pictures, so its last picture still needs authored-rate pacing
-/// if its PTS is beyond the physical audio EOF fence.
+/// if its PTS is beyond the point where the audio output reaches its end.
 #[test]
 fn natural_completion_drains_every_decoded_video_picture() {
     assert!(final_video_drain_due(MoviePhase::Draining, 151, 150, true));

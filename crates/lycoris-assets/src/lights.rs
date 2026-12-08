@@ -162,7 +162,7 @@ pub fn prepare_cone_masks(
     Ok(result)
 }
 
-/// One manager-list entry after eligibility, cone and distance processing.
+/// One manager-list entry after the activation and mask checks, cone and distance processing.
 #[derive(Debug, Clone, Copy)]
 pub struct RowCandidate {
     pub guaranteed: bool,
@@ -172,7 +172,7 @@ pub struct RowCandidate {
 
 /// Select indices into the counted list: active lights, excluding disabled
 /// additional-only lights. Object-filtered entries remain None. Reproduces row
-/// selection only, not the manager's mutations while preparing each candidate.
+/// selection only, not the manager's mutations while preparing each row.
 pub fn select_rows(
     entries: &[Option<RowCandidate>],
     hemisphere: bool,
@@ -359,7 +359,7 @@ pub fn prepare_shadow_rows(
 }
 
 impl PreparedLight {
-    /// Cone from current cached world parameters and retained angle. The owner
+    /// Cone from current cached world parameters and the stored angle. The caller
     /// must refresh `base` after matrix changes, before view culling.
     pub fn culling_cone(&self) -> io::Result<CullingCone> {
         if !self
@@ -404,7 +404,7 @@ impl PreparedLight {
                 ));
             }
         };
-        // Unconsumed exceptional cutoff is retained; culling validates it.
+        // An unused exceptional cutoff is kept; culling validates it.
         Ok(Self {
             base,
             eligibility: ManagerEligibility {
@@ -680,8 +680,8 @@ fn ee_divide(numerator: f32, denominator: f32) -> f32 {
     }
 }
 
-/// EE floats have no infinity: overflow saturates at MAX. A NaN, which only
-/// the port can make, counts as nothing.
+/// EE floats have no infinity: overflow saturates at MAX. A NaN, which EE
+/// arithmetic cannot produce, counts as nothing.
 fn ee_clamp(value: f32) -> f32 {
     if value.is_nan() {
         0.

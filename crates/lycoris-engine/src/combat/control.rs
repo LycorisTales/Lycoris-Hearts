@@ -145,7 +145,7 @@ impl PadControl {
         Ok(())
     }
 
-    /// The struggle feedback pulse. A pulse already in progress is retained.
+    /// The struggle feedback pulse. A pulse already in progress is kept.
     pub fn struggle_feedback(&mut self) {
         if self.body_remaining == 0.0 {
             // cvt.s.w(6); `mul.s` 0x3C8EFA35 by `div.s` 360 / 6.
@@ -343,7 +343,7 @@ impl PadControl {
         };
 
         // The guard refusal is edge-triggered before movement/dispatch. All
-        // other disabled actions remain eligible to consume dispatch priority.
+        // other disabled actions can still consume dispatch priority.
         if guard && pressed & pad::CROSS != 0 && self.refuses(disable::GUARD) {
             out.refusal_sounds += 1;
         }
@@ -776,7 +776,7 @@ pub fn confusion_target(
 }
 
 fn native_countdown(value: &mut f32, sync: f32) {
-    // A negative overshoot is retained until the following process step. The
+    // A negative overshoot is kept until the following process step. The
     // double-tap detector deliberately tests equality with 0, not <= 0.
     if *value > 0.0 {
         *value -= sync;

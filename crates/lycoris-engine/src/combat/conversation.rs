@@ -1,8 +1,8 @@
-//! Battle banter owner: conversation parameters, request admission, the
-//! per-frame process and request lifetime. Scripts, voice, portrait clones
-//! and projection remain with their existing World owners. In particular a
-//! line does not complete on a guessed voice or animation timer: its actual
-//! mode-13 script and action state are observed.
+//! Battle banter: conversation parameters, accepting requests, the per-frame
+//! process and request lifetime. Scripts, voice, portrait clones and
+//! projection stay with the World code that runs them. A line does not
+//! complete on a guessed voice or animation timer: it waits for its mode-13
+//! script and action state.
 use crate::actors::ActorId;
 use std::io;
 
@@ -90,7 +90,7 @@ pub trait ConversationHost {
     fn forbidden_area(&self) -> io::Result<bool>;
     fn rmf_exit(&mut self) -> io::Result<()>;
     /// Start real mode 13/script 0 and write the conversation id to local 1000.
-    /// None is a failed script-start receipt, not fabricated success.
+    /// None means the script failed to start; it is never treated as success.
     fn start_script(&mut self, speaker: ActorId, id: u16) -> io::Result<Option<usize>>;
     fn script_live(&self, speaker: ActorId, slot: usize) -> bool;
     fn stop_script(&mut self, slot: usize) -> io::Result<()>;

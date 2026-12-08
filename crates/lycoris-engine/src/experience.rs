@@ -24,7 +24,7 @@ impl State {
         self.request_amount(character, delta, true);
     }
     /// A request accepts zero EXP and rejects duplicate elements,
-    /// including completed elements retained for the results window.
+    /// including completed elements kept for the results window.
     pub fn request_amount(&mut self, character: u32, delta: u32, no_window: bool) -> bool {
         if self.requests.iter().any(|r| r.0 == character)
             || self.completed.iter().any(|r| r.character == character)

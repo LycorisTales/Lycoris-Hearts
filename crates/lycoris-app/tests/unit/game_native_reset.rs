@@ -77,12 +77,12 @@ fn the_lycoris_splash_covers_only_the_first_title_warm_up() {
 
 #[test]
 fn a_reset_title_runs_from_admission_until_its_first_run_reports_playing() {
-    // Before StartTitleAfterReset's admission Run the retained session still
-    // reads Completed. The pending receipt keeps the boot in TitleScript.
+    // Before StartTitleAfterReset's first accepted Run the kept session still
+    // reads Completed. The pending confirmation keeps the boot in TitleScript.
     assert!(title_script_running(&PlaybackPhase::Completed, true, true));
     assert!(title_script_running(&PlaybackPhase::Playing, true, true));
     assert!(title_script_running(&PlaybackPhase::Playing, true, false));
-    // Once admitted, Completed again is the authored title script ending.
+    // Once confirmed, Completed again is the authored title script ending.
     assert!(!title_script_running(
         &PlaybackPhase::Completed,
         true,

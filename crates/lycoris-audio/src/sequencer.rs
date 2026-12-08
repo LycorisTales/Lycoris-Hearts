@@ -475,7 +475,7 @@ pub struct Synth {
     diagnostics: Vec<Diagnostic>,
     #[serde_as(as = "Option<(lycoris_core::snapshot::StaticStr, _)>")]
     accuracy_gap: Option<(&'static str, String)>,
-    /// The caller owns admitted physical wet cores and consumes Mixer buses.
+    /// The caller runs the reverb (wet) cores itself and reads the Mixer buses.
     qualified_reverb: bool,
     /// The synth driver's random generator, which the sequence driver shares.
     csm_random: CsmRandom,
@@ -563,7 +563,7 @@ impl Synth {
             stopping: sequence.stop_pending || sequence.volume.running(),
         })
     }
-    /// The handle lookup compares the unmarked incarnation, so a volume fade
+    /// The handle lookup skips only a sequence marked as stopping, so a volume fade
     /// remains query-live until its actual frame sets `stop_pending`.
     pub fn native_handle_active(&self, slot: usize) -> bool {
         self.sequences
@@ -662,8 +662,8 @@ impl Synth {
         bytes
     }
 
-    /// Device-free state determining sequence admission, allocation, control
-    /// walks and future notes. Source hashes qualify immutable command lists.
+    /// Device-free state determining which sequences start, allocation, control
+    /// walks and future notes. Source hashes identify the command lists.
     pub(crate) fn fold_future(&self, word: &mut dyn FnMut(u32)) {
         use crate::voice::fold_usize;
         for value in [
@@ -674,7 +674,7 @@ impl Synth {
         ] {
             word(value);
         }
-        // The legacy false capability retains its previous checkpoint words.
+        // With external reverb off, the digest folds no marker word.
         if self.qualified_reverb {
             word(0x5256_4231);
         }
@@ -1099,7 +1099,7 @@ impl Synth {
         matched
     }
 
-    /// The driver operates on one resolved incarnation. The EE already
+    /// The driver operates on one resolved sequence slot. The EE already
     /// performs its class gate; repeating the manager-wide class 5 exclusion
     /// here would be wrong.
     pub fn stack_native_se(&mut self, slot: usize, pushed: bool, fade: u16) -> io::Result<()> {
@@ -1271,7 +1271,7 @@ impl Synth {
                 continue;
             }
             // The seven ramps step before the tick loop. Ramp 0 is the
-            // retained SE push/pop volume, ramp 6 the separate stop fade.
+            // kept SE push/pop volume, ramp 6 the separate stop fade.
             // Only ramp 6 reaching zero tears down.
             self.step_field_volume_ramp(slot);
             self.step_volume_ramp(slot);
@@ -1930,7 +1930,7 @@ impl Synth {
             return;
         };
         // The voice setup runs only after allocation succeeds. Zone
-        // admission already used the original velocity; wet/dry calls each draw.
+        // selection already used the original velocity; wet/dry calls each draw.
         let track_state = self.tracks[record];
         let mut velocity = velocity;
         if track_state.random_velocity != 0 && velocity != 0 {
@@ -2149,10 +2149,10 @@ impl Synth {
     /// Writes the matching live slot's spatial word and reverb byte. Its frame
     /// broadcasts controller 0x5C only for bit 7 set; an untriggered byte
     /// leaves the track send and lock intact. Already keyed voice wet routes
-    /// and split level factors remain retained.
+    /// and split level factors are kept.
     pub fn update_native_spatial(&mut self, volume: lycoris_engine::world::audio::SpatialVolume) {
         for sequence in self.sequences.iter().flatten() {
-            // The handle lookup excludes the stopping incarnation.
+            // The handle lookup excludes a stopping sequence.
             if sequence.stop_pending {
                 continue;
             }

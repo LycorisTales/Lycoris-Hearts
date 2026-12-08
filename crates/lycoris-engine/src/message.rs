@@ -108,7 +108,7 @@ impl<'de> serde_with::DeserializeAs<'de, std::sync::Arc<PacketMap>> for SharedPa
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MessageAsset {
     /// The complete RMF file whose packet and local resources are selected.
-    /// A legacy packet-only fixture leaves this absent.
+    /// A packet-only fixture leaves this absent.
     #[serde_as(as = "Option<crate::snapshot::SharedBytes>")]
     pub resource_bytes: Option<std::sync::Arc<[u8]>>,
 
@@ -120,7 +120,7 @@ pub struct MessageAsset {
 
     #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub local_tiles: Option<std::sync::Arc<lycoris_formats::font::TilePage>>,
-    /// The build-qualified packet-table layout the provider resolved.
+    /// The build-specific packet-table layout the provider resolved.
     pub table_base: Option<lycoris_formats::rmf::TableBase>,
 }
 
@@ -149,7 +149,7 @@ impl MessageAsset {
 #[serde_with::serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MessageDiagnostic {
-    /// A record the engine simulates and this port does not.
+    /// A record the original simulates and this code does not.
     RecordUnsimulated {
         /// `message.record.unsimulated`.
         #[serde_as(as = "crate::snapshot::StaticStr")]

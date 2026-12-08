@@ -155,7 +155,7 @@ pub enum ColourDestination {
     Mesh(ColourObjectId),
 
     ParticleEngine(ColourObjectId),
-    /// No colour destination has been qualified for this node class.
+    /// No colour destination is known for this node class.
     Unqualified {
         category: u8,
         node_type: u8,
@@ -167,7 +167,7 @@ pub struct ColourModelNode {
     pub source_node_type: u8,
     /// Last FSS command 11 word before this node, independent of RCAD force.
     pub source_group_shadow_volume: bool,
-    /// SSF+1C. Runtime class also depends on the admission's RCAD force flag.
+    /// SSF+1C. Runtime class also depends on the tree creation's RCAD force flag.
     pub render_flags: u32,
     pub name_hash: u32,
     pub name: [u8; TRACK_NAME_BYTES],
@@ -270,7 +270,7 @@ pub const fn persistence_flags_for_class(
     }
 }
 
-/// One genuine tree-creation admission, retained even if colour metadata
+/// One genuine tree creation, kept even if colour metadata
 /// arrives later. Clone keeps source bit 1; model detach or replacement clears
 /// the owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -284,9 +284,9 @@ pub struct RendererConstructors {
 #[serde_with::serde_as]
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ModelColourState {
-    /// The tree creation's force-shadow-volume setting, retained at admission.
+    /// The tree creation's force-shadow-volume setting, kept from creation.
     pub force_shadow_volume: bool,
-    /// Retained renderer flag bytes. None belongs only to unadmitted fixtures.
+    /// Kept renderer flag bytes. None appears only in test fixtures without a tree creation.
     pub persistence_flags: Vec<Option<u8>>,
     #[serde_as(as = "crate::snapshot::Shared")]
     pub layout: Arc<ColourModelLayout>,
@@ -295,7 +295,7 @@ pub struct ModelColourState {
     pub name_cursor: usize,
     pub main_targets: Option<Vec<Option<usize>>>,
     pub sub_targets: Option<Vec<Option<usize>>>,
-    /// Authored channel descriptors retained for runtime entry construction.
+    /// Authored channel descriptors kept for runtime entry construction.
     /// These do not assert successful allocation or controller attachment.
     pub main_tracks: Option<Vec<ColourControllerTrack>>,
     pub sub_tracks: Option<Vec<ColourControllerTrack>>,
@@ -408,7 +408,7 @@ impl ModelColourState {
     }
 
     /// Apply one programmable slot-0 store to the same colour quad
-    /// that SAF writes. A qualified null particle pointer returns false.
+    /// that SAF writes. A known null particle pointer returns false.
     pub fn write_colour_value_for_node(
         &mut self,
         node: usize,
@@ -744,7 +744,7 @@ pub(crate) fn native_name_equal(a: &[u8; TRACK_NAME_BYTES], b: &[u8; TRACK_NAME_
     true
 }
 impl ModelColourState {
-    /// Retain model-node indices, including particle/unqualified destinations;
+    /// Keep model-node indices, including particle/unknown destinations;
     /// the consumer must distinguish those from an absent name.
     pub fn bind_tracks(&mut self, tracks: &[ColourControllerTrack], sub: bool) {
         let mut targets = Vec::with_capacity(tracks.len());
@@ -1011,7 +1011,7 @@ fn build_controller_entries(
     for (track_index, track) in tracks.iter().enumerate() {
         let found = targets.get(track_index).copied().flatten();
         // Allocation is skipped for the entire track when its first selector
-        // is below E0 and the model name is absent. A retained binding skips
+        // is below E0 and the model name is absent. A kept binding skips
         // every looked-up track that kept no node.
         let skipped = found.is_none()
             && track.lookup_name
@@ -1251,7 +1251,7 @@ impl ModelColourState {
 
 impl ModelColourState {
     /// Rebuild clone controller bindings against the destination handler while
-    /// preserving its independently retained renderer values. Unsupported
+    /// keeping its own renderer values. Unsupported
     /// owner paths leave the complete destination unchanged.
     pub fn clone_controller_from(&mut self, source: &Self, sub: bool) -> Result<(), &'static str> {
         let mode = source.clone_controller_mode(sub)?;

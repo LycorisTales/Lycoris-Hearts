@@ -37,7 +37,7 @@ fn settled_camp_session() -> io::Result<PlaybackSession> {
     let mut options =
         SessionOptions::new(EventFlags::from_words([0; 256]), EngineRandom::from_seed(1));
     // This fixture tests host journals without source-backed camp geometry.
-    // Strict camp admission is exercised separately by application_runtime.
+    // The strict camp check is exercised separately by application_runtime.
     options.policy.accuracy = crate::accuracy::AccuracyPolicy::Preview;
     let mut session = PlaybackSession::start(prepared, Box::new(crate::world::NoAssets), options)?;
     assert!(session.world.game_mode.menu.start(3));
@@ -261,8 +261,8 @@ fn settings_completion_is_journalled_and_replayed_with_both_outcomes() -> io::Re
 }
 
 fn source_control_settings_session() -> io::Result<PlaybackSession> {
-    // This fixture exercises the saved EE config/command ledger, not source
-    // decoder or DSP qualification, which have separate disc-backed tests.
+    // This fixture exercises the saved EE config and command record, not the
+    // decoder or DSP, which have separate disc-backed tests.
     let mut session = settings_session()?;
     let crate::game_state::SessionSeed::Ready(mut seed) = crate::game_state::SessionSeed::blank(
         GameBuild::Usa,

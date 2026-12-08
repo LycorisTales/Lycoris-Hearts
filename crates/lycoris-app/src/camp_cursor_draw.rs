@@ -185,7 +185,7 @@ pub fn draw(
     )
 }
 
-/// A cursor owned by a window outside Main Camp, using the same retained
+/// A cursor owned by a window outside Main Camp, using the same kept
 /// movement/history and authored feather/line emitters.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_retained(

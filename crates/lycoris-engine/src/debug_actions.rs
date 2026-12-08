@@ -99,7 +99,7 @@ impl DebugFreeCameraHud {
     }
 }
 
-/// The rotating target marker and independently admitted free-camera text.
+/// The rotating target marker and the separately shown free-camera text.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DebugFreeCameraFrame {
     pub marker_position: [f32; 3],

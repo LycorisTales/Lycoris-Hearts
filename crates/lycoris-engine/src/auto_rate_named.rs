@@ -8,7 +8,7 @@ pub enum AutoRateNodeClass {
     Renderer,
     /// The per-id overload makes no single-object call for this class.
     Ignored,
-    /// A possible One target whose runtime renderer binding is unqualified.
+    /// A possible One target whose runtime renderer binding is not known.
     Unqualified { category: u8, node_type: u8 },
 }
 

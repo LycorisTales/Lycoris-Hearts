@@ -110,7 +110,7 @@ fn both_releases_identify_from_boot_and_save_namespace() -> io::Result<()> {
                 .all(|o| o.contains("disk file 27"))
         );
 
-        // The disc: three agreeing pieces of evidence, same answer.
+        // The disc: three agreeing sources, same answer.
         let disc = Source {
             boot: vec![boot.into(), "SYSTEM.CNF".into()],
             cnf: Some(cnf.as_bytes().to_vec()),

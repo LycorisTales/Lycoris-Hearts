@@ -304,7 +304,7 @@ impl TitleLoadMenu {
         self.visual.advance(&self.page, &self.model, 1.0)?;
         // While this window is open the pad read folds the left stick into the
         // held directions before its edge test. Its sign-flip zeroing reads
-        // this Run's copy of the retained sample against the previous Run's
+        // this Run's copy of the kept sample against the previous Run's
         // stored words.
         let mut read = self.pad;
         read.zero_sign_flips(self.stick_words);
@@ -374,7 +374,7 @@ impl TitleLoadMenu {
         self.closing = Some((action, fade));
         Ok(())
     }
-    /// Host presentation barrier: synchronous field preparation may retire
+    /// Synchronous field preparation may retire
     /// this menu only after its completed fade was actually painted.
     pub fn awaiting_close_paint(&self) -> bool {
         self.closing

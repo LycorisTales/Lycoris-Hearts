@@ -132,9 +132,9 @@ impl World {
 
     /// The character effect stage runs at priority 0x6800, before the option
     /// (0x7000), collision (0x8000) and reflect (0x9000) stages, for each
-    /// admitted actor. Its priority word 0x70006800 also withholds it from a
-    /// clipped-out character with no clone chain (mask bit 0x20000000). The
-    /// game's own walk captures that with its admission and passes `only`; the
+    /// actor that passes the walk's check. Its priority word 0x70006800 also
+    /// withholds it from a clipped-out character with no clone chain (mask bit
+    /// 0x20000000). The game's own walk covers that in its check and passes `only`; the
     /// stage walk tests it here.
     pub(super) fn ground_effects_stage_selected(
         &mut self,

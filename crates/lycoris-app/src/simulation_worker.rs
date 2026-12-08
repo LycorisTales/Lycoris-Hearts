@@ -1,15 +1,15 @@
-//! The one authoritative simulation worker. It owns the [`PlaybackSession`]
+//! The one simulation worker. It owns the [`PlaybackSession`]
 //! outright: the session is created on this thread (`Box<dyn AssetSource>` is
 //! not `Send`), so no other thread can reach it. Display refresh never
 //! advances scripts; transport carries no display value, and an epoch-tagged
-//! preparation admission opens the clock before the first Run.
+//! preparation step opens the clock before the first Run.
 //!
 //! Engine ticks execute sequentially; nothing skips script execution or
-//! invents completed ticks. Viewer playback keeps fixed-step debt and admits at
+//! invents completed ticks. Viewer playback keeps fixed-step debt and runs at
 //! most [`FixedStepClock::MAX_DEBT_TICKS`] per batch, reporting saturation as
 //! `Buffering`; interactive field sessions reanchor host time to the next tick
 //! after a stall instead. A publication the bounded history refuses (its oldest
-//! entry leased) is counted as `HistoryError::Leased`; the Run already executed.
+//! entry still held by a reader) is counted as `HistoryError::Leased`; the Run already executed.
 #[path = "simulation_worker_title_reset.rs"]
 mod title_reset;
 
@@ -54,7 +54,7 @@ const SIMULATION_STACK_BYTES: usize = 32 * 1024 * 1024;
 const FIRST_PICTURE_TIMEOUT: Duration = Duration::from_secs(10);
 // A cold restored picture may name the full field party, NPCs and effects at
 // once and can take over ten seconds; keep a separate finite host budget
-// without changing transition admission or executing extra Runs.
+// without changing transition holds or executing extra Runs.
 const RESTORED_PICTURE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long after its last frame showing the game picture the host still
 /// counts as showing it. Picture holds time out only while the game is on
@@ -64,12 +64,12 @@ const HOST_FRAME_GRACE: Duration = Duration::from_millis(250);
 /// Runs executed per iteration of the loop while [`PlayRequest::fast_forward`]
 /// is in force. One checkpoint interval: long enough that the unpaced span is
 /// bounded by the Runs and not by the loop, short enough that a transport
-/// command, a preparation completion and the first-picture admission are still
+/// command, a preparation completion and the first-picture hold are still
 /// applied within a few tens of milliseconds of arriving.
 const FAST_FORWARD_BATCH_RUNS: u64 = 120;
 
 /// Sample interactive field control between every Run, including catch-up.
-/// Keep every owed Run; only the number admitted per control boundary changes.
+/// Keep every owed Run; only the number run per control boundary changes.
 fn control_boundary_batch(field: bool, due: u64) -> u64 {
     if field { due.min(1) } else { due }
 }
@@ -345,7 +345,7 @@ pub struct SimulationStatus {
     ///
     /// Published synchronously by [`SimulationWorker::send`] before the worker
     /// can apply the command, so a paused window cannot go to sleep in the
-    /// enqueue/apply race. This is display scheduling evidence only; the
+    /// enqueue/apply race. This is for display scheduling only; the
     /// worker's private `step_budget` remains the sole execution input.
     pub step_target_runs: Option<u64>,
 
@@ -363,7 +363,7 @@ pub struct SimulationStatus {
     pub native_title_reset: Option<lycoris_engine::world::application_reset::TitleResetReceipt>,
     pub native_title_after_reset_prepared: bool,
     pub native_reset_display_masked: bool,
-    /// Source-qualified persistent state captured only when playback reaches a
+    /// Persistent state for this source, captured only when playback reaches a
     /// user-visible result boundary (pause, Stop, tick limit, or natural end).
     /// It is never fed back into the session automatically.
     pub session_result: Option<Arc<lycoris_engine::game_state::ReadySessionSeed>>,
@@ -390,11 +390,11 @@ pub struct SimulationStatus {
     pub parsed_clip_cache: Option<lycoris_engine::world::ParsedClipCacheStats>,
     pub particle_cache: Option<lycoris_engine::world::ParticleCacheStats>,
     /// Actual policy copied once from the created session, outside all Runs.
-    /// Retained after Stop for its report; cleared before any new start attempt.
+    /// Kept after Stop for its report; cleared before any new start attempt.
     /// Shared ownership keeps status polling from cloning its equipment vector.
     pub playback_policy: Option<Arc<PlaybackPolicy>>,
     pub preparation: PreparationFacts,
-    /// Map dependencies discovered by mode-1 entries admitted after startup.
+    /// Map dependencies discovered by mode-1 entries started after startup.
     /// Cumulative for this epoch so the asynchronous picture loader cannot miss
     /// an id between status polls.
     pub visual_map_ids: Vec<u32>,
@@ -402,8 +402,8 @@ pub struct SimulationStatus {
     pub preparation_pending: bool,
     /// First publication whose host picture must be painted before time resumes.
     pub first_picture_pending: Option<Tick>,
-    /// Exact worker-owned boundary, published with the pending hold. Numeric
-    /// ticks alone cannot authorize admission after an epoch change.
+    /// Exact worker epoch and tick, published with the pending hold. A numeric
+    /// tick alone cannot release the hold after an epoch change.
     pub first_picture_admission: Option<(u64, Tick)>,
     pub last_digest: String,
     /// The digest published at `PlayRequest::witness` during uninterrupted
@@ -597,9 +597,9 @@ impl Default for SimulationStatus {
 pub const LIVE_STATE_INTERVAL_TICKS: u64 = 6;
 
 const MAX_RUN_ROWS: usize = 32_768;
-/// Retained diagnostic lines.
+/// Diagnostic lines kept.
 const MAX_DIAGNOSTICS: usize = 256;
-/// Interpreter command-trace rows a worker-owned session retains. Worker
+/// Interpreter command-trace rows a worker-owned session keeps. Worker
 /// output never reads the trace; replay a saved state in the research harness
 /// for a command listing.
 pub(crate) const WORKER_COMMAND_TRACE_ENTRIES: usize = 0;
@@ -751,7 +751,7 @@ impl LensFlareCoverageSender {
     }
 }
 
-/// Asset admission is host preparation, never an engine trigger or script input.
+/// Asset loading is host preparation, never an engine trigger or script input.
 enum WorkerCommand {
     RetainTitleSound {
         reply: SyncSender<Result<Option<crate::bgm_bridge::RetainedTitleSound>, String>>,
@@ -836,7 +836,7 @@ enum WorkerCommand {
     },
 }
 
-/// Host admission, independent of engine/script policy. Callers without a
+/// How the host waits for the first picture, independent of engine/script policy. Callers without a
 /// presenter explicitly remain unobserved and cannot wait for a nonexistent UI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FirstPicturePolicy {
@@ -1245,7 +1245,7 @@ impl SimulationWorker {
         Ok(receiver)
     }
 
-    /// Republish the retained current picture without changing transport or
+    /// Republish the kept current picture without changing transport or
     /// executing a Run. Settings previews use this after retiring a GPU view.
     pub fn refresh_picture(&self) -> Result<Receiver<Result<(), String>>, TransportError> {
         let (reply, receiver) = sync_channel(1);
@@ -1446,7 +1446,8 @@ impl Drop for SimulationWorker {
 /// audio takes: nothing is published.
 #[derive(Clone, Debug, Default)]
 pub struct AudioAttachment {
-    /// Only a retained game title/menu lifecycle may translate legacy title records.
+    /// The kept title/menu sound service. When present, each Run's audio
+    /// records go to it instead of `sender`.
     pub(crate) retained_title_sound: Option<crate::bgm_bridge::RetainedTitleSound>,
     /// Takes one `TickSnapshot::audio` per Run.
     pub sender: Option<SessionPublicationSender>,
@@ -1482,7 +1483,7 @@ struct Worker {
     capture_hold_started: Option<Instant>,
     capture_holds_released: u64,
     capture_holds_expired: u64,
-    /// Last displayed-map identity admitted by the host.
+    /// Last displayed-map identity accepted by the host.
     displayed_map: Option<u32>,
     /// Exact first picture of a new displayed map, held before the next Run.
     awaiting_transition_picture: Option<(u64, Tick, TransitionPicture)>,
@@ -2316,7 +2317,7 @@ impl Worker {
                 u64::from(self.step_budget)
             } else if self.playing && unpaced > 0 {
                 // Bounded, so a transport command, a preparation completion and
-                // the first-picture admission are still applied promptly during
+                // the first-picture hold are still applied promptly during
                 // a span that may be thousands of Runs long.
                 unpaced.min(FAST_FORWARD_BATCH_RUNS)
             } else if self.playing {
@@ -2669,8 +2670,8 @@ impl Worker {
         if unpaced_run {
             self.fast_forward_runs = self.fast_forward_runs.saturating_add(1);
         }
-        // Publication is offered to the picture worker as a lease. The lease is
-        // taken from the session's own bounded history, so the picture worker
+        // Publication is offered to the picture worker as a held tick, taken
+        // from the session's own bounded history, so the picture worker
         // reads the very bytes the Run published, never a copy that could
         // diverge.
         let mut native_publication_failure = if ordered_video {
@@ -2844,9 +2845,9 @@ impl Worker {
             .is_some()
             .then(|| live_page_at(session, 0, tick))
             .flatten();
-        // Picture retention can refuse this Run while latest() still leases
+        // Picture history can refuse this Run while latest() still holds
         // an older picture. Audio must come from the Run itself: publishing
-        // that old lease repeats its batch and loses the new sound commands.
+        // that old tick repeats its batch and loses the new sound commands.
         let mut audio_refused = None;
         if let Some(order) = outcome.audio.camp_settings_opening_order {
             let caller_copy = outcome
@@ -2915,7 +2916,7 @@ impl Worker {
         // The capture hold. Arming it here — after the Run that produced the
         // tick published, before any further Run — is what makes the tick the
         // newest published one for as long as the host needs to paint it, so
-        // "the newest eligible picture" and "the picture that was asked for"
+        // "the newest due picture" and "the picture that was asked for"
         // are the same picture. It stops time; it does not touch the Run.
         let mut armed = false;
         let mut transition_picture = newly_opaque_fade.then_some(TransitionPicture::OpaqueFade);
@@ -2932,9 +2933,9 @@ impl Worker {
                 transition_picture = Some(TransitionPicture::DisplayedMap(map));
             }
         }
-        // Field/native playback retains every boundary in bounded FIFOs. Its
+        // Field/native playback keeps every boundary in bounded FIFOs. Its
         // picture worker settles each boundary's assets before publishing it,
-        // and a full mailbox stops Run before it can overwrite a predecessor.
+        // and a full mailbox stops Run before it can overwrite an earlier one.
         // Waiting for surface paint as well drains that pipeline at every fade
         // endpoint, queuing fixed-EE audio and delaying the following pictures.
         // Let those ordinary transitions use the existing ordered pipeline.
@@ -2995,8 +2996,8 @@ impl Worker {
             self.resync = true;
             armed = true;
         }
-        // **Both holds are published before the lease is offered.** The picture
-        // worker decides whether a tick is held the moment it takes that lease
+        // Both holds are published before the tick is offered. The picture
+        // worker decides whether a tick is held the moment it takes that tick
         // (`picture_worker::Picture::settle_held_picture`), and a hold written
         // into the shared status after the offer would be read too late: the
         // held tick's one and only picture would be prepared as if it were an
@@ -3016,8 +3017,8 @@ impl Worker {
                 status.transition_picture_pending = transition_picture_pending;
             });
         }
-        // Publish admitted map ids before offering the lease that may first
-        // display one of them. The picture thread can take the lease as soon as
+        // Publish accepted map ids before offering the tick that may first
+        // display one of them. The picture thread can take the tick as soon as
         // the mailbox offer returns, independently of the fuller status update below.
         self.update(|status| status.visual_map_ids.clone_from(&visual_map_ids));
         let mut superseded = 0u64;
@@ -3146,7 +3147,7 @@ impl Worker {
         }
         if let Some(message) = native_publication_failure {
             // A missing CPU boundary cannot be repaired by collecting a later
-            // picture: its old-bank Swap and retained Draw would be skipped.
+            // picture: its old-bank Swap and kept Draw would be skipped.
             self.playing = false;
             self.step_budget = 0;
             self.resync = true;
@@ -3297,7 +3298,8 @@ impl Worker {
                     && !self.native_title_admission_pending
                 {
                     // Reset1 waits for the genuine title host. An ordinary
-                    // resume cannot advance its completed cut without admission.
+                    // resume cannot advance its completed cut until the title host
+                    // takes it over.
                     self.playing = false;
                     return true;
                 }
@@ -3365,7 +3367,7 @@ impl Worker {
                 self.playing = false;
                 if self.settings_pending() && self.audio.control.is_some() {
                     // The Camp Config menu keeps its music: the bridge stays held
-                    // with no Hold barrier, so the IOP clock and the queued
+                    // with no Hold freeze, so the IOP clock and the queued
                     // lead continue into the music hold (no dropout at open).
                     self.mute_motor_publication();
                     if let Err(error) = self.update_bgm_host_activity() {
@@ -3941,7 +3943,7 @@ impl Worker {
                 self.first_picture_started = Some(Instant::now());
                 self.resync = true;
                 // Publish the hold before offering the exact picture so the
-                // picture worker preserves its one admission packet.
+                // picture worker keeps its one first-picture packet.
                 self.update(|status| status.first_picture_pending = Some(Tick(0)));
                 if let Err(error) = self.mailbox.offer(lease, epoch) {
                     self.finish_first_picture(
@@ -4019,7 +4021,7 @@ impl Worker {
             status.party = None;
             status.touch = None;
             status.native_battle_camera_mode = None;
-            // Keep the last session's policy as report evidence until start().
+            // Keep the last session's policy for the report until start().
             status.preparation_pending = false;
             status.visual_map_ids.clear();
             status.first_picture_pending = None;
@@ -4057,8 +4059,8 @@ impl Worker {
             .map_err(|error| format!("tick {} picture refresh was refused: {error:?}", tick.0))
     }
 
-    /// Snapshot the session at its current Run boundary. The export joins
-    /// music at a Save barrier; the next Play resumes it
+    /// Snapshot the session at its current Run boundary. The export freezes
+    /// music with a Save freeze; the next Play resumes it
     /// (`resume_bgm_after_export` through [`Worker::resume_bgm_host`]).
     fn capture_lycostate(&mut self, reply: SyncSender<Result<SessionSnapshot, String>>) {
         self.mute_motor_publication();
@@ -4451,12 +4453,12 @@ mod tests;
 #[path = "../tests/unit/simulation_worker/field_control_boundary_tests.rs"]
 mod field_control_boundary_tests;
 
-/// Bounded, verification-only evidence at an explicitly requested capture.
+/// Bounded, verification-only camera report at an explicitly requested capture.
 pub(crate) fn report_field_camera(world: &lycoris_engine::world::World, tick: u64) {
     if std::env::var_os("LYCORIS_PERSISTENT_CAPTURE").is_some()
         && let Some(seed) = &world.session_seed
     {
-        // Opt-in evidence at an already requested completed capture boundary.
+        // Opt-in report at an already requested completed capture boundary.
         // Never feeds state back into a Run or writes an ordinary save.
         let party = seed
             .state

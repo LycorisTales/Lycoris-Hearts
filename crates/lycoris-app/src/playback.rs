@@ -87,7 +87,7 @@ pub struct PlayRequest {
     pub world_clock_start_ticks: i32,
     /// Stop after this many Runs. `None` plays until no script slot is live.
     pub ticks: Option<u64>,
-    /// A tick whose published digest is retained during uninterrupted playback
+    /// A tick whose published digest is kept during uninterrupted playback
     /// ([`crate::simulation_worker::SimulationStatus::witness_digest`]), for a
     /// host that checks a replay of the same tick against it.
     pub witness: Option<u64>,
@@ -103,7 +103,7 @@ pub struct PlayRequest {
     /// Hold the session at this tick until the host says the picture of that
     /// tick was painted, then carry on.
     ///
-    /// Picture selection takes the newest eligible tick, so a targeted capture
+    /// Picture selection takes the newest due tick, so a targeted capture
     /// could otherwise be skipped when the presenter falls a frame behind.
     /// Holding makes the tick the newest published one; the wait is a host
     /// pause (no playback time accrues, no Run is dropped, added or
@@ -111,10 +111,10 @@ pub struct PlayRequest {
     /// failure. `None` for every session that captures nothing.
     pub capture_hold: Option<u64>,
     /// Ordered post-egui window captures. Each requested tick uses the same
-    /// exact-picture hold as `capture_hold`; empty for ordinary and legacy
-    /// single-capture runs.
+    /// exact-picture hold as `capture_hold`; empty for ordinary runs and runs
+    /// that capture only through `capture_hold`.
     pub window_capture_holds: Vec<u64>,
-    /// Paced Runs retained before each [`Self::window_capture_holds`] tick.
+    /// Paced Runs kept before each [`Self::window_capture_holds`] tick.
     /// `None` keeps the complete sequence paced.
     pub window_capture_fast_forward_lead: Option<u64>,
     /// Start an event a map's own trigger launches **on that map**, entered
@@ -273,7 +273,7 @@ fn startup_random(seed: u32, explicit_fast: Option<u32>) -> (EngineRandom, u32) 
 /// Discovery walks the entry script and every nested start it can resolve
 /// **statically**; it executes nothing and advances no RNG. Mode 1 resolves
 /// within the event file. Mode 3 conservatively visits every literal map
-/// candidate with a separate map-qualified script key; this does not predict
+/// operand, keying each script by its map; this does not predict
 /// the runtime displayed map. Starts requiring dynamic operands or live person
 /// records remain explicitly unresolved.
 pub fn start_session(
@@ -388,7 +388,7 @@ pub fn start_session_with_preparation(
     }
     // A complete discovery/prewarm is one preparation boundary. Validate its
     // original source revision before publishing any of the resulting caches,
-    // instead of enumerating every game file twice for each candidate map.
+    // instead of enumerating every game file twice for each possible map.
     let entry_map = (request.mode == 3)
         .then_some(request.starting_map)
         .flatten();
@@ -697,7 +697,7 @@ impl Default for PreparationFacts {
 /// stepping, plus the shutdown the owner needs to join the thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransportCommand {
-    /// Publish the prepared tick-zero picture for GPU admission, without a Run.
+    /// Publish the prepared tick-zero picture for GPU upload, without a Run.
     PrepareInitialPicture,
     /// Close audio publications at final Run completion. This runtime is
     /// terminal afterward and must be discarded instead of restarting.
@@ -723,7 +723,7 @@ pub enum TransportCommand {
     Step(u32),
 
     Window(lycoris_engine::message::WindowInput),
-    /// Physical controller snapshot delivered at a Run boundary and retained
+    /// Physical controller snapshot delivered at a Run boundary and recorded
     /// by the session's deterministic input replay.
     Pad(lycoris_engine::pad::Ps2PadState),
     /// GPU captured-image submission completed for this runtime epoch.
@@ -1028,7 +1028,7 @@ impl SelectionBasis {
     }
 }
 
-/// Chooses the newest eligible tick, from the audio timeline when one plays.
+/// Chooses the newest due tick, from the audio timeline when one plays.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PictureSelector {
     pub rate: TickRate,
@@ -1071,7 +1071,7 @@ impl PictureSelector {
     /// How long until [`Self::eligible`] would answer one tick later.
     ///
     /// The picture worker sleeps for this instead of a fixed poll interval, so
-    /// a tick's picture is prepared as soon as it is eligible rather than up to
+    /// a tick's picture is prepared as soon as it is due rather than up to
     /// a poll late, which can miss its vsync. This is arithmetic on the same
     /// two clocks [`Self::eligible`] reads and advances nothing: the caller may
     /// sleep less, never more. The audio basis counts in the timeline's own
@@ -1142,17 +1142,17 @@ pub enum MailboxRefusal {
     Full,
 }
 
-/// A bounded ring of published leases between the simulation worker and the
+/// A bounded ring of published ticks between the simulation worker and the
 /// picture worker.
 ///
 /// Capacity matches [`FRAME_BUFFER_SETS`]: there is no point holding more
-/// leases than there are frame-buffer sets to turn them into pictures. When it
-/// is full the viewer's **oldest** entry is superseded, never the newest — the
-/// rule is "the newest eligible picture", so an old lease is the one with no
-/// remaining value. A superseded lease is dropped, which releases the history
+/// ticks than there are frame-buffer sets to turn them into pictures. When it
+/// is full the viewer's oldest entry is superseded, never the newest — the
+/// rule is "the newest due picture", so an old tick is the one with no
+/// remaining value. A superseded tick is dropped, which releases the history
 /// entry for recycling; the snapshot itself remains in the session's bounded
-/// history and is still leasable by tick.
-/// Field playback requires ordered retention instead: a full
+/// history and can still be taken by tick.
+/// Field playback keeps every entry in order instead: a full
 /// mailbox refuses publication, and the simulation checks capacity before Run.
 pub struct SnapshotMailbox {
     inner: Mutex<MailboxState>,
@@ -1204,7 +1204,7 @@ impl SnapshotMailbox {
         }
     }
 
-    /// Publish one lease. Never blocks the simulation worker.
+    /// Publish one tick. Never blocks the simulation worker.
     pub fn offer(&self, lease: TickLease, epoch: u64) -> Result<(), MailboxRefusal> {
         let Ok(mut state) = self.inner.lock() else {
             return Err(MailboxRefusal::Closed);
@@ -1244,7 +1244,7 @@ impl SnapshotMailbox {
     }
 
     /// Check host identity under the same lock as removal. A worker that read
-    /// an old epoch must leave the first new-epoch lease available to its owner.
+    /// an old epoch must leave the first new-epoch tick for that epoch's worker.
     pub fn take_newest_in_epoch(&self, eligible: Tick, epoch: u64) -> Option<TickLease> {
         let mut state = self.inner.lock().ok()?;
         if state.epoch != epoch {
@@ -1269,11 +1269,11 @@ impl SnapshotMailbox {
             .iter()
             .rposition(|lease| lease.tick().0 <= eligible.0)
         else {
-            // Nothing at or before the eligible tick. When the mailbox is
-            // already at capacity this is starvation, not patience: the lease
+            // Nothing at or before the due tick. When the mailbox is
+            // already at capacity this is starvation, not patience: the tick
             // the selector wants was superseded before it was asked for, and
             // the next offer will supersede another. Counted so a report can
-            // say the eligibility lag exceeds the mailbox depth.
+            // say the due tick lags by more than the mailbox depth.
             if state.entries.len() >= self.capacity && !state.entries.is_empty() {
                 state.starved_full = state.starved_full.saturating_add(1);
             }
@@ -1292,11 +1292,11 @@ impl SnapshotMailbox {
     }
 
     /// Take one exact tick under the current host epoch, dropping only its
-    /// older predecessors.
+    /// older entries.
     ///
-    /// An explicit capture hold has stopped simulation at `tick`, so its lease
+    /// An explicit capture hold has stopped simulation at `tick`, so that tick
     /// must already be the newest offer. Equality keeps the capture exception
-    /// from consuming an older future-to-audio snapshot while the exact lease
+    /// from consuming an older future-to-audio snapshot while the exact tick
     /// is still in flight.
     pub fn take_exact_in_epoch(&self, tick: Tick, epoch: u64) -> Option<TickLease> {
         let mut state = self.inner.lock().ok()?;
@@ -1333,9 +1333,9 @@ impl SnapshotMailbox {
         lease
     }
 
-    /// The newest lease the mailbox holds, for the cadence probe only.
+    /// The newest tick the mailbox holds, for the cadence probe only.
     ///
-    /// Selection never reads this: "the newest eligible picture" is decided by
+    /// Selection never reads this: "the newest due picture" is decided by
     /// [`Self::take_newest_in_epoch`] against a clock, and a worker that
     /// looked at the newest *published* tick instead would be back on the wall
     /// clock under another name.
@@ -1393,7 +1393,7 @@ impl SnapshotMailbox {
         !state.entries.is_empty()
     }
 
-    /// Drop every queued lease of a retired generation and record the new one.
+    /// Drop every queued tick of a retired generation and record the new one.
     pub fn retire(&self, generation: SessionGeneration, epoch: u64) {
         let Ok(mut state) = self.inner.lock() else {
             return;
@@ -1439,7 +1439,7 @@ pub struct MailboxStats {
     pub offered: u64,
     pub taken: u64,
     pub superseded: u64,
-    /// Polls that found nothing eligible while the mailbox was full: the
+    /// Polls that found nothing due while the mailbox was full: the
     /// selector's tick lags the newest publication by more than the depth.
     pub starved_full: u64,
     pub closed: bool,
@@ -1525,7 +1525,7 @@ pub struct ScenePlacement {
     /// The model's wave modifier grids for this Run.
     pub waves: Vec<lycoris_engine::wave_modifier::WavePresentation>,
     /// Full actor programmable rate for non-mesh handler objects. Mesh alpha
-    /// already rides the pose; a retained shadow needs the same alpha once.
+    /// already rides the pose; a kept shadow needs the same alpha once.
     pub shadow_colour_rate: [f32; 4],
 
     pub bustup: Option<crate::scene_pass::BustupDraw>,
@@ -1535,7 +1535,7 @@ pub struct ScenePlacement {
 ///
 /// The prepared scene is **referenced**, not copied, and the reference is what
 /// keeps the loading service from evicting it: an entry a
-/// packet still holds has a strong count above one and is never a candidate.
+/// packet still holds has a strong count above one and is never evicted.
 ///
 /// The facts beside it are the ones a report states without touching the scene:
 /// which map, at which preparation revision, whether its terrain made it a
@@ -1544,7 +1544,7 @@ pub struct ScenePlacement {
 #[derive(Debug, Clone)]
 pub struct MapPlacement {
     pub object_registration: u64,
-    /// Renderer constructor flags captured when this retained map tree was constructed.
+    /// Renderer constructor flags captured when this kept map tree was constructed.
     /// Each renderer class applies its own post-construction persistence write.
     pub renderer_constructor_flags_59d: Option<u8>,
     pub object_alphas: Vec<(usize, f32)>,
@@ -1750,7 +1750,7 @@ pub struct FramePacket {
     pub diagnostics: Vec<String>,
 }
 
-/// One prepared list retained through the following paint. Its frame-buffer
+/// One prepared list kept through the following paint. Its frame-buffer
 /// set is returned even when a runtime retires before that Draw is submitted.
 pub(crate) struct RetainedPicture {
     pub packet: Option<FramePacket>,
@@ -2110,7 +2110,7 @@ impl LayoutTracker {
         self.replaced
     }
 
-    /// Share of observed pictures that kept their predecessor's generation.
+    /// Share of observed pictures that kept the previous picture's generation.
     /// `None` before the first observation, which is not a rate of zero.
     pub fn reuse_rate(&self) -> Option<f64> {
         let total = self.reused.checked_add(self.replaced)?;
@@ -2224,17 +2224,17 @@ struct CollectionClock {
     selector: PictureSelector,
 }
 
-/// The one explicitly held picture that may be admitted independently of the
+/// The one explicitly held picture that may be shown independently of the
 /// audio clock.
 ///
 /// [`crate::simulation_worker::Worker`] publishes the hold only after the Run
 /// has produced this tick and stops before executing another Run; the held
 /// tick must still be the simulation's current tick. A first-picture hold
-/// requires the worker's live epoch/tick receipt or a matching republished
+/// requires the worker's live epoch/tick confirmation or a matching republished
 /// boundary record, which breaks the circular wait (held audio cannot earn the
 /// next tick while the worker waits for this picture) without advancing the
-/// audio clock. An older receipt at the same numeric tick cannot authorize a
-/// new epoch. Transition endpoints keep the ordinary audio gate, so the fade
+/// audio clock. An older confirmation at the same numeric tick does not count
+/// for a new epoch. Transition endpoints keep the ordinary audio gate, so the fade
 /// pictures still due before them are not discarded.
 pub(crate) fn held_picture_admission_tick(
     status: &crate::simulation_worker::SimulationStatus,
@@ -2343,9 +2343,9 @@ impl PacketSlot {
     /// or poisoned lock, return ownership to the producer for retry/retirement.
     ///
     /// `due_at` is what makes preparing ahead safe. The picture worker prepares
-    /// the tick *after* the eligible one, so the packet is in this slot a whole
-    /// tick before any frame may show it; the deadline is the picture's own
-    /// eligibility, computed from the same audio position
+    /// the tick after the due one, so the packet is in this slot a whole
+    /// tick before any frame may show it; the deadline is when the picture
+    /// itself falls due, computed from the same audio position
     /// [`PictureSelector::eligible`] read, and [`Self::take`] hands nothing out
     /// before it. Outside an explicit current capture hold, no frame shows a
     /// tick the audio clock has not reached. The hold is the bounded exception:
@@ -2560,10 +2560,10 @@ impl PacketSlot {
     }
 
     /// Remove exactly the successor of the last painted tick for default-off
-    /// offscreen GPU preparation. It may be one tick beyond current audio
-    /// eligibility, but it is not displayable until
+    /// offscreen GPU preparation. It may be one tick beyond the tick the audio
+    /// has made due, but it is not displayable until
     /// [`Self::ahead_readiness`] returns [`AheadReadiness::Due`].
-    /// Paused playback and explicit first/capture holds retain the established
+    /// Paused playback and explicit first/capture holds keep the
     /// synchronous path.
     pub fn take_next_for_stage(&self, after: Option<(u64, Tick)>) -> Option<AheadPacket> {
         let clock = self.clock.as_ref()?;
@@ -2625,9 +2625,9 @@ impl PacketSlot {
         }
         let active_nanos = status.active_nanos;
         if held_picture_admission_tick(&status).is_some() {
-            // First-picture and post-egui capture holds stay on the existing
-            // synchronous exact path. It owns both the admission exception and
-            // the acknowledgement that releases the hold.
+            // First-picture and post-egui capture holds stay on the
+            // synchronous exact path. It handles both showing the held picture
+            // early and the acknowledgement that releases the hold.
             gate_miss::note(GateMiss::Restore);
             return AheadReadiness::Restore;
         }
@@ -2661,7 +2661,7 @@ impl PacketSlot {
     /// Return an ahead packet when offscreen preparation could not complete, so
     /// the ordinary canonical presenter remains the fallback.
     pub fn restore_ahead(&self, mut ahead: AheadPacket) {
-        // A presenter can outlive the runtime that originated this lease. A
+        // A presenter can outlive the runtime that produced this packet. A
         // replacement runtime has its own three-set pool; never insert or
         // recycle the old packet through that new pool.
         if !Arc::ptr_eq(&self.sets, &ahead.sets) {

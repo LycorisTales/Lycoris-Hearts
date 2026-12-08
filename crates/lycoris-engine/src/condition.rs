@@ -241,7 +241,7 @@ pub fn pack_control(seed: u8, byte3: u8) -> u8 {
     seed | 0x80 | ((byte3 >> 7) << 4) | ((byte3 >> 5) & 3)
 }
 
-/// What a condition evaluation decided, and on what evidence.
+/// What a condition evaluation decided, and from what data.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ConditionOutcome {
     pub result: bool,
@@ -281,7 +281,7 @@ pub struct ConditionContext<'a> {
 }
 
 /// Default for [`crate::world::PlaybackPolicy::unowned_condition_handler_result`].
-/// This is the port's reported continuation policy, never an engine state read.
+/// This is a reported continuation policy, never an engine state read.
 pub const DEFAULT_UNOWNED_HANDLER_RESULT: bool = false;
 
 pub fn check_condition(

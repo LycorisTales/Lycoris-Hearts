@@ -54,7 +54,7 @@ impl World {
         Ok(())
     }
 
-    /// Stage the pending bank's exact source before Sound. Its load admission
+    /// Stage the pending bank's exact source before Sound. Its load request
     /// still runs after music processing and before the room request.
     pub(crate) fn stage_map_sound_bank_load(&mut self) -> io::Result<()> {
         let Some(source) = self.audio.pending_map_bank else {
@@ -75,9 +75,9 @@ impl World {
         Ok(())
     }
 
-    /// The source receipt, followed by the sound Sync, publishes the bank
+    /// Delivery of the source, followed by the sound Sync, publishes the bank
     /// count and releases the pending load. Reset can have already released
-    /// an older load owner.
+    /// an older load.
     pub(crate) fn complete_map_sound_bank_load(&mut self) -> io::Result<()> {
         let Some(load) = self
             .audio

@@ -35,7 +35,7 @@ impl Vector3 {
 
 /// The posture the session publishes, in radians.
 ///
-/// The engine keeps a quaternion on the character; this port publishes the
+/// The original keeps a quaternion on the character; this code publishes the
 /// Euler triple the script writes and reads, because that is the form every
 /// scripted rotate command supplies. Yaw is measured from `+Z` toward `+X` and
 /// pitch is `atan2(-dy, ...)`, per the movement fixtures named in the module

@@ -1,4 +1,4 @@
-/// Validated decoded task image retained across watcher and checkpoint.
+/// Validated decoded task image kept across watcher and checkpoint.
 #[serde_with::serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TaskArtifact {
@@ -63,11 +63,11 @@ pub use field_game::FieldGame;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ApplicationTasks {
-    /// Set after a task registration plus source-backed owner startup.
-    /// A fresh World has no qualified application table.
+    /// Set after a task is registered and its loaded task has started.
+    /// A fresh World has no usable application table.
     pub installed: bool,
     pub records: [ProcessTask; 8],
-    /// Source images retained by the row that requested them.
+    /// Source images kept by the row that requested them.
     pub artifacts: [Option<TaskArtifact>; 8],
     pub paf_slot3_requested: bool,
     pub paf_slot3: Option<TaskPrimitive>,
@@ -78,7 +78,7 @@ pub struct ApplicationTasks {
     /// Bit 0 is the hero model-reload request of event command 0x20, consumed
     /// and cleared when the field game reloads the hero.
     pub flags_175: u8,
-    /// The battle fallback map of command 0x4C flag 8. Retained across ordinary map/Camp changes.
+    /// The battle fallback map of command 0x4C flag 8. Kept across ordinary map/Camp changes.
     pub battle_fallback_map: u16,
     /// The live game-mode tag.
     pub game_mode_tag: u16,
@@ -91,7 +91,7 @@ pub struct ApplicationTasks {
     pub stick_as_dpad: u8,
     /// A pending application flag that the parameter reset clears.
     pub pending_1ac: bool,
-    /// The parameter reset's retained main-loop tail state.
+    /// The parameter reset's main-loop tail state.
     pub reset: Option<super::application_reset::ApplicationReset>,
     /// Process task 2 (the field game): its step-5 state and the two lockout
     /// timers field control reads.
@@ -338,7 +338,7 @@ impl ApplicationTasks {
 
     /// Releases a physical row. Loaded overlays remain at status 8 until a new
     /// member of their overlay group or the parameter reset actually destroys
-    /// their retained source image.
+    /// their kept source image.
     pub fn release_process_task_slot(&mut self, index: usize) -> i32 {
         let Some(record) = self.records.get_mut(index) else {
             return -1;

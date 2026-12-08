@@ -77,7 +77,8 @@ fn wait_trigger(kind: u8, flags: u16, payload: u32) -> Vec<u32> {
 
 /// A three-track "package" the provider below samples: a root track that
 /// translates, a track that rotates, and a track driven only through a per-axis
-/// lane, so defect D007's separation is visible in every published pose.
+/// lane, so the per-axis lane staying separate from a whole position is
+/// visible in every published pose.
 use common::animation::{TRACK_NAMES, TRACKS};
 
 /// An asset provider that answers clip facts and poses from arithmetic rather
@@ -606,7 +607,7 @@ fn authored_stop_waits_for_walk_endpoint_and_restores() -> io::Result<()> {
         for _ in 0..3 {
             world.run_actors(&mut assets, 1.0)?;
         }
-        // Prove that this admitted fixture can still apply travel without
+        // Prove that this fixture can still apply travel without
         // moving the original arrival cut past any startup complement.
         let pre_arrival = WorldState::capture(&world);
         let pre_arrival_digest = world.seeded_digest("arrival-control".into());
@@ -1179,8 +1180,7 @@ fn the_published_pose_keeps_per_axis_lanes_apart_from_whole_positions() -> io::R
     assert_eq!(root.pose.position_axis, [None; 3]);
     assert!(head.pose.rotation.is_some());
     assert_eq!(head.pose.visibility, Some(1.0));
-    // The D007 separation: a lane, and no whole position that could have
-    // swallowed it.
+    // A per-axis lane, and no whole position that could have swallowed it.
     assert_eq!(lantern.pose.position, None);
     assert!(lantern.pose.position_axis[1].is_some());
     assert_eq!(lantern.pose.position_axis[0], None);

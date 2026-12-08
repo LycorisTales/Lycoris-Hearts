@@ -38,11 +38,11 @@ pub enum EntrySource {
     Npc,
     /// Both independently observed launch paths exist.
     MapTriggerAndNpc,
-    /// No retained field origin names a map, but the event's flag-8000 tester
+    /// No kept field origin names a map, but the event's flag-8000 tester
     /// block authors one. This is an explicit preview fallback.
     AuthoredPreview,
     /// The debug room directly launches this script on map 994. This source is
-    /// valid for debug preview only and never enters a normal-play candidate set.
+    /// valid for debug preview only and never enters the normal-play map set.
     DebugPreview,
 }
 
@@ -166,7 +166,7 @@ pub struct TriggerMapOrigin {
     pub flags_clear: Vec<u32>,
     /// More than one launch alternative exists on this map and their state
     /// requirements are not identical. Only requirements common to every
-    /// alternative are retained above.
+    /// alternative are kept above.
     pub context_ambiguous: bool,
     pub alternative_count: usize,
 }
@@ -341,7 +341,7 @@ pub fn authored_preview_pose(
     let end = script.payload().len();
     let mut bypassed_until = retail_start;
     // Prove that no earlier normal-play edge jumps around the selected preview
-    // gate and into or beyond the candidate prefix. The gate itself is the
+    // gate and into or beyond the checked prefix. The gate itself is the
     // one expected edge: flag 8000 clear lands exactly at `retail_start`.
     let mut offset = lycoris_formats::evd::ENTRY_OFFSET;
     while offset < retail_start {
@@ -459,7 +459,7 @@ pub fn authored_preview_pose(
                     }
                     // The first current-character position owns the setup
                     // slot. If it is not the narrow absolute snap above, do
-                    // not search through choreography for a later candidate.
+                    // not search through choreography for a later position.
                     return None;
                 }
                 _ => {}
@@ -493,7 +493,7 @@ pub fn own_map_path(payload: &[u8], decode_limit: usize, marker_limit: usize) ->
 }
 
 /// [`own_map_path`] restricted to the map the chain called this event's own.
-/// A dynamic source is retained conservatively because its runtime map may be
+/// A dynamic source is kept conservatively because its runtime map may be
 /// `own_map`; a literal different map is a later/alternate transition.
 #[must_use]
 pub fn own_map_source_path(
@@ -526,8 +526,8 @@ pub fn own_map_source_path(
 
 /// The map a direct field-origin row makes the session enter by default.
 ///
-/// The launch provenance is earlier than every event-body command, so the
-/// payload cannot veto it. For a multi-map event the checked-in candidate list
+/// The launch source comes before every event-body command, so the
+/// payload cannot veto it. For a multi-map event the checked-in `candidates` list
 /// is sorted and its first source-valid map is the documented preview default.
 /// An unresolved NPC row has no default.
 #[must_use]
@@ -535,8 +535,8 @@ pub fn entry_map(entry: &TriggerMapEntry) -> Option<u32> {
     entry.map.or_else(|| entry.candidates.first().copied())
 }
 
-/// A requested starting map is valid when it is one of the retained
-/// source-valid candidates and has its selected-map context in the same row.
+/// A requested starting map is valid when it is one of the kept
+/// source-valid `candidates` and has its selected-map context in the same row.
 pub fn entry_map_with_override(
     entry: &TriggerMapEntry,
     requested: Option<u32>,

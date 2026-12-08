@@ -147,7 +147,7 @@ const ROW: u64 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64;
 
 /// Each group copies the target, which holds the previous group's clear, then
 /// clears it to its own shade, as a snapshot capture precedes its draw. A
-/// pass boundary follows group four. The read-back holds every predecessor
+/// pass boundary follows group four. The read-back holds every earlier group
 /// only in recording order.
 fn record(
     device: &wgpu::Device,

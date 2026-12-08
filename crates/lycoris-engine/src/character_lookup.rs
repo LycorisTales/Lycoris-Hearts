@@ -64,7 +64,7 @@ pub fn empty_variant(
     while occupied[..count].contains(&candidate) {
         candidate = candidate.wrapping_add(1);
     }
-    // An overflowing candidate is masked without a report. Mask 0 thus
+    // An overflowing value is masked without a report. Mask 0 thus
     // returns `initial` exactly, and a wrapped collision reaches character
     // creation's duplicate fallback.
     if candidate & !mask != 0 {

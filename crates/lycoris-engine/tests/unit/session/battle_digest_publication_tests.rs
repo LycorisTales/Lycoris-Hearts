@@ -27,7 +27,7 @@ pub(crate) fn snapshot_for(world: &World, interpreter: &Interpreter) -> io::Resu
     };
     let options = SessionOptions::new(interpreter.flags.clone(), interpreter.random.clone());
     let mut session = PlaybackSession::start(prepared, Box::new(EmptyMapFixtureAssets), options)?;
-    // Publication observes the retained owners. It performs no Script/Actors/
+    // Publication only reads the stored world state. It performs no Script/Actors/
     // BattleMain Run and cannot manufacture a battle action or outcome.
     session.world = world.clone();
     session.interpreter = interpreter.clone();

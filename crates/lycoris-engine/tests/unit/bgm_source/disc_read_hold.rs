@@ -187,7 +187,7 @@ fn next_frame(step: &BgmSourceStep) -> u64 {
 #[test]
 fn a_disc_play_produces_nothing_until_its_first_read_completes() {
     let mut driver = Driver::new();
-    // steps[n - 1] is the wake at credit n; the Play is admitted at credit 1.
+    // steps[n - 1] is the wake at credit n; the Play is accepted at credit 1.
     let mut steps = vec![driver.start(false)];
     steps.extend(driver.run(H + 14));
     for n in 1..1 + H {

@@ -337,7 +337,7 @@ fn system_code_one_rebuilds_cdb_in_the_stored_video_mode() -> io::Result<()> {
     );
     assert!(state.plans[0].is_some_and(|plan| !plan.enabled && plan.generation == build + 1));
     assert!(state.plans[1].is_none());
-    // The host AA owner stays qualified in the new mode, and the persistence
+    // The game's own host AA stays enabled in the new mode, and the persistence
     // restart clears its flag for the next paint.
     assert!(state.source_qualified_host_aa());
     assert_eq!(state.persistence.map(|state| state.restarts), Some(1));

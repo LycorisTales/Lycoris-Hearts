@@ -129,10 +129,10 @@ impl PackingFiles {
             })
     }
 
-    /// Applies native admission order. `source_bytes` is the actual disk
+    /// Accepts loads in the game's order. `source_bytes` is the actual disk
     /// length, `None` when absent; zero length is also refused. The caller
     /// obtains that fact from a source or prepared cache, never a guessed
-    /// duration. The global memory-manager admission bit is an explicit input.
+    /// duration. The global memory-manager permission bit is an explicit input.
     pub fn load(
         &mut self,
         row: usize,
@@ -237,7 +237,7 @@ impl PackingFiles {
         }
     }
 
-    /// In row order, the source reads still owed. A completion is admitted
+    /// In row order, the source reads still owed. A completion is accepted
     /// only when its generation still names the same row request.
     pub fn pending(&self) -> impl Iterator<Item = (usize, u16, u32, u64)> + '_ {
         self.rows.iter().enumerate().filter_map(|(row, state)| {

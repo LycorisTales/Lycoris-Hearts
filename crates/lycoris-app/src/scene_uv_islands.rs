@@ -191,7 +191,7 @@ impl Islands {
     }
 }
 
-/// Starts a write: each retained instance's boxes are measured again, from
+/// Starts a write: each kept instance's boxes are measured again, from
 /// the UVs this write draws with, the first time the write asks for them.
 pub(super) fn begin_write(retained: &mut Retained) {
     for islands in retained.iter_mut().flatten() {

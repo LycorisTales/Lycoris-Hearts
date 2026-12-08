@@ -67,7 +67,7 @@ pub enum SessionState {
 }
 
 /// One outage, in full. Every field is a count or a position; none of it is a
-/// physical measurement, and none of it is silence this port added.
+/// physical measurement, and none of it is added silence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DeviceGap {
     pub cause: LossCause,
@@ -142,7 +142,7 @@ impl SessionTotals {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionConfig {
-    /// The timeline's own rate. 48000 for this port.
+    /// The timeline's own rate, 48000.
     pub timeline_rate: u32,
     /// Device rate to ask for; `None` takes the device default.
     pub requested_device_rate: Option<u32>,

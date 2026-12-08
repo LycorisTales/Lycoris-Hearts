@@ -49,7 +49,7 @@ impl EventAssets for RailSource {
         _phase_changes: bool,
     ) -> io::Result<()> {
         // It owns no WLD, ambient, flare or fog controllers; real map394
-        // environment admission belongs to the separate SourceAssets case.
+        // environment loading is tested by the separate SourceAssets case.
         Ok(())
     }
     fn prepared_background_rbad(
@@ -57,7 +57,7 @@ impl EventAssets for RailSource {
         _map: u32,
     ) -> io::Result<Option<crate::world::background_global::PreparedRbad>> {
         // This isolated lifecycle fixture deliberately has no member1. Real
-        // map394 content admission is checked by the SourceAssets cases.
+        // map394 content loading is checked by the SourceAssets cases.
         Ok(Some(crate::world::background_global::PreparedRbad::Absent))
     }
     fn camera_rail_table(&mut self, _map: Option<u32>) -> io::Result<Option<Arc<RailTable>>> {

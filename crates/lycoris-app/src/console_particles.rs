@@ -152,11 +152,11 @@ impl Memory {
 /// satisfy — a pool pointer that resolves, a capacity inside [`MAX_CAPACITY`],
 /// an `engine+0xAAC` no larger than that capacity, an alive bitmap with no bit
 /// set past the capacity, a finite draw matrix and finite live elements. A
-/// candidate that fails any of them is skipped rather than reported, because
+/// pool that fails any of them is skipped rather than reported, because
 /// the alternative is inventing elements out of unrelated heap.
 ///
 /// `engine+0xAAC` is deliberately **not** required to equal the popcount; the
-/// module note transcribes why the engine lets them differ.
+/// module note explains why the engine lets them differ.
 pub fn read_engines(memory: &Path) -> io::Result<Vec<ConsoleEngine>> {
     let bytes =
         std::fs::read(memory).map_err(|error| other(format!("{}: {error}", memory.display())))?;
@@ -176,7 +176,7 @@ pub fn read_engine_image(bytes: Vec<u8>) -> io::Result<Vec<ConsoleEngine>> {
         if !ENGINE_VTABLES.contains(&vtable) {
             continue;
         }
-        // A candidate that fails a structural check, or whose fields reach past
+        // An object that fails a structural check, or whose fields reach past
         // the image, is not a pool: it is skipped rather than read anyway.
         if let Ok(Some(engine)) = read_engine(&memory, address, vtable) {
             if engines.len() >= MAX_ENGINES {

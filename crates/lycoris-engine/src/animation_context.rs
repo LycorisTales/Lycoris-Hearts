@@ -22,7 +22,7 @@ impl AnimDatContext {
             },
             object_name: if copies.object_name && slot.defaults.status & 0x80 != 0 {
                 // Command23 calls strncpy(dst, src, 16), which pads after
-                // the first NUL even if the script data retained later raw bytes.
+                // the first NUL even if the script data kept later raw bytes.
                 let mut name = slot.defaults.object_name;
                 if let Some(end) = name.iter().position(|byte| *byte == 0) {
                     name[end..].fill(0);

@@ -136,7 +136,7 @@ fn revive(
             _ => continue,
         };
         // Fill/last-member paths consume no Random; partial mode 2 uses
-        // exactly one Random(n) plus a cyclic eligible scan.
+        // exactly one Random(n) plus a cyclic scan for a matching flag.
         set(group, wanted, flags, &mut random);
     }
 }
@@ -192,7 +192,7 @@ pub(crate) fn live(group: &Group, flags: &EventFlags) -> usize {
         .count()
 }
 /// Draw one index, then scan cyclically for a flag of the requested state.
-/// This is not uniform selection among eligible flags; preserving this bias
+/// This is not uniform selection among matching flags; preserving this bias
 /// and exactly one Random(n) draw per changed flag is intended.
 pub(crate) fn set(
     group: &Group,

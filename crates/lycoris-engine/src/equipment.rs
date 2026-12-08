@@ -121,8 +121,8 @@ pub fn update_personal_equipment(
 }
 
 /// Reflects the armour's model type. The item-zero query is a gate: its
-/// result is tested but does not replace the retained item index.
-/// The owner performs character abstraction/personal lookup only when writing.
+/// result is tested but does not replace the kept item index.
+/// The caller performs character abstraction/personal lookup only when writing.
 pub fn reflect_armor_model(
     table: Option<&lycoris_formats::item_parameters::ItemParameters<'_>>,
     item: u32,

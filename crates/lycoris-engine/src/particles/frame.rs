@@ -96,7 +96,7 @@ pub fn camera_rotation(current: [f32; 4], camera: [f32; 3], flags: u16) -> io::R
         euler[2] = -camera[2];
     }
     // PI is added whenever any axis was selected, including when the yaw is
-    // retained from the previous local quaternion.
+    // kept from the previous local quaternion.
     euler[1] = add(euler[1], PI);
     euler_quaternion(euler)
 }
@@ -222,8 +222,8 @@ fn normalization_reciprocal(square: f32) -> f32 {
     }
 }
 
-/// VU0 VSQRT / the micro RSQRT's root as the port models them:
-/// `crate::vu0::sqrt`, the root truncated toward zero.
+/// VU0 VSQRT / the micro RSQRT's root, modelled by `crate::vu0::sqrt`: the
+/// root truncated toward zero.
 fn vu_sqrt(value: f32) -> f32 {
     crate::vu0::sqrt(value)
 }

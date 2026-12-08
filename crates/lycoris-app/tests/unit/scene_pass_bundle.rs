@@ -96,9 +96,9 @@ impl BundleCache {
             }
             return;
         }
-        // A first observation uses the original path. Only a repeated exact
-        // command plan is admitted, avoiding bundle construction during churn.
-        // This is cache admission, not an engine tick or presentation policy.
+        // A first observation uses the ordinary path. Only a repeated exact
+        // command plan gets a bundle, avoiding bundle construction during churn.
+        // This is a cache rule, not an engine tick or presentation policy.
         let mut entries = self.spans[index]
             .take()
             .map_or_else(Vec::new, |cached| cached.draws);

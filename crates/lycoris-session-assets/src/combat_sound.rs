@@ -1,4 +1,4 @@
-//! Immutable sound-bank admission used by the scene's loading check (0x40).
+//! Immutable sound-bank loading used by the scene's loading check (0x40).
 use lycoris_audio::bank::SeBank;
 use lycoris_core::digest::Digest;
 use lycoris_engine::world::SoundBankAdmission;

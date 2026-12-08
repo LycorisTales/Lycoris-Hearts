@@ -171,7 +171,7 @@ impl World {
             assets,
             id,
         )?;
-        // A source without a model layout has no objects this port draws.
+        // A source without a model layout has no objects drawn here.
         let Some(model) = self
             .actors
             .get(id)

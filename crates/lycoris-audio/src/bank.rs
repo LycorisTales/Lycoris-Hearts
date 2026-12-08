@@ -71,8 +71,8 @@ pub struct SeBank {
     /// The bound body, saved once per allocation in a sound-driver snapshot.
     #[serde_as(as = "lycoris_core::snapshot::SharedBytes")]
     bytes: Arc<Vec<u8>>,
-    // The raw body is immutable between admission and vocal replacement.
-    // Retain its existing digest rather than rehash it at every source cut.
+    // The raw body does not change between loading and vocal replacement.
+    // Keep its digest rather than rehash it at every cut.
     bytes_sha256: [u8; 32],
     programs: Vec<BankProgram>,
     adpcm_offset: usize,
@@ -250,8 +250,8 @@ impl SeBankSet {
     pub fn new() -> Self {
         Self::default()
     }
-    /// Dialogue file incarnations retained solely for a tail do not become
-    /// program providers for a successor. Ordinary resident-bank search keeps
+    /// Dialogue file banks kept only for a sounding tail do not provide
+    /// programs to the next file. Ordinary resident-bank search keeps
     /// its existing load order.
     pub(crate) fn isolate_file_programs(&mut self) {
         self.file_programs_home_only = true;
@@ -380,7 +380,7 @@ impl SeBankSet {
     pub fn file_index(&self, source_bank: i32, alias: u32) -> Option<usize> {
         self.file_banks.get(&(source_bank, alias)).copied()
     }
-    /// Install a new file incarnation without replacing a live source. The
+    /// Install a new copy of a file bank without replacing one still in use. The
     /// caller collects only indexes no driver or mixer still references.
     pub(crate) fn insert_file_incarnation(
         &mut self,

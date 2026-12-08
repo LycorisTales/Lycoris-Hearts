@@ -128,7 +128,7 @@ impl PadState {
             self.window_repeat_held = held;
             self.window_repeat_delay = if held == 0 { 0 } else { INITIAL_DELAY };
             // Only the delay resets; the repeat phase survives a release or
-            // changed held mask until its next eligible countdown.
+            // changed held mask until its next countdown.
             return pressed;
         }
         if self.window_repeat_delay != 0 {

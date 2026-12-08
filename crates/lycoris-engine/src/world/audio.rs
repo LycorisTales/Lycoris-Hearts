@@ -246,7 +246,7 @@ pub struct AudioPublication {
     pub pause: InGameAudioPause,
     pub state: AudioState,
     /// `NativeCommitted` carries committed logical DMA output. The physical adapter
-    /// must not also dispatch these raw BGM request rows to its legacy decoder.
+    /// must not also dispatch these raw BGM request rows to its request decoder.
     pub bgm_dispatch: crate::bgm_service::BgmDispatch,
 }
 
@@ -422,7 +422,7 @@ pub enum Decoded {
     Truncated {
         opcode: u8,
     },
-    /// An opcode in the family with no transcribed layout.
+    /// An opcode in the family whose layout is not implemented.
     Unowned {
         opcode: u8,
     },
@@ -832,8 +832,8 @@ impl VoiceLength {
 /// device queues; every field here is a request-side
 /// or channel-side position, and none of them is a sample the device holds.
 /// Checkpoints clone positional emitter bindings along with channel state.
-/// One SE source request. The serial identifies its exact retained
-/// incarnation; completion of an older load cannot release a later wait.
+/// One SE source request. The serial identifies this exact request;
+/// completion of an older load cannot release a later wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SoundBankRequest {
     /// Resident banks1..7, map bank8, event SE selector9 (physical bank1).
@@ -862,8 +862,8 @@ pub struct SoundBankSource {
     pub sequence_count: Option<u32>,
 }
 
-/// The map's sound bank, member 9 of the map data. None at the provider boundary means no
-/// qualified answer; Absent is a proved missing Kods member, never a decode
+/// The map's sound bank, member 9 of the map data. None from the provider means no
+/// answer yet; Absent is a confirmed missing Kods member, never a decode
 /// failure. Only immutable metadata crosses into World.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MapSoundBank {
@@ -924,7 +924,7 @@ pub struct AudioState {
     pub prepared_battle_banks: [Option<SoundBankSource>; 7],
     pub prepared_event_bank: Option<SoundBankSource>,
     /// Attaching map data arms a map bank load only when none is pending.
-    /// The exact source receipt clears it; an absent later member preserves
+    /// Delivery of that exact source clears it; an absent later member preserves
     /// the currently loaded bank 8. The counter survives a sound reset.
     pub map_bank_serial: u64,
     pub pending_map_bank: Option<SoundBankSource>,
@@ -955,8 +955,8 @@ pub struct AudioState {
     /// bank's pause fade is still stopping it (a Play then is ignored).
     pub save_load_resume: Option<i32>,
     pub bgm: [BgmBankState; 3],
-    /// None is the explicit compatibility path for providers without source
-    /// qualification. Only this retained owner may answer wait13.
+    /// None is the explicit path for providers that do not supply checked
+    /// source data. Only this controller may answer wait13.
     pub native_bgm: Option<crate::bgm_control::BgmController>,
     /// Read-only title host input; never receives or executes commands.
     pub title_sound_observation: Option<TitleSoundObservation>,
@@ -964,8 +964,8 @@ pub struct AudioState {
     pub spatial: super::spatial_audio::State,
 }
 
-/// Script-visible EE manager fields read from the authoritative retained title
-/// sound service. This is a per-Run observation, never a command/controller owner.
+/// Script-visible EE manager fields read from the title sound service, which
+/// holds the real state. This is a per-Run reading and never issues commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TitleSoundObservation {
     pub sound_loading: bool,
@@ -1022,7 +1022,7 @@ impl AudioState {
             .chain(self.pending_event_bank)
     }
 
-    /// Supply the qualified immutable SE bank after the provider has checked
+    /// Supply the immutable SE bank after the provider has checked
     /// its disk-index source and sequence data outside the engine Run.
     pub fn admit_sound_bank(
         &mut self,
@@ -1248,7 +1248,7 @@ impl AudioState {
             }
         }
         // Leave the pre-existing idle audio digest unchanged. Once a bank
-        // participates, its complete readiness/source evidence is retained.
+        // participates, its complete readiness and source state is hashed.
         if self.sound_bank_loading()
             || self.prepared_event_bank.is_some()
             || self.prepared_battle_banks.iter().any(Option::is_some)

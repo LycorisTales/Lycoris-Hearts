@@ -53,7 +53,7 @@ pub struct ShortestCollisionPoint {
 }
 
 /// Every value an unattached handler's hit root is made from: its world
-/// matrix inputs and the retained runtime-root scale.
+/// matrix inputs and the stored runtime-root scale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct HitRootKey {
     world: [u32; 10],
@@ -999,7 +999,7 @@ impl World {
         self.battle_set_collision_area(actor, radius, angle)
     }
 
-    /// The prepared RTA owner is already admitted. Movement's begin callback
+    /// The prepared RTA owner is already loaded. Movement's begin callback
     /// invokes the same collision setter without another source read.
     pub(crate) fn battle_set_collision_area(
         &mut self,

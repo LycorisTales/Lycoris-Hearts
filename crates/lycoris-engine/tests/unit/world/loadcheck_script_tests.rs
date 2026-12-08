@@ -272,7 +272,7 @@ fn assert_replaced(
     assert!(!entry.animation.script.requires_stop_interpreter());
     assert_eq!(entry.shared_model_load, Some(0));
     // The current selector is released even on this replacement tail. The incoming
-    // Arc was retained before that release.
+    // Arc was kept before that release.
     assert!(
         world
             .model_resources

@@ -643,7 +643,7 @@ pub fn draw_friend_dictionary_pooled(
         .filter(|row| row.state != 0 && row.state != 0xfe)
         .count();
     // The book and completion art are pictures, not repeating textures: in
-    // Fit to window the sides are black (decision 8), in each one's band.
+    // Fit to window the sides are black, in each one's band.
     if state.phase == DictionaryPhase::Complete {
         if let Some(setup) = page.members.get(&726) {
             crate::camp_menu_draw::push_side_bars(items, art_priority(setup), &mut seq);

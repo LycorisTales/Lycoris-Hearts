@@ -37,8 +37,8 @@ impl BgmSourceFactory {
     }
     fn qualify(&mut self) -> io::Result<&work::QualifiedTables> {
         if self.tables.is_none() {
-            // Every selected kind and disk comes from the checked source row;
-            // the numeric music->disk relation is not the source authority.
+            // Every selected kind and disk comes from the checked source row,
+            // not from the numeric music->disk relation.
             for row in CATALOG.as_chunks::<4>().0 {
                 if row[0] != 0 || row[1] != 0 || u16::from_le_bytes([row[2], row[3]]) == 0 {
                     return Err(invalid(

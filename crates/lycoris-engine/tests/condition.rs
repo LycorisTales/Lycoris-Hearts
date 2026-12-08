@@ -182,7 +182,7 @@ fn a_substituted_zero_id_consumes_one_draw() -> std::io::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// The transcribed base table, 0x03..=0x13
+// The base table, 0x03..=0x13
 // ---------------------------------------------------------------------------
 
 /// A comparing base still runs the whole ladder: `pack_control` sets bit 7,

@@ -261,7 +261,7 @@ impl TrackPose {
     /// A digest that hashed only the written lanes could call "absent" and
     /// "sampled to exactly zero" the same state; this keeps them apart, and it
     /// keeps the per-axis lanes in their own slots rather than folded into the
-    /// whole position (defect D007).
+    /// whole position.
     pub fn lanes(self) -> [Option<f32>; TRACK_POSE_LANES] {
         let split3 = |value: Option<[f32; 3]>| match value {
             Some(value) => [Some(value[0]), Some(value[1]), Some(value[2])],
@@ -363,7 +363,7 @@ pub struct Overlay {
     pub lanes: usize,
     /// Source tracks whose sixteen-byte name could not be published. The
     /// growing pose bridge normally makes this zero; it remains part of the
-    /// report so a future model-qualified binding refusal cannot be silent.
+    /// report so a binding a model refuses is never silent.
     pub unbound_tracks: usize,
     /// Whole-position or whole-rotation channels refused because the
     /// destination row is the main clip's MoveBox proxy.
@@ -500,7 +500,7 @@ impl ActorPose {
         Ok(())
     }
 
-    /// Exact retained sample identity, including ordered sidecar writes.
+    /// Exact kept sample identity, including ordered sidecar writes.
     pub(crate) fn fold_sample_digest(&self, fold: &mut impl FnMut(u32)) {
         fold(u32::from(self.clip.is_some()));
         if let Some(clip) = self.clip {
@@ -1558,7 +1558,7 @@ pub struct PoseRequest<'a> {
     pub second_controller: bool,
 
     pub root_only_entries: Option<&'a [(usize, usize)]>,
-    /// Live retained hierarchy and exact controller targets for type26 frame fixup.
+    /// Live kept hierarchy and exact controller targets for type26 frame fixup.
     pub link_context: Option<(
         &'a PoseSnapshot,
         &'a crate::animation_colour::ModelColourState,
@@ -1566,7 +1566,7 @@ pub struct PoseRequest<'a> {
     )>,
 }
 
-/// A source-qualified sampled SAF channel whose live actor publication
+/// A sampled SAF channel from the source data whose live actor publication
 /// currently loses a write. The provider reports the actual sampled
 /// track; the animation driver applies the session's strict/preview policy.
 #[serde_with::serde_as]
@@ -1687,7 +1687,7 @@ pub enum AnimationDiagnostic {
         requested: u8,
     },
     /// The clip's root proxy could not be identified: no track carries a whole
-    /// position channel, or the package's root convention is not transcribed.
+    /// position channel, or the package's root convention is not implemented.
     RootProxyUnidentified {
         address: ClipAddress,
     },
@@ -2025,7 +2025,7 @@ pub struct BattlePendingTransition {
 pub struct ActorAnimation {
     /// Animation halt bits, independent of Character's global halt.
     pub halt_flags_90: u8,
-    /// Renderer constructor globals captured at actual model admission,
+    /// Renderer constructor globals captured when the model is actually loaded,
     /// before any attach callback can change them or colour facts arrive.
     pub renderer_constructors: Option<crate::animation_colour::RendererConstructors>,
     /// Exact set bytes captured at the load edge, independent of cache mode.
@@ -2042,7 +2042,7 @@ pub struct ActorAnimation {
     pub colours: Option<crate::animation_colour::ModelColourState>,
     /// Exact selected-model IDOM modifier fields applied by SAF controllers.
     pub modifiers: crate::animation_precreate::modifiers::ModifierRuntimeState,
-    /// Selected-model SPF texture animation objects, retained across switches.
+    /// Selected-model SPF texture animation objects, kept across switches.
     pub texture_modifiers: crate::animation_texture_modifier::TextureModifierRuntimeState,
     /// Selected RTA volume fields written through collision-target SAF entries.
     pub collision_fields: crate::animation_precreate::collision::CollisionRuntimeState,
@@ -2053,7 +2053,7 @@ pub struct ActorAnimation {
     pub field_lasting: Option<FieldLasting>,
     /// Immediate field request, preferred to lasting for one update.
     pub field_immediate: Option<(u8, FieldLasting)>,
-    /// Deferred field request retained across negative blend frames.
+    /// Deferred field request kept across negative blend frames.
     pub field_deferred: Option<(u8, FieldLasting)>,
     /// The start step's selected flag-4 stop, released by this Main's finish.
     pub field_pending_stop: Option<FieldStopTransition>,
@@ -2122,7 +2122,7 @@ pub struct ActorAnimation {
     stored_proxy_posture: Option<[f32; 4]>,
 
     root_switch_delta: Option<[f32; 3]>,
-    /// Raw Main stack rotation retained through transitions.
+    /// Raw Main stack rotation kept through transitions.
     root_switch_rotation: Option<[f32; 4]>,
     /// The track index the root proxy was found at.
     root_track: Option<usize>,
@@ -2174,7 +2174,7 @@ impl ActorAnimation {
             .is_some_and(|model| model.main_tracks.is_none() || model.main_entries.is_none())
     }
 
-    /// Transform with the same retained object posture used by final differ
+    /// Transform with the same kept object posture used by final differ
     /// reflection. Field collision queries and final application must agree.
     pub(crate) fn world_root_delta(&self) -> [f32; 3] {
         if self.root_delta_world_space {
@@ -2212,7 +2212,7 @@ impl ActorAnimation {
                     && entry.interface == crate::animation_colour::ControllerInterface::Present
             });
         }
-        // Legacy providers without controller metadata expose only the
+        // Providers without controller metadata expose only the
         // canonical root identities discovered in ClipFacts.
         is_motion_proxy_track(track, self.root_track, self.root_rotation_track)
     }
@@ -2423,7 +2423,7 @@ impl AnimationDriver {
 /// Bounds the animation stage puts on its own reporting memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AnimationLimits {
-    /// Diagnostics retained before the stage starts counting drops.
+    /// Diagnostics kept before the stage starts counting drops.
     pub diagnostics: usize,
     /// Track rows published per actor per tick. A package with more tracks
     /// still animates in full; the publication is truncated and the count says
@@ -3438,7 +3438,7 @@ impl AnimationDriver {
         }
     }
 
-    /// Admitted main clock prefix, before private callbacks or publication.
+    /// Advance the main clock, before private callbacks or publication.
     pub(crate) fn advance_actor_clock(
         &mut self,
         actors: &mut ActorStore,
@@ -3573,7 +3573,7 @@ impl AnimationDriver {
 
     /// Finish callback and ring selection precede the private stop script in
     /// the main pass. The interpreter-aware World bridges that cleanup before
-    /// committing the incoming controller, with the outgoing sample retained.
+    /// committing the incoming controller, with the outgoing sample kept.
     pub(crate) fn prepare_actor_transition(
         &mut self,
         actors: &mut ActorStore,
@@ -3627,7 +3627,7 @@ impl AnimationDriver {
         }
         // The ring is reread AFTER the virtual callback. The tick state selects
         // that callback independently of the loop state and the queue's
-        // replacement eligibility.
+        // replacement check.
         let Some(actor) = actors.get_mut(id) else {
             return Ok(None);
         };
@@ -4123,8 +4123,8 @@ impl AnimationDriver {
         Ok(())
     }
 
-    /// Qualified source-less provider compatibility. Shared actors run the
-    /// attachment tail synchronously and never enter this path.
+    /// Attach the sub animation for an actor without a shared model. Shared
+    /// actors run the attachment tail synchronously and never enter this path.
     fn attach_sub_animation(
         &mut self,
         actors: &mut ActorStore,
@@ -5564,7 +5564,7 @@ impl AnimationDriver {
             return;
         };
         // Only the live handler and differ bit are checked; the surrounding
-        // manager captured visibility/halt admission.
+        // manager already checked visibility and halt.
         let applies = actor.render.differential_motion && actor.data_attached;
         let delta = actor.animation.root_delta;
         if applies && delta != [0.0; 3] {
@@ -5845,7 +5845,7 @@ mod live_speed_tests;
 #[path = "../tests/unit/animation_driver/differ_control_tests.rs"]
 mod differ_control_tests;
 
-/// Outgoing sample retained before callbacks can mutate controller identity.
+/// Outgoing sample kept before callbacks can mutate controller identity.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 struct OutgoingRoot {
     translation: Option<[f32; 3]>,
@@ -5863,7 +5863,7 @@ fn fold_rotation(left: Option<[f32; 4]>, right: Option<[f32; 4]>) -> Option<[f32
     }
 }
 
-/// Marker bounds and outgoing motion retained across callbacks.
+/// Marker bounds and outgoing motion kept across callbacks.
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct MainMarkerPhase {
     pub previous: f32,

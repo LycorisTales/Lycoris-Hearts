@@ -119,8 +119,8 @@ impl ObiNodes {
     }
 }
 
-/// One bar, as the paint list and the prepared geometry describe it. Evidence,
-/// not a draw input: the draw input is the ordinary posed scene build.
+/// One bar, as the paint list and the prepared geometry describe it. For
+/// inspection, not a draw input: the draw input is the ordinary posed scene build.
 #[derive(Debug, Clone)]
 pub struct ObiBarFacts {
     /// `obi_Top` or `obi_Under`.

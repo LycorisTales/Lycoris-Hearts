@@ -1,4 +1,4 @@
-//! Consecutive strip indices. Winding resets for each strip; degenerates retained.
+//! Consecutive strip indices. Winding resets for each strip; degenerates kept.
 use std::io;
 pub fn triangles(
     lengths: &[u32],

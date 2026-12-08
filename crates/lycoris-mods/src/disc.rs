@@ -81,7 +81,7 @@ fn with_step(target: &Target, step: Step) -> io::Result<Target> {
 
 /// Apply `edit` to what `target` holds in `view` and rebuild around it. A
 /// one-block SLZ chain is edited decoded and stored back as a stored block,
-/// never compressed by the port.
+/// never recompressed.
 fn apply_edit(
     view: &dyn AssetSource,
     target: &Target,

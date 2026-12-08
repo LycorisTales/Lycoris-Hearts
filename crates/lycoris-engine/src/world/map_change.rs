@@ -166,7 +166,7 @@ pub(crate) fn setting_map_with_init_suppressed(
     setting_map_with_random(world, assets, argument, suppress_init, None)
 }
 
-/// Main attachment creates slot 0's tree (its object admission and flare
+/// Main attachment creates slot 0's tree (its object registration and flare
 /// draws) before it hands slot 4 to the SAF controller setup. A SAF that
 /// creates no controllers makes it return -1, and map setting and map change
 /// delete the slot, tree and flares with it. True when that happened here; the
@@ -231,9 +231,9 @@ pub(crate) fn setting_map_with_random(
         return Ok(-4);
     }
 
-    // Main attachment creates the SSF object tree; a retained status 0x2000
+    // Main attachment creates the SSF object tree; a kept status 0x2000
     // also recreates its tree. Raw-load status 4 has not registered objects
-    // yet. Publish this admission before attachment callbacks can admit
+    // yet. Publish this registration before attachment callbacks can register
     // characters or frame filters.
     if new_tree {
         world.map.object_visibility.clear_writes();

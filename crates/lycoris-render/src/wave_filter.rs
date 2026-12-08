@@ -54,7 +54,7 @@ pub struct ProjectedVertex {
     pub source_gs: [f32; 3],
     /// GS XYZ after the VU0 filter perspective's FTOI4, expressed in pixels/depth.
     pub destination_gs: [f32; 3],
-    /// Coordinates normalized to the AA image retained by the app. The GS's
+    /// Coordinates normalized to the AA image kept by the app. The GS's
     /// allocated texture padding is represented separately by capture sampling.
     pub uv: [f32; 2],
     pub rejected: bool,

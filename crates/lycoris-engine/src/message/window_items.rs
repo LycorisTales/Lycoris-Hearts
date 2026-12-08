@@ -75,7 +75,7 @@ impl CampItemsChild {
             phase: ItemsPhase::Active,
             hand: Default::default(),
         };
-        // Resolve every displayed item parameter at admission. A corrupt or
+        // Resolve every displayed item parameter when the window opens. A corrupt or
         // absent source record is an explicit error, never a blank item page.
         child.visible_rows(inventory, table)?;
         Ok(child)

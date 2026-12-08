@@ -12,7 +12,7 @@ use crate::{
 };
 use egui::{Color32, Ui};
 
-/// Two bounded files beside game settings keep remote audio evidence available
+/// Two bounded files beside game settings keep movie audio diagnostics available
 /// without a terminal. Diagnostic I/O never changes playback state.
 fn movie_diagnostic(message: String) {
     use std::{fs, io::Write, sync::OnceLock};
@@ -414,9 +414,8 @@ fn movie_strips(frame: [u32; 2], law: MovieFrameLaw) -> Vec<MovieStrip> {
 /// How the movie picture is being shown.
 ///
 /// The movie has two hosts — its own workspace and an event's fullscreen
-/// viewing — and the two used to disagree about both questions below, which is
-/// how a script movie ended up uncentred with a diagnostic line printed inside
-/// the picture. There is now one answer, decided by the host and passed in.
+/// viewing. Both questions below have one answer, decided by the host and
+/// passed in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MovieViewMode {
     /// The aspect setting that owns the picture: the Movies workspace's own
@@ -569,7 +568,7 @@ impl MovieBridge {
         &self,
         request: lycoris_engine::movie::MovieRequestRecord,
     ) -> Result<(), String> {
-        // Announce before publishing so surface admission cannot miss a
+        // Announce before publishing so the surface check cannot miss a
         // queued movie takeover while the host has not yet polled its UI.
         self.0.pending_requests.fetch_add(1, Ordering::Release);
         self.0.requests_tx.try_send(request).map_err(|error| {
@@ -828,11 +827,10 @@ pub struct MovieWorkspace {
     /// The endpoint the movie's audio was actually routed to. A movie that
     /// claims the shared output while the event route already holds it
     /// inherits that endpoint, and an endpoint that could not be opened is a
-    /// silent modelled sink. Nothing said so before: the claim's answer was
-    /// discarded, so "no audio" looked identical to working audio in every
-    /// counter the report printed.
+    /// silent modelled sink. Kept so the report can tell "no audio" from
+    /// working audio.
     audio_endpoint: Option<crate::media_output::MediaEndpoint>,
-    /// The movie clock this pass's picture eligibility is read from. See
+    /// The movie clock that decides which pictures are due this pass. See
     /// [`MovieClockFilter`].
     clock_filter: MovieClockFilter,
     /// The manager row, signed placement and latched widescreen bit for the
@@ -1400,7 +1398,7 @@ impl MovieWorkspace {
         // Decoder EOF does not end the physical audio clock. Continue normal
         // clock selection while PCM drains; only pictures beyond the final
         // audio sample need the authored-rate EOF extension.
-        // Which pictures the movie clock has already made eligible, decided
+        // Which pictures the movie clock has already made due, decided
         // once for this pass. Pictures are selected against consumed audio,
         // never against the host's own frame rate.
         let sequence = status.sequence;
@@ -2800,7 +2798,7 @@ impl MovieClockFilter {
     }
 
     /// Track `observed` (the endpoint's consumed sample) at `now` and return
-    /// the position picture eligibility is decided from.
+    /// the position that decides which pictures are due.
     fn sample(&mut self, now: Instant, observed: f64, rate: f64, tolerance: f64) -> f64 {
         let elapsed = self
             .last

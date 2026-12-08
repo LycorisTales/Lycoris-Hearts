@@ -567,7 +567,7 @@ impl WaveFilterPass {
                         compilation_options: Default::default(),
                         targets: &[Some(wgpu::ColorTargetState {
                             format: crate::scene_pass::COLOUR_FORMAT,
-                            // FrameFilter ALPHA table0x00356A20 entry2=0x44. RGB is
+                            // FrameFilter ALPHA register value 0x44. RGB is
                             // premultiplied in shader; GS writes source alpha directly.
                             blend: (alpha_only == 0).then_some(wgpu::BlendState {
                                 color: wgpu::BlendComponent {

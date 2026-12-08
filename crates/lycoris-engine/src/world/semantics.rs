@@ -271,8 +271,8 @@ impl World {
             // after its frames-0 index 3 write and before the timed index 3
             // write. Unanswered RCAD facts cannot prove either null branch,
             // including for actors hidden or halted before the later option
-            // stage. A retained nonnull row, known absence, and the rotate arm
-            // need no such source admission.
+            // stage. A stored nonnull row, a known absence, and the rotate arm
+            // need no such source check.
             let checks_option = matches!(command.opcode, 0x33 | 0x34)
                 || (command.opcode == 0x2d
                     && command
@@ -1019,7 +1019,7 @@ impl World {
                 }
                 Effect::Call(call) => {
                     // SC20 returns immediately after a refused data-centre
-                    // load; already admitted owners remain retained.
+                    // load; owners already loaded are kept.
                     let stop_on_refusal = opcode == 0x20
                         && matches!(
                             &call,
@@ -2350,7 +2350,7 @@ impl World {
                         set,
                     );
                 }
-                // Detach the old set before admission of its replacement.
+                // Detach the old set before its replacement is set up.
                 if previous != 0 {
                     self.detach_local_animation_slots_with_scripts(
                         assets,
@@ -4337,8 +4337,8 @@ impl World {
         Ok(applied)
     }
 
-    /// Reports a qualified consumer, including its unchanged-value and
-    /// empty-selection early-outs. It does not report whether a value changed.
+    /// Returns whether the request was handled, counting its unchanged-value
+    /// and empty-selection early-outs as handled. It does not report whether a value changed.
     pub(super) fn apply_auto_rate(
         &mut self,
         assets: &mut dyn EventAssets,

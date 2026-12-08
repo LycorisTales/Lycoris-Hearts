@@ -281,8 +281,8 @@ fn prepared_technique_names_use_only_the_admitted_archive() -> io::Result<()> {
     let archive = TechniqueArchive::load(&source)?;
     let reads = source.reads.get();
     let revisions = source.revisions.get();
-    // Source availability is deliberately revoked after admission. Successful
-    // selection must use retained bytes, including SLZ decoding of the RMF.
+    // The source files are removed after loading on purpose. Successful
+    // selection must use the kept bytes, including SLZ decoding of the RMF.
     source.files.clear();
     for _ in 0..3 {
         assert_eq!(

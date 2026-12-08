@@ -80,7 +80,7 @@ fn battle_attack_count(
     };
     let count = match host.world.battle.plugins.get(&character.actor)?.ids[3] {
         // The base parameter's getters both return zero, including when
-        // another retained parameter object owns nonzero counters.
+        // another kept parameter object holds nonzero counters.
         0x400 => 0,
         // The standard and shot parameters read their own counters.
         0x401 | 0x402 => {
@@ -103,7 +103,7 @@ fn battle_attack_count(
 
 /// A caller with no script data (exit rows, RMF Jump). Script abstraction
 /// reads no script data for 9900..9949 or for the unused numbers that give
-/// (0, 0); the other arms read near-null memory and keep the port's stand-ins.
+/// (0, 0); the other arms read near-null memory and keep the stand-in values used here.
 fn resolve(world: &World, number: u32, variant: u32) -> Option<(u32, u32)> {
     // 9963..9969 and numbers above 9971 resolve to (0, 0).
     if matches!(number, 9963..=9969 | 9972..) {
@@ -199,7 +199,7 @@ fn identity_with_slot(
     slots: &ConditionSlots<'_>,
 ) -> Option<BaseResult> {
     // An unwritten variant slot is passed; abstraction fills it only for the
-    // forms that carry one, and the port starts it at zero.
+    // forms that carry one, and it starts at zero here.
     let (number, variant) = resolve_with_slot(host, word0 & 0xffff, 0, slots)?;
     identity_resolved(host.world, number, variant, (word0 >> 24) as u8)
 }
@@ -455,8 +455,8 @@ fn pad_buttons(
         flag(pad::BUTTON_CONFIG_FLAG_B),
     );
 
-    // The fade test ORs every fade slot, the battle-in fade included, as the
-    // port's own `any_fade_working` does.
+    // The fade test ORs every fade slot, the battle-in fade included, as
+    // `any_fade_working` does.
     let fade_running = world
         .dissolve
         .as_ref()

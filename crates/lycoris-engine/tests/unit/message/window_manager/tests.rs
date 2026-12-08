@@ -111,7 +111,7 @@ fn camp_load_parameter_reaches_live_field_window19() -> std::io::Result<()> {
         manager.save_load_snapshot().unwrap().model.mode(),
         Mode::Load
     );
-    // Changing the operation after catalog admission is still refused.
+    // Changing the operation after the catalog is accepted is still refused.
     assert!(!manager.send(
         1,
         19,

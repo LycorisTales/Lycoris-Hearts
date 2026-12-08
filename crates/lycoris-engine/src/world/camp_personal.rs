@@ -199,8 +199,8 @@ pub fn admitted_attack_slots(
     let mut slots = [15; 5];
     let mut total = 0i64;
     if let Some(ids) = configured {
-        // Admission keeps a cumulative requested prefix, while the used-AP
-        // display sums only admitted slots.
+        // Accepting a slot checks the cumulative requested prefix, while the
+        // used-AP display sums only accepted slots.
         let mut requested = 0i64;
         for (row, id) in ids.into_iter().enumerate() {
             if id == 15 {
@@ -384,7 +384,7 @@ impl CampPersonalPresentation {
 impl World {
     /// Uses the same source item table and party_roster_entry stat formulas
     /// as the existing party information window. Missing records remain
-    /// errors at the admitted personal child, never zero-filled fake stats.
+    /// errors at the open personal child, never zero-filled fake stats.
     pub fn camp_personal_presentation(&self) -> io::Result<Option<CampPersonalPresentation>> {
         let Some(child) = self.game_mode.menu.status_personal else {
             return Ok(None);

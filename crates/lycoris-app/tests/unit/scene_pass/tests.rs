@@ -207,7 +207,7 @@ fn lighting_composes_renderer_rates_and_extra_alpha_once() -> io::Result<()> {
     Ok(())
 }
 
-/// A colour-lane rewrite gives a retained shadow the rate the full write
+/// A colour-lane rewrite gives a kept shadow the rate the full write
 /// gives it, so a shadow node faded to zero stays hidden.
 #[test]
 fn a_colour_lane_rewrite_keeps_a_faded_shadow_faded() -> io::Result<()> {
@@ -826,7 +826,7 @@ fn a_placement_writes_nothing_when_its_page_and_its_root_are_unchanged() {
 /// The licence a colour-lane rewrite runs under, stated as one test.
 ///
 /// `same_geometry` must be true exactly when the positions, UVs, flag
-/// words, paint list and shadow corners of the retained build are the ones
+/// words, paint list and shadow corners of the kept build are the ones
 /// this picture draws — that is, for a moved light rate or a moved colour
 /// half of the pose, and for nothing else. If it were ever true across a
 /// moved geometry lane, [`shade_only_content`] would leave last picture's

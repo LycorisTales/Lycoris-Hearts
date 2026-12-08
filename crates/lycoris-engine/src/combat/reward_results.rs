@@ -90,7 +90,7 @@ pub struct ResultInventoryRow {
 }
 
 /// The results window's inventory rows: inventory order kept, the special bank
-/// left out, and unavailable rows retained so cursor layout keeps the source indices.
+/// left out, and unavailable rows kept so cursor layout keeps the source indices.
 pub fn result_inventory_rows(
     inventory: &PersonalInventory,
     table: &ItemParameters<'_>,

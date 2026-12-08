@@ -1,4 +1,5 @@
-//! Qualified structural Alpha path. Scene boundaries and legacy non-Alpha draws stay owned by ScenePass.
+//! Self-tested structural Alpha path. Scene boundaries and ordinary non-Alpha
+//! draws stay with ScenePass.
 use super::*;
 use crate::pass_timing::TimedPasses;
 #[path = "scene_ordered_alpha_gpu.rs"]
@@ -21,8 +22,8 @@ struct Triangle {
 /// collect, blend and commit passes and dispatches) and clears, writes and
 /// reads four RGBA16F mask lanes per region sample, plus its source arena
 /// twice. A layered pass costs a pass break and a destination snapshot of
-/// its layer's footprint. On a GTX 970 (DX12, 720p 4x) a few screen-sized
-/// triangles cost 3.4 ms layered against 17.6 ms ordered.
+/// its layer's footprint. At 720p 4x a few screen-sized triangles cost about
+/// five times as much ordered as layered.
 ///
 /// Each pass also costs the CPU, which bounds a busy battle first (pass begin
 /// and end, the snapshot copy and their barriers); [`PASS_CPU_BYTES`] charges
@@ -31,9 +32,8 @@ const ORDERED_BATCH_BYTES: u64 = 64 << 20;
 const ORDERED_SAMPLE_BYTES: u64 = 128;
 const LAYERED_PASS_BYTES: u64 = 1 << 20;
 const LAYERED_SAMPLE_BYTES: u64 = 8;
-/// One pass's CPU cost as memory traffic: 58 us at the GTX 970's roughly
-/// 200 GB/s. A layer is one pass; an ordered batch is four (initialise,
-/// collect, blend, commit).
+/// One pass's CPU cost as memory traffic: about 58 us at 200 GB/s. A layer is
+/// one pass; an ordered batch is four (initialise, collect, blend, commit).
 const PASS_CPU_BYTES: u64 = 11 << 20;
 const ORDERED_BATCH_PASSES: u64 = 4;
 /// Tile-based GPUs (Metal) load and store the whole colour and depth target
@@ -86,7 +86,7 @@ pub(super) struct OrderedAlpha {
     /// source arena.
     fallback_flags: usize,
     fallback_footprint: usize,
-    /// `LYCORIS_ORDERED_ALPHA_ROUTE=ordered` keeps every admitted run on
+    /// `LYCORIS_ORDERED_ALPHA_ROUTE=ordered` keeps every accepted run on
     /// this engine, for measuring against the cost choice.
     always_ordered: bool,
     /// Metal: pass breaks cost whole-target loads and stores.
@@ -153,7 +153,7 @@ impl OrderedAlpha {
     }
 
     /// All decisions and allocations precede the first clear/capture. Returning
-    /// false therefore means the caller may safely execute its whole legacy call.
+    /// false therefore means the caller may safely execute its whole ordinary call.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn encode(
         &mut self,
@@ -209,7 +209,7 @@ impl OrderedAlpha {
         if let Err(error) = preparation {
             // No encoder commands or attachment writes have happened. Release
             // every prepared binding and the possibly invalid target generation
-            // before the caller executes its complete legacy colour call.
+            // before the caller executes its complete ordinary colour call.
             drop(units);
             self.gpu = None;
             self.owner.revoke();
@@ -617,7 +617,7 @@ fn validate_target_region(target: &SceneColourTarget<'_>, size: [u32; 2]) -> io:
     if let Some(viewport) = target.viewport {
         gpu::validate_rect(viewport, size)?;
     }
-    // Empty scissors are left to the unchanged legacy path before planning.
+    // Empty scissors are left to the ordinary path before planning.
     if let Some([x, y, width, height]) = target.scissor {
         if x.checked_add(width).is_none_or(|end| end > size[0])
             || y.checked_add(height).is_none_or(|end| end > size[1])
@@ -756,8 +756,8 @@ fn plan(
 ) -> io::Result<Vec<Unit>> {
     let mut result = Vec::new();
     let mut pending = Vec::new();
-    // Add records admitted after the pending span's last Alpha triangle, with
-    // the triangles each contributed. A flush returns them to legacy.
+    // Add records taken in after the pending span's last Alpha triangle, with
+    // the triangles each contributed. A flush returns them to the ordinary path.
     let mut trailing: Vec<(ScenePassRange, usize)> = Vec::new();
     for (partition, range) in ranges.iter().enumerate() {
         let units = if range.indices.is_some() {
@@ -787,7 +787,7 @@ fn plan(
         };
         for unit in units {
             if unit.indices.is_some() {
-                // Prevalidate legacy ranges too. No late invalid range may be
+                // Prevalidate ordinary ranges too. No late invalid range may be
                 // discovered after a preceding Alpha span or clear is recorded.
                 scene.range_triangle_draw(&state.draws, &unit)?;
             }
@@ -835,7 +835,7 @@ fn plan(
                 continue;
             }
             // A DATE record tests the destination alpha, which the ordered
-            // batch does not model. It stays legacy, where its triangles take
+            // batch does not model. It stays on the ordinary path, where its triangles take
             // layered snapshots.
             let blend = match selected {
                 [(item, _, count)] if *count != 0 => scene
@@ -931,8 +931,8 @@ fn plan(
                         break;
                     }
                     // A large or uncertain primitive alone cannot fit. Decide
-                    // the exact legacy boundary now, before any target write;
-                    // other small footprints at this resolution remain eligible.
+                    // the exact ordinary-path boundary now, before any target write;
+                    // other small footprints at this resolution can still be batched.
                     flush_run(
                         &mut result,
                         &mut pending,
@@ -965,7 +965,7 @@ fn plan(
                     staged.push(triangle);
                 } else {
                     pending.push(triangle);
-                    // A later Alpha triangle now follows the admitted Adds.
+                    // A later Alpha triangle now follows the taken-in Adds.
                     trailing.clear();
                 }
             }
@@ -998,7 +998,7 @@ fn plan(
 }
 
 /// Close the pending span. Add records after its last Alpha triangle were
-/// admitted only to bridge to a later Alpha record; none came, so they return
+/// taken in only to bridge to a later Alpha record; none came, so they return
 /// to the ordinary path in their original order.
 fn flush_run(
     units: &mut Vec<Unit>,
@@ -1016,7 +1016,7 @@ fn flush_run(
     Ok(())
 }
 
-/// FBA is flat per primitive. Certify only identical final retained flag bytes
+/// FBA is flat per primitive. Certify only identical final kept flag bytes
 /// across all three actual submitted indices, using exact package ownership.
 /// Late Fresnel/UV uploads clone these bytes and change only UV/alpha, not flags
 /// or positions. Particles use the expanded bytes uploaded for this camera,
@@ -1174,7 +1174,7 @@ fn record(
             }
         }
         // The descriptor uses this exact conservative coverage function with
-        // the same camera/viewport and final retained positions. Its two-pixel
+        // the same camera/viewport and final kept positions. Its two-pixel
         // padding includes every covered pixel/sample; no shader OOB discard
         // or narrowed per-triangle scissor is used to conceal a bad bound.
         pass.draw_indexed(

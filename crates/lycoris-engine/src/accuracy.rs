@@ -1,4 +1,4 @@
-//! Execution qualification, separate from opcode routing and visit counters.
+//! Whether a command's behaviour is implemented, separate from opcode routing and visit counters.
 use std::{fmt, io};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]

@@ -860,7 +860,7 @@ mod clips_and_banks {
         assert_eq!(&bank[..2048], &source.0[&189][..2048]);
         let blocks = slz::decode_chain(&bank[2048..], 1 << 20, 4)?;
         assert_eq!(blocks, vec![b"a new FIS page".to_vec()]);
-        // Stored (mode 0), never compressed by the port.
+        // Stored (mode 0), never recompressed.
         assert_eq!(slz::Header::parse(&bank[2048..])?.mode, 0);
         Ok(())
     }

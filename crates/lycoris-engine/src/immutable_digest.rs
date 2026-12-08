@@ -24,7 +24,7 @@ impl ImmutableDigestCache {
         {
             return *digest;
         }
-        // Weak ownership prevents address reuse while a row is retained and
+        // Weak ownership prevents address reuse while a row is kept and
         // makes Arc::make_mut detach before a formerly cached allocation changes.
         // No pointer identity or cache state contributes to the content digest.
         if self.entries.len() >= MAX_ENTRIES {

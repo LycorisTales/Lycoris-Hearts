@@ -131,7 +131,7 @@ impl crate::motors::MotorTransport for NativeMotors {
                 })?;
                 let written = unsafe { WriteFile(hid.handle, Some(&report), None, None) };
                 if let Err(e) = written {
-                    // A removed pad or a lost handle reopens on the next admission.
+                    // A removed pad or a lost handle reopens on the next write.
                     self.hid = None;
                     return Err(InputError(format!(
                         "selected controller HID output write failed: {e}"

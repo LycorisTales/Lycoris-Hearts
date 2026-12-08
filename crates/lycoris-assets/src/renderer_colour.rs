@@ -1,4 +1,4 @@
-//! Retained renderer colour and automatic transparency.
+//! Stored renderer colour and automatic transparency.
 use std::io;
 
 #[derive(Debug, Clone, Copy, PartialEq)]

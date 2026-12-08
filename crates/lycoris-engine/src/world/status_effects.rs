@@ -1,5 +1,5 @@
-//! Field ailment state ownership: dispatch, start, per-frame run and finish.
-//! Battle admission is checked at World boundaries.
+//! Field ailment state: dispatch, start, per-frame run and finish.
+//! Whether an ailment may run in battle is checked by the World callers.
 use super::{
     World,
     special_effects::{CharacterEffects, SpecialEffectCollection, SpecialEffectElement},
@@ -37,7 +37,7 @@ impl SpecialEffectCollection {
         id: u32,
         value: u32,
     ) -> io::Result<()> {
-        // The category table sends categories 0 and 0xB through battle admission.
+        // The category table sends categories 0 and 0xB through the battle check.
         if matches!(id >> 12, 0 | 11) {
             return Err(io::Error::other("P24 status category is battle-only"));
         }

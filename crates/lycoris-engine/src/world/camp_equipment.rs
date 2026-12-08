@@ -766,7 +766,7 @@ impl World {
                         continue;
                     };
                     // The status difference temporarily removes the old effect
-                    // and installs the candidate. Isolate this preview
+                    // and installs the previewed one. Isolate this preview
                     // so even HP clamping/element-list churn cannot leak to play.
                     let mut host =
                         super::equipment_effects::FieldEffectHost::new(random.as_deref_mut(), None);
@@ -1537,7 +1537,7 @@ impl World {
                     y: position[1],
                     z: position[2],
                 });
-            // The retained character quaternion survives model detachment.
+            // The stored character quaternion survives model detachment.
             self.precreate_animation_with_scripts(assets, interpreter.as_deref_mut(), id, 0, 1)?;
             if self.actors.get(id).is_none() {
                 return Err(crate::accuracy::UnsupportedBehavior::new(

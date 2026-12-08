@@ -49,8 +49,8 @@ pub struct Diagnostic {
     pub message: String,
 }
 
-/// Switches that change which records exist. Both are D004 exposure: their
-/// values decide the record set, so a comparison must state them.
+/// Switches that change which records exist. Their values decide the record
+/// set, so a comparison must state them.
 #[derive(Debug, Clone, Copy)]
 pub struct BuildOptions {
     /// The object array's creation order for this model.
@@ -58,7 +58,7 @@ pub struct BuildOptions {
 
     pub include_shadow: bool,
     /// Keep meshes whose every record is blended. A viewer convenience with no
-    /// engine counterpart; the legacy default is on and so is this one.
+    /// engine counterpart; it defaults to on.
     pub include_effects: bool,
 
     pub specified_camera: Option<bool>,
@@ -645,7 +645,7 @@ fn local_binding(reference: [u32; 2], entries: &[texture::Entry<'_>]) -> Texture
     }
 }
 
-/// VU q8.y from the active draw header, retained across geometry records that
+/// VU q8.y from the active draw header, kept across geometry records that
 /// do not upload a new state block. Before the first binding the external
 /// state is unresolved and the conservative colour-rate selector is zero.
 fn bound_shading_models(

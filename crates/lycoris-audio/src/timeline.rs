@@ -401,7 +401,7 @@ impl AudioTimeline {
         self.native_bgm.as_ref().map(NativeBgmConsumer::inspection)
     }
 
-    /// Scalar delivery evidence without building the full semantic inspection.
+    /// Scalar delivery counts without building the full inspection.
     pub fn bgm_consumer_probe(&self) -> Option<crate::bgm_output::BgmConsumerProbe> {
         self.native_bgm.as_ref().map(NativeBgmConsumer::probe)
     }
@@ -419,9 +419,9 @@ impl AudioTimeline {
             .is_none_or(|consumer| consumer.render_ready(self.frames_in_next_tick()))
     }
 
-    /// Retained ordinary controls whose EE tick has not rendered. Driver PCM
+    /// Kept ordinary controls whose EE tick has not rendered. Driver PCM
     /// may need another publication before that tick renders; counting the
-    /// actual queues bounds that extra admission independently of PCM.
+    /// actual queues bounds those extra publications independently of PCM.
     pub(crate) fn pending_ordinary_items(&self) -> usize {
         self.tick_states
             .len()
@@ -862,7 +862,7 @@ impl AudioTimeline {
     /// Continue at `tick` with no history: restore `pristine` (a checkpoint
     /// taken before this timeline rendered or scheduled anything), move the
     /// clock to `tick`'s first sample without rendering the ticks before it,
-    /// and, for a `native_bgm` owner restored at its cut, install a
+    /// and, for a sound service restored at its cut (`native_bgm`), install a
     /// consumer that resumes after that cut. Cumulative diagnostics are kept;
     /// schedules start empty.
     pub(crate) fn restart_from_snapshot(

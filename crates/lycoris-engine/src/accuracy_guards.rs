@@ -71,8 +71,8 @@ pub fn command_gap_in_world(
         let _ = command.operands.first()?;
         if command.argument >> 4 == 2 && world.global_visual.native_dimensions().is_some() {
             // The command forwards flags/duration to the battle-in owner.
-            // Display dimensions are admitted by main-loop source
-            // proof; an unqualified provider keeps the catalogue gap.
+            // Display dimensions come from the main loop; without them the
+            // catalogue gap stays.
             return None;
         }
         // Preset F reads fade slot 0's endpoint through
@@ -81,9 +81,9 @@ pub fn command_gap_in_world(
     if command.opcode == 0x41 && !world.persons.initialized {
         return None;
     }
-    // These catalogue rows describe candidate effects. Their admission
-    // depends on state this boundary cannot prove; defer until that owner can
-    // distinguish a successful write from an early return.
+    // These catalogue rows describe possible effects. Whether they apply
+    // depends on state this check cannot see; defer until the handler can
+    // tell a successful write from an early return.
     if command.opcode == 0x1f {
         return None;
     }

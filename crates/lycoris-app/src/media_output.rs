@@ -549,9 +549,9 @@ struct Shared {
     core: Mutex<Core>,
     selector: AtomicU64,
     next_event_token: AtomicU64,
-    /// The host menu's own output, retained across Settings sessions. Opening
-    /// a fresh physical stream per visit stalled the caller's live stream on
-    /// some endpoints (virtual cables) until its fixed-EE delivery overflowed.
+    /// The host menu's own output, kept across Settings sessions. Opening
+    /// a fresh physical stream per visit stalls the caller's live stream on
+    /// some endpoints (virtual cables) until its fixed-EE delivery overflows.
     menu: Mutex<Option<Arc<Shared>>>,
 }
 
@@ -1094,7 +1094,7 @@ impl MediaOutputClient {
     }
 
     /// True only after the ordered completion marker reached the endpoint and
-    /// its predicted final-sample fence has passed.
+    /// its predicted final sample has played.
     pub fn movie_drained(&self, epoch: u64) -> io::Result<bool> {
         let shared = self.shared()?;
         let mut core = lock_core(shared)?;

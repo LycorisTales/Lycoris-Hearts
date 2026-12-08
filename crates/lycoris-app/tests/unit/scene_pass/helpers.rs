@@ -36,8 +36,8 @@ impl SceneDrawRun {
     }
 }
 
-/// One pending run, with no collection/allocation. None is an explicit barrier
-/// (zero count, shadow-only item or end of span), not permission to look across.
+/// One pending run, with no collection/allocation. None explicitly ends the run
+/// (zero count, shadow-only item or end of span); runs never merge across it.
 #[derive(Default)]
 struct SceneDrawRuns(Option<SceneDrawRun>);
 

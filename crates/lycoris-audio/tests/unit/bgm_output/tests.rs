@@ -4,8 +4,8 @@ use lycoris_engine::bgm_source::{BgmBoundary, BgmBoundaryKind};
 use lycoris_formats::sac::{pcm_window::OutputMarker, work};
 use std::sync::Arc;
 
-// These are transport fixtures. Disc source/table qualification and decoder
-// PCM have separate source-owner tests; this adapter must never decode them.
+// These are transport fixtures. Disc data, tables and decoder PCM have
+// separate sound service tests; this adapter must never decode them.
 pub(crate) fn span(
     _attachment: u64,
     service_serial: u64,
@@ -236,7 +236,7 @@ fn mono_speaker_mode_folds_the_music_block_to_its_mean() -> io::Result<()> {
     Ok(())
 }
 
-// This is a transport fixture, not a disc source qualification witness.
+// This is a transport fixture, not real disc data.
 pub(crate) fn sound_batch(
     attachment: u64,
     serial: u64,
@@ -274,9 +274,9 @@ pub(crate) fn sound_batch(
     value
 }
 
-// The contract's rebind after a physical overrun: a newer epoch resumes at
-// the producer's cut, the qualified sound lane stays enabled and continues
-// from that credit, and the stalled epoch's PCM and gap are gone.
+// Rebind after an overrun: a newer connection resumes at the producer's cut,
+// the sound lane stays enabled and continues from that credit, and the
+// stalled connection's PCM and gap are gone.
 #[test]
 fn rebind_after_an_overrun_resumes_sound_at_the_producer_cut() -> io::Result<()> {
     let mut consumer = NativeBgmConsumer::new(1, 48_000)?;

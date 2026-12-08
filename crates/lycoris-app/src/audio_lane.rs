@@ -11,7 +11,7 @@ use std::io;
 
 /// Timeline frames one submitted block holds: exactly one 60 Hz tick at 48 kHz.
 pub const BLOCK_FRAMES: usize = 800;
-/// Per-frame clock samples retained. 32,768 covers nine minutes at 60 Hz.
+/// Per-frame clock samples kept. 32,768 covers nine minutes at 60 Hz.
 const MAX_SAMPLES: usize = 32_768;
 
 /// Speaker mode: Mono, Stereo or the game's own SE headphone pan law.
@@ -702,7 +702,7 @@ pub struct AudioLane {
     notes: Vec<String>,
     samples: Vec<AudioSample>,
     picture_samples: Vec<PictureAudioSample>,
-    /// The finished service report, once the worker has been joined.
+    /// The finished service report, once the worker has stopped.
     report: Option<ServiceReport>,
     /// Shared with every [`ServiceTimeline`] this lane hands out.
     picture_lead: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -897,8 +897,8 @@ impl AudioLane {
     }
 
     #[must_use]
-    /// True once a service was started, and still true after it has been
-    /// joined: the run *had* audio, whatever the worker is doing now.
+    /// True once a service was started, and still true after it has
+    /// stopped: the run had audio, whatever the worker is doing now.
     pub fn attached(&self) -> bool {
         self.report.is_some() || self.service.is_some()
     }
@@ -1005,7 +1005,7 @@ impl AudioLane {
         Ok(true)
     }
 
-    /// Title/menu records use the retained title owner when this lane came from Reset.
+    /// Title/menu records go to the kept title sound service when this lane came from Reset.
     pub(crate) fn publish_title_sound(
         &self,
         publication: &lycoris_engine::world::audio::AudioPublication,
@@ -1196,8 +1196,8 @@ impl AudioLane {
         self.report.as_ref()
     }
 
-    /// Natural EOF has reached the endpoint's predicted final-sample fence,
-    /// or the service failed (the final report retains the error).
+    /// Natural EOF has reached the endpoint's predicted final sample,
+    /// or the service failed (the final report keeps the error).
     #[must_use]
     pub fn is_drained(&self) -> bool {
         self.service.as_ref().is_none_or(|service| {
@@ -1248,7 +1248,7 @@ impl AudioLane {
 
     /// The counters an inspector shows every painted frame.
     ///
-    /// [`Self::status`] clones every retained clock sample — up to 32,768 rows
+    /// [`Self::status`] clones every kept clock sample — up to 32,768 rows
     /// — because a report reads it once; a live panel must not, so this reads
     /// the service's own atomics and nothing else.
     #[must_use]

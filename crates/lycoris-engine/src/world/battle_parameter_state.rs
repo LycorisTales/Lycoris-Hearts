@@ -320,9 +320,9 @@ impl World {
             }
         }
         if let Some(parameters) = &state.parameters {
-            // Shared consumers, recovery, or growth can update the retained
-            // status while its owning plugin is inactive. Its actual fields
-            // remain authoritative over an older portable getter snapshot.
+            // Shared readers, recovery, or growth can update the stored
+            // status while its plugin is inactive. Its actual fields win
+            // over an older getter snapshot.
             state.view.hp = if selected == 0x401 {
                 parameters.hp()
             } else {

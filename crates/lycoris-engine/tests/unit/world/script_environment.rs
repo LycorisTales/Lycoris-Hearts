@@ -149,7 +149,7 @@ fn environment_camera_push_parks_active_controllers_and_restores_their_phase() -
     assert!(!world.camera_system.system.is_movement_waiting());
     assert!(!world.camera_system.system.is_suspended());
     world.camera_system.system.run(&TickInput::default())?;
-    // A repeated push does not replace the original retained object.
+    // A repeated push does not replace the original stored object.
     world.script_environment_command(command(false, 0x80, 0))?;
     world.script_environment_command(command(true, 0x80, 0))?;
     assert_eq!(world.camera_system, parked);

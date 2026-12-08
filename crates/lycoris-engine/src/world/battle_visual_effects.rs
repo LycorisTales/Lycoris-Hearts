@@ -1,4 +1,4 @@
-//! Battle character effects over the source model, retained hierarchy and
+//! Battle character effects over the source model, its stored hierarchy and
 //! Life owners. There is no effect completion clock.
 use super::*;
 use crate::{
@@ -1081,7 +1081,7 @@ impl World {
 
     /// Effect creation uses a fresh ordinary actor, not a shared-resource clone
     /// and not a battle shell. The battle base always uses model 1; selectors
-    /// here also serve the other qualified field-effect creation callers.
+    /// here also serve the other field-effect creation callers.
     pub(crate) fn battle_make_visual_effect_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -1133,7 +1133,7 @@ impl World {
                 return Ok(false);
             }
             // Attaching asks for developed model pointers immediately.
-            // An admitted read is not equivalent to a ready model.
+            // An accepted read is not the same as a ready model.
             let key = crate::model_resources::Key {
                 character: number as u16,
                 selector: u16::from(model_selector),
@@ -1675,8 +1675,8 @@ impl World {
         leader: ActorId,
         members: [Option<ActorId>; 4],
     ) -> io::Result<Option<u32>> {
-        // These strings and ordering rows are already retained from the
-        // battle tables. Run never loads a research constant/file.
+        // These strings and ordering rows are already loaded from the
+        // battle tables. Run never loads a constant or file itself.
         let native = self
             .battle
             .tables

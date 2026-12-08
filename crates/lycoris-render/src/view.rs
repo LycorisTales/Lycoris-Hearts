@@ -520,7 +520,7 @@ impl GameCamera {
     }
 
     /// The `EngineFrustum` policy for this camera: the resolved near plane,
-    /// both side bands with no legacy guard band, and the scissor depth
+    /// both side bands with no extra guard band, and the scissor depth
     /// `scale_x * field_274`. Near Z lies above far Z on every camera, so a
     /// screen Z above that depth's is a depth between the eye and it.
     #[must_use]
@@ -773,8 +773,9 @@ pub fn ordinary_sub_camera(dimensions: [u16; 2]) -> io::Result<GameCamera> {
 
 /// How a viewer presents the anamorphic framebuffer.
 ///
-/// Only [`Self::Display`] has engine standing, and even that is screenshot
-/// evidence rather than instructions (see [`DisplayMode::display_aspect`]).
+/// Only [`Self::Display`] matches what the engine shows, and even that is
+/// measured from screenshots rather than read from code (see
+/// [`DisplayMode::display_aspect`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Presentation {
     /// The picture as it reaches the output canvas: 4:3 or 16:9.
@@ -819,9 +820,9 @@ pub fn letterbox_viewport(width: u32, height: u32, aspect: f32) -> io::Result<[u
 
 // Runtime camera output for each tick.
 
-// The engine's camera runtime transcribes the same constants from the same
-// instructions; a divergence would mean one of the two was edited without the
-// other, so it is a compile error rather than a runtime surprise.
+// The engine's camera runtime defines the same constants; a divergence would
+// mean one of the two was edited without the other, so it is a compile error
+// rather than a runtime surprise.
 const _: () = assert!(
     ASPECT_FOUR_THIRDS.to_bits() == lycoris_engine::camera_runtime::ASPECT_FOUR_THIRDS.to_bits()
 );

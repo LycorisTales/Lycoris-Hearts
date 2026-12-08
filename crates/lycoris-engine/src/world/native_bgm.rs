@@ -5,8 +5,8 @@ use crate::bgm_control::{BgmInfo, BgmOrigin, BgmRequest};
 
 impl World {
     /// The config writer changes the saved two-bit choice and sends the output
-    /// mode through the same sound-command ledger as SE requests. The credited
-    /// Csm wake refreshes keyed voices; this call advances no audio.
+    /// mode through the same sound-command queue as SE requests. The sound
+    /// driver's next wake refreshes playing voices; this call advances no audio.
     pub(crate) fn set_sound_output(&mut self, mode: u8) -> std::io::Result<()> {
         let mode = mode & 3;
         let order = u32::try_from(self.audio_requests.len())
@@ -238,7 +238,7 @@ impl super::audio::AudioState {
 }
 
 impl crate::bgm_control::BgmController {
-    /// Common request mapping for World and the retained title sound owner.
+    /// Common request mapping for World and the title sound service.
     /// A file sound (bank below 0, a voice included) is read for
     /// `file_read_runs` before it plays.
     pub fn request_audio(

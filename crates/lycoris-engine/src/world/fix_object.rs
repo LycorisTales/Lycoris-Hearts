@@ -243,7 +243,7 @@ impl FixObject {
         Ok(())
     }
 
-    /// Hash every retained field.
+    /// Hash every stored field.
     pub fn fold_digest(&self, fold: &mut dyn FnMut(u32)) {
         for value in self.saved_position.into_iter().chain(self.saved_rotation) {
             fold(value.to_bits());
@@ -656,7 +656,7 @@ impl World {
     }
 
     /// The per-character walk for stage lists without the game's own walk, with
-    /// the 0x70000000 admission that walk captures per character.
+    /// the 0x70000000 check that walk makes per character.
     pub(super) fn fix_object_stage(
         &mut self,
         assets: &mut dyn EventAssets,

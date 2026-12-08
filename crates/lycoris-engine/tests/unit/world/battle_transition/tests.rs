@@ -160,7 +160,7 @@ fn preparation_starts_combat_only_after_an_accepted_request() {
     assert!(!request.alternate);
     assert!(world.apply_battle_transition(origin, &command(0x0a, 6)));
     // A second request while the battle owns the scene takes the mode
-    // change's rejection path; it cannot replace the live receipt or roster.
+    // change's rejection path; it cannot replace the live request or roster.
     assert_eq!(world.battle_transition.sequence, 1);
     assert_eq!(world.field_transition_flags.last(), Some(&(0, false)));
     assert!(

@@ -1,5 +1,5 @@
-//! Model and animation admission, and model development.
-//! Source I/O remains explicit; this owns counters, placeholders and decoded buffers.
+//! Model and animation loading, and model development.
+//! Source I/O remains explicit; this holds counters, placeholders and decoded buffers.
 use crate::{
     character_files::SourceSpan,
     model_development::{
@@ -28,7 +28,7 @@ pub trait Locator {
     fn locate(&mut self, character: u16, kind: u8, list: u16) -> io::Result<Option<Source>>;
 }
 /// Production source-index/packing bridge. The session prepares metadata before
-/// admission; direct bytes are completed at the host I/O boundary afterward.
+/// loading; direct bytes are completed at the host I/O boundary afterward.
 pub struct SourceLocator<'a> {
     pub assets: &'a mut dyn crate::world::EventAssets,
     pub packing: &'a crate::world::packing_files::PackingFiles,
@@ -124,7 +124,7 @@ impl ModelResources {
     pub fn set_fast(&mut self, fast: bool) {
         self.fast = fast;
     }
-    /// Uses the retained fast-run bit that field/map producers set.
+    /// Uses the kept fast-run bit that field/map producers set.
     pub fn run(&mut self, locator: &mut impl Locator) -> io::Result<()> {
         self.run_models(self.fast, locator)
     }
@@ -135,7 +135,7 @@ impl ModelResources {
             && self.animations.is_empty()
     }
     /// Charge all owned heap storage, deduplicating shared Arc allocations within
-    /// this owner. Separate checkpoints conservatively charge their retained Arcs.
+    /// this value. Separate checkpoints conservatively charge their kept Arcs.
     pub fn retained_bytes(&self) -> usize {
         let mut seen = std::collections::HashSet::new();
         let mut arc_bytes = |data: &Option<Arc<[u8]>>| {
@@ -435,8 +435,8 @@ impl ModelResources {
         }
         complete(&mut node.file, data)
     }
-    /// A normal run stops after the first eligible model, even when its
-    /// development is unfinished. A fast run visits every eligible model in append
+    /// A normal run stops after the first model with status bits 0x0c set, even when its
+    /// development is unfinished. A fast run visits every such model in append
     /// order. The caller owns the fast bit; this is only the model-list portion of
     /// the run (not the separate cache aging).
     pub fn run_models(&mut self, fast: bool, locator: &mut impl Locator) -> io::Result<()> {

@@ -223,10 +223,10 @@ impl HostAaPass {
 
     /// Whether the shown copy holds the last [`Self::apply`]. Every shown
     /// texel is stored with alpha 255, so a centre texel that reads anything
-    /// else means the texture kept nothing. A Vulkan render target kept no
-    /// contents on an NVIDIA GTX 970 when its memory block had been released
-    /// and allocated again: every picture was black while the
-    /// presenter reported Presenting. Read once per new pass, never per
+    /// else means the texture kept nothing. A Vulkan render target can keep no
+    /// contents on some NVIDIA drivers when its memory block has been released
+    /// and allocated again, so every picture is black while the
+    /// presenter reports Presenting. Read once per new pass, never per
     /// picture: it waits for the queued image.
     pub fn display_kept(&self, render: &RenderState) -> Result<bool, String> {
         const SPAN: u32 = 8;

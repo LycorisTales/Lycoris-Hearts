@@ -132,7 +132,7 @@ pub enum StopReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeekReadiness {
     /// Seeking restarts the bounded decrypt/demux pipeline and discards output
-    /// before the requested 90 kHz timestamp. No whole-file index is retained.
+    /// before the requested 90 kHz timestamp. No whole-file index is kept.
     RestartFromBeginning,
     Busy,
     Unavailable,
@@ -1894,8 +1894,8 @@ impl AudioPublisher {
     /// Queue whatever the bounded queue has room for, then return as soon as
     /// the rest may wait ([`audio_may_wait_for_video`]); otherwise wait for
     /// room. The audio receiver lives in `Runtime` and is dropped only after
-    /// `stop_internal` has joined both workers, so an audio disconnect is
-    /// never the consequence-of-a-peer case the video queue has.
+    /// `stop_internal` has stopped both workers, so an audio disconnect is
+    /// never caused by the other worker exiting, as a video one can be.
     fn offer_backlog(
         &mut self,
         cancel: &AtomicBool,

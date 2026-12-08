@@ -1,6 +1,6 @@
 /// Which subsystem a command belongs to. Used to route a decoded command to a
-/// typed request; it is a routing decision of this port, taken from the opcode
-/// ranges, and is not itself engine evidence.
+/// typed request. The grouping is only for routing, taken from the opcode
+/// ranges; the game itself has no such field.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
@@ -44,8 +44,8 @@ impl CommandFamily {
     }
 }
 
-/// Where an opcode enters this port. This is routing metadata, not a verdict
-/// about the game's behavior of any form or its downstream consumers.
+/// Which code an opcode is routed to. This is routing metadata only; it says
+/// nothing about how the game behaves.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]

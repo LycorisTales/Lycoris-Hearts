@@ -1,4 +1,4 @@
-//! Portable, source-qualified session snapshots.
+//! Portable session snapshots, each tied to the game source it was taken from.
 //!
 //! A `.lycostate` stores the launch inputs, the host's media envelope and the
 //! engine's whole session state at the saved tick (an emulator-style

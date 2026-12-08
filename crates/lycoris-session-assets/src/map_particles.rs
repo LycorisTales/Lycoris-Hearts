@@ -48,9 +48,9 @@ pub(crate) fn cache(
         let Some(victim) = victim else {
             return;
         };
-        // Bound this cache's ownership, not the lifetime of external snapshots.
-        // Removing a shared Arc leaves their pack alive and admits the new map;
-        // otherwise eight retained maps permanently prevent further loading.
+        // Bound what this cache holds, not the lifetime of external snapshots.
+        // Removing a shared Arc leaves their pack alive and makes room for the
+        // new map; otherwise eight held maps would block further loading.
         entries.remove(&victim);
     }
     entries.insert(map, pack);

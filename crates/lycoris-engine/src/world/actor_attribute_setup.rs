@@ -194,9 +194,9 @@ impl World {
                 }
             }
         }
-        // The existing model-facts owner carries the write until model
-        // replacement invalidates it; ActorStore checkpoints clone this view.
-        // Repeated identical writes still have a qualified consumer.
+        // The model facts carry the write until model replacement invalidates
+        // it; ActorStore checkpoints clone this view. Repeated identical writes
+        // still count as handled.
 
         // The walk form addresses the selected character's own collision,
         // not the RCAD owner's.

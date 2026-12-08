@@ -1,6 +1,6 @@
 //! Source-packet edits for filesystem Save/Load prompts.
 //!
-//! Retained text uses its original glyph words, including message-local tiles.
+//! Kept text uses its original glyph words, including message-local tiles.
 //! Typography controls remain in order so those glyphs keep their source style.
 use crate::live_message::MAX_TOKENS;
 use lycoris_core::GameBuild;

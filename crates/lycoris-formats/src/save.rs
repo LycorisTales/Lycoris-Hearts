@@ -4,7 +4,7 @@
 use lycoris_core::GameBuild;
 use std::io;
 
-/// Legacy constants describe the English layout. Use [`SaveLayout`] when the
+/// These constants describe the English layout. Use [`SaveLayout`] when the
 /// source build is selected at runtime.
 pub const TITLE_SAVE_SIZE: usize = 0x2b300;
 pub const CRC_OFFSET: usize = 0x2b274;
@@ -81,7 +81,7 @@ pub enum SaveEncoding {
 
 /// The caller supplies the current native fast-LCG state; exactly 53 draws
 /// update filler words and three XOR seeds in either supported layout.
-/// Persistent fields and the final eight allocation-padding bytes are retained.
+/// Persistent fields and the final eight allocation-padding bytes are kept.
 pub fn encode_native(
     decoded: &[u8],
     random_state: &mut u32,

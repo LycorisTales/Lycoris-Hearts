@@ -1,4 +1,4 @@
-//! Actor model admission, the load check and the manager release.
+//! Actor model setup, the load check and the manager release.
 use super::*;
 use crate::{
     actors::ModelLoadState,
@@ -6,8 +6,8 @@ use crate::{
 };
 
 impl World {
-    /// Tree-building admission, not raw package preload/readiness.
-    /// Retain the constructor input before late metadata preparation; callbacks
+    /// Tree building, not raw package preload/readiness.
+    /// Keep the constructor input before late metadata preparation; callbacks
     /// observe the same already-created objects throughout this model lifetime.
     pub(super) fn prepare_actor_renderer_constructors(
         &mut self,
@@ -264,7 +264,7 @@ impl World {
         }
     }
 
-    /// The old selection detaches before replacement admission.
+    /// The old selection detaches before its replacement is set up.
     pub(super) fn load_shared_actor_animation_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,

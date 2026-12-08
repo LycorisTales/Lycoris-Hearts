@@ -23,7 +23,7 @@ pub const TRANSITION_LIMIT: usize = 128;
 /// How many distinct refusals are named before the rest are only counted.
 pub const REFUSAL_LIMIT: usize = 32;
 
-/// One window the corpus asked for that is not simulated.
+/// One window the game data asked for that is not simulated.
 #[serde_with::serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WindowRefusal {
@@ -156,7 +156,7 @@ pub struct WindowRuntime {
     pub session_map: u32,
 
     pub session_widescreen: bool,
-    /// Character ids admitted by the party selector's personal-data bit.
+    /// Character ids the party selector lists through their personal-data bit.
     pub session_recruited: Vec<u16>,
 
     pub session_party_roster: Vec<super::camp_windows::PartyRosterEntry>,
@@ -608,8 +608,8 @@ impl WindowRuntime {
         }
     }
 
-    /// Set an id-only selector candidate table, for fixtures that do not own
-    /// live personal data.
+    /// Set an id-only selector candidate table, for fixtures without live
+    /// personal data.
     pub fn set_party_roster(&mut self, recruited: &[u16], current_character: u16) {
         self.session_recruited.clear();
         self.session_recruited.extend_from_slice(recruited);

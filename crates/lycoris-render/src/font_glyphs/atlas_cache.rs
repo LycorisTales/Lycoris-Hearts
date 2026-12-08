@@ -6,7 +6,7 @@ use std::{
     mem::{size_of, size_of_val},
 };
 
-/// Retained atlas pixels and source data, independently of the GPU texture budget.
+/// Cap on cached atlas pixels and source data, separate from the GPU texture budget.
 const MAX_ATLAS_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -134,7 +134,7 @@ impl MyopiaPass {
         }
     }
     /// Myopia entries first, then the character mosaics, in the order
-    /// [`registration_keys`] lists their admission keys.
+    /// [`registration_keys`] lists their registration keys.
     pub(crate) fn prepare(
         &mut self,
         device: &wgpu::Device,

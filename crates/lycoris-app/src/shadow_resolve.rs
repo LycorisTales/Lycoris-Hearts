@@ -21,7 +21,7 @@ pub struct ShadowResolve {
     /// pipelines share.
     shader: wgpu::ShaderModule,
     /// Every batch of a scene in one pass, reading colour through framebuffer
-    /// fetch, when this device qualified it (`shadow_fetch`).
+    /// fetch, when this device passed its check (`shadow_fetch`).
     fetch: Option<Fetch>,
 }
 

@@ -51,7 +51,7 @@ fn names_equal(a: &[u8], b: &[u8], n: usize) -> bool {
 
 /// The node record's stored name hash, `None` when the record is too short to
 /// hold one — in which case the engine would read past it, and this module
-/// declines the candidate instead.
+/// declines the node instead.
 fn stored_hash(node: &ssf::Node<'_>) -> Option<u32> {
     let bytes = node.data.get(NODE_NAME_HASH..NODE_NAME_HASH + 4)?;
     let mut word = [0u8; 4];
@@ -306,7 +306,7 @@ impl NodePose {
 pub struct ScenePose {
     shadow_publication: Option<lycoris_engine::animation_shadow::ShadowPublication>,
     /// SC4A writes the category3 map root's complete hierarchy transform.
-    /// Character roots use supplied placement plus their retained local scale.
+    /// Character roots use supplied placement plus their stored local scale.
     background_runtime_root: Option<usize>,
     /// Package offset of the `FSS\0` segment this pose was resolved against, so
     /// it cannot be applied to a different tree of the same package by
@@ -439,7 +439,7 @@ impl ScenePose {
         Ok(())
     }
 
-    /// Publish the retained IDOM UV modifier pair for one exact FSS object.
+    /// Publish the stored IDOM UV modifier pair for one exact FSS object.
     /// This is separate from the polygon object's shader UV shift.
     pub fn set_node_uv_modifier(
         &mut self,
@@ -1759,7 +1759,7 @@ pub fn prepare_posed<'a>(
     prepare_posed_staged(segments, root, mode, limits, pose, None, true)
 }
 
-/// [`prepare_posed`] with its **pose-independent stage retained** in `unpack`.
+/// [`prepare_posed`] with its pose-independent stage cached in `unpack`.
 ///
 /// The two calls are the same function: only the VIF unpack of each attached
 /// `FPS` comes from [`PackageUnpack`] instead of
@@ -2315,7 +2315,7 @@ impl PoseProbe {
     }
 }
 
-/// The default-on retained decode has a process-level diagnostic opt-out so
+/// The default-on cached decode has a process-level diagnostic opt-out so
 /// one release binary can measure both paths. Package data and palettes still
 /// take their ordinary live paths in either mode.
 fn record_skin_cache_enabled() -> bool {
@@ -2323,39 +2323,37 @@ fn record_skin_cache_enabled() -> bool {
     *ENABLED.get_or_init(|| std::env::var_os("LYCORIS_DISABLE_RECORD_SKIN_CACHE").is_none())
 }
 
-// ------------------------------------------------- the retained unpack stage
+// --------------------------------------------------- the cached unpack stage
 //
 // `model::prepare`'s VIF unpack is a byte-level interpreter over one `FPS`
-// segment's packets, and it answers the *same* bytes on every tick: nothing it
-// reads is a function of the pose, of the placement matrix or of the scale-flag
-// mode, all of which reach the stage below it — `evaluate_tree_posed`, the
-// physique palette, `skin::deform_meshes` and the per-vertex world transform.
-// A per-tick content rewrite that re-ran it was decoding the same package again
-// for every picture; this type is where the first stage's answer is kept.
+// segment's packets, and it gives the same result on every tick: nothing it
+// reads depends on the pose, the placement matrix or the scale-flag mode, all
+// of which reach the stage below it — `evaluate_tree_posed`, the physique
+// palette, `skin::deform_meshes` and the per-vertex world transform. This type
+// keeps that result so it is not decoded again for every picture.
 
-/// What a retained unpack was filled from. Two calls with the same scope may
+/// What a cached unpack was filled from. Two calls with the same scope may
 /// share entries; a call with any other scope empties the cache first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct UnpackScope {
     /// The package chain: the address and length of the first segment's bytes
     /// and how many segments it holds. The caller pins the package bytes for as
-    /// long as the retained content is uploaded (`ScenePass`'s `ContentKey`
+    /// long as the kept content is uploaded (`ScenePass`'s `ContentKey`
     /// compares the same address), so this identifies the package.
     chain: (usize, usize, usize),
-    /// The scale-flag mode. It reaches the *transform* stage and not the
-    /// unpack, so it can never change an entry; it is part of the scope because
-    /// the contract this cache is stated under names it, and carrying it costs
-    /// one word.
+    /// The scale-flag mode. It reaches the transform stage and not the
+    /// unpack, so it can never change an entry; it is part of the scope so a
+    /// mode change still empties the cache, at the cost of one word.
     authored_scale_flags: bool,
     /// `Limits`, whose record ceiling bounds the record walk and whose vertex
     /// and triangle ceilings bound the decode.
     limits: (usize, usize, usize),
 }
 
-/// One package's retained pose-independent unpack, keyed by `(tree segment, attached segment)` and
+/// One package's cached pose-independent unpack, keyed by `(tree segment, attached segment)` and
 /// bounded by a byte budget.
 ///
-/// It lives beside the package's retained content (one per `PackageBuild`); copies made by
+/// It lives beside the package's kept content (one per `PackageBuild`); copies made by
 /// [`Self::share`] share the decoded records, which are released with the last copy. The budget
 /// is the ceiling on what one package may hold before the cache goes back to unpacking per call.
 ///
@@ -2396,12 +2394,11 @@ struct UnpackEntry {
     record_skins: Option<std::sync::Arc<Vec<Option<lycoris_formats::fps::RecordSkin>>>>,
 }
 
-/// What one package's retained unpack may hold before it stops retaining.
+/// What one package's cached unpack may hold before it stops caching.
 ///
 /// A live character package's whole geometry is a small fraction of this; the
-/// ceiling exists so a package this stage has never seen cannot grow the cache
-/// without bound, and so that exceeding it is *reported* rather than silently
-/// costing memory.
+/// ceiling exists so an unexpected package cannot grow the cache without bound,
+/// and so that exceeding it is reported rather than silently costing memory.
 pub const DEFAULT_UNPACK_BUDGET: usize = 32 * 1024 * 1024;
 
 impl Default for PackageUnpack {
@@ -2428,12 +2425,12 @@ impl PackageUnpack {
 
     /// Hand one call's instances back so their geometry buffers are reused by the next.
     ///
-    /// Each mesh goes back to the **record it came from** (keyed by its own segments and record
+    /// Each mesh goes back to the record it came from (keyed by its own segments and record
     /// index), so a returned buffer's triangles, UVs and stored colours are not copied again; its
-    /// positions and normals are overwritten from the retained unpack, and a slot whose shape no
+    /// positions and normals are overwritten from the cached unpack, and a slot whose shape no
     /// longer matches is refilled whole.
     ///
-    /// **Only hand back what this cache handed out**, unmodified except for the posed positions and
+    /// Only hand back what this cache handed out, unmodified except for the posed positions and
     /// normals; anything else would put another record's triangles into that record's slot.
     /// Instances with no attachment are dropped rather than filed.
     pub fn recycle(&mut self, instances: Vec<lycoris_assets::assembly::Instance<'_>>) {
@@ -2453,13 +2450,13 @@ impl PackageUnpack {
         }
     }
 
-    /// Heap this cache retains, as [`lycoris_formats::model::Unpacked::retained_bytes`]
+    /// Heap this cache holds, as [`lycoris_formats::model::Unpacked::retained_bytes`]
     /// accounts for it.
     #[must_use]
     pub fn retained_bytes(&self) -> usize {
         self.bytes
     }
-    /// Attachments served from the retained unpack, over this cache's life.
+    /// Attachments served from the cached unpack, over this cache's life.
     #[must_use]
     pub fn hits(&self) -> u64 {
         self.hits
@@ -2475,7 +2472,7 @@ impl PackageUnpack {
     pub fn evictions(&self) -> u64 {
         self.evictions
     }
-    /// Record skin streams served from the retained immutable decode.
+    /// Record skin streams served from the cached immutable decode.
     #[must_use]
     pub fn record_skin_hits(&self) -> u64 {
         self.record_skin_hits
@@ -2485,7 +2482,7 @@ impl PackageUnpack {
     pub fn record_skin_decodes(&self) -> u64 {
         self.record_skin_decodes
     }
-    /// Retained entries.
+    /// Cached entries.
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()
@@ -2568,7 +2565,7 @@ impl PackageUnpack {
         }
     }
 
-    /// The prepared model for one attachment, from the retained unpack when it
+    /// The prepared model for one attachment, from the cached unpack when it
     /// holds one and from a fresh [`lycoris_formats::model::unpack`] when it
     /// does not.
     fn prepared<'a>(
@@ -2584,8 +2581,8 @@ impl PackageUnpack {
             && entry.source == source
         {
             // The budget arithmetic `model::prepare` would have performed while
-            // it decoded, performed on the retained totals: a retained unpack
-            // is not a licence to exceed the caller's ceiling.
+            // it decoded, performed on the cached totals: a cached unpack
+            // never exceeds the caller's ceiling.
             entry.unpacked.fits(limits)?;
             self.hits = self.hits.saturating_add(1);
             return entry.unpacked.to_prepared_pooled(segment, &mut entry.pool);
@@ -2601,7 +2598,7 @@ impl PackageUnpack {
         }
         if bytes > self.budget {
             // One attachment alone is over the ceiling: it is prepared and not
-            // retained, so the cache never exceeds what it was given.
+            // cached, so the cache never exceeds what it was given.
             return unpacked.into_prepared(segment);
         }
         let prepared = unpacked.to_prepared(segment)?;

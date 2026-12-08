@@ -111,7 +111,7 @@ fn unowned_ambient_quad_push_still_saves_and_restores_the_clear_colour() -> io::
         }),
         true,
     );
-    // A run without a qualified SAF quad leaves the ambient colour to the
+    // A run without a usable SAF quad leaves the ambient colour to the
     // live sampler.
     world.map.environment.run(None);
     assert!(!world.map.environment.ambient_quad_qualified);
@@ -130,7 +130,7 @@ fn unowned_ambient_quad_push_still_saves_and_restores_the_clear_colour() -> io::
     world.script_environment_command(command(false, 4, 0))?;
     world.script_environment_command(command(true, 4, 0))?;
     // The pop's environment colour restore does not depend on the quad; the
-    // unowned quad keeps its live value and qualification.
+    // quad keeps its live value and its usable flag.
     assert_eq!(world.map.environment_colour, Some(0x0012_3456));
     assert_eq!(
         world.camera_system.system.environment_colour(),
@@ -211,7 +211,7 @@ fn background_ambient_uses_the_day_or_pre_advance_clock_and_obeys_halt() -> io::
             world.map.environment.raw_1460[0],
             assets.frames[1].to_bits()
         );
-        // Missing lineage is unqualified rather than borrowing another map.
+        // Missing lineage leaves the quad unusable rather than borrowing another map.
         world.map.background_globals.clear();
         world.run_background(&mut assets, 1.0)?;
         assert_eq!(assets.frames.len(), 2);

@@ -155,8 +155,8 @@ impl PaintList {
         self.paint_order_with_registration(eye, depth_policy, &BTreeMap::new())
     }
 
-    /// Live handler admission serials preserve the manager's append order even
-    /// when a retired character slot is reused. Empty input retains the
+    /// Live handler registration serials preserve the manager's append order even
+    /// when a retired character slot is reused. Empty input keeps the
     /// inspection scene's explicitly supplied model-index ordering.
     pub fn paint_order_with_registration(
         &self,

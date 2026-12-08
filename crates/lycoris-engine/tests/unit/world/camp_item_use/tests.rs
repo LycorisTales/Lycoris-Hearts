@@ -290,7 +290,7 @@ fn all_target_recovery_writes_every_hp_at_once_and_an_outside_write_stays() -> i
     assert_eq!(camp_sounds(&world, sounds), vec![CampSound::UseItem.id()]);
     assert_eq!(child.phase, CampUsePhase::EffectVisible);
     assert_eq!(quantity(&world, 0), 2);
-    // Another HP writer while the Use is on screen: there is no lease, so it
+    // Another HP writer while the Use is on screen: there is no lock, so it
     // writes and nothing undoes either side.
     world.require_camp_use_write_access(Some(2), "test HP writer")?;
     set_hp(&mut world, 2, 5);

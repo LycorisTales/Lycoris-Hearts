@@ -1,4 +1,4 @@
-//! Portable retained picture media shared by host AA and persistence-filter saves.
+//! Portable kept picture media shared by host AA and persistence-filter saves.
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

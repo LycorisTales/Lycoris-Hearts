@@ -525,7 +525,7 @@ impl AssetSource for Bytes {
     }
 }
 
-/// A source whose only build evidence is the disk-file-27 namespace overlay.
+/// A source whose build is identified only by the disk-file-27 namespace overlay.
 struct Overlay(Vec<u8>);
 
 impl AssetSource for Overlay {

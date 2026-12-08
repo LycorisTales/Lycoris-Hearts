@@ -34,7 +34,7 @@ pub struct LotteryWindow {
     pub phase: LotteryPhase,
     clock_bits: u32,
     pub revealed: u8,
-    /// Generated indices, retained separately from the lucky-effect face remap.
+    /// Generated indices, kept separately from the lucky-effect face remap.
     pub faces: [u8; 4],
     pub face_map: [u8; 4],
     pub face_count: u8,

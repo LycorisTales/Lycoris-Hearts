@@ -795,7 +795,7 @@ fn draw_pages(
     let mut sequence = 0x18000;
 
     // The back's two panels are one texel window turned 180° against each
-    // other; in Fit to window they tile out to the canvas (decision 8).
+    // other; in Fit to window they tile out to the canvas.
     let start = items.len();
     emit_source_member(
         items,
@@ -890,7 +890,7 @@ fn draw_pages(
         )?;
     }
     {
-        // Row callbacks edit a retained pool. Presentation and cursor target
+        // Row callbacks edit a kept pool. Presentation and cursor target
         // resolution read that same pool; neither rebuilds animation history.
         for (row, member) in page.rows.iter().enumerate() {
             if menu.tag_row_exists((row + 1) as u8) == Some(false)

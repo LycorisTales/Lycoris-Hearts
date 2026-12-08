@@ -458,7 +458,8 @@ pub fn effective_clut_with_values(
     effective_clut_with_record_values(payload, all, slot, stored, limits, live, &[])
 }
 
-/// Apply each exact record's current parameter (`+0x5C`) before the legacy index fallback.
+/// Apply each record's own current parameter (`+0x5C`) when given; otherwise fall back to the
+/// live value for its morph index, then to the stored parameter.
 /// The caller scopes record offsets to this FPS payload.
 pub fn effective_clut_with_record_values(
     payload: &[u8],

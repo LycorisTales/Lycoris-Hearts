@@ -111,7 +111,7 @@ impl Flags {
 }
 
 /// A parsed block header. `filter` is read as the whole high nibble, matching
-/// both legacy implementations and PCSX2's sixteen-row coefficient table; if
+/// PCSX2's sixteen-row coefficient table; if
 /// the SPU really masks bit 7 then filters 8..12 would alias 0..4, which no
 /// corpus body exercises. Recorded as an open question, not guessed at here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -141,12 +141,12 @@ impl BlockHeader {
             None if mode == Mode::Strict => {
                 Err(invalid("ADPCM block filter has no defined coefficients"))
             }
-            // Both legacy implementations and PCSX2 use zero coefficients here.
+            // PCSX2 also uses zero coefficients here.
             None => Ok([0, 0]),
         }
     }
     /// `None` means "the residual is zero whatever the nibble is", which is only
-    /// the legacy reference's answer for a reserved shift.
+    /// [`Mode::LegacyReference`]'s answer for a reserved shift.
     fn residual_shift(self, mode: Mode) -> io::Result<Option<u32>> {
         if !self.reserved_shift() {
             return Ok(Some(u32::from(self.shift)));
@@ -226,8 +226,7 @@ pub struct Stream<'a> {
 
 impl<'a> Stream<'a> {
     /// `Mode::Strict` additionally refuses a chain that does not end on a block
-    /// boundary; the other modes report the trailing bytes and ignore them, as
-    /// both legacy implementations do.
+    /// boundary; the other modes report the trailing bytes and ignore them.
     pub fn new(data: &'a [u8], mode: Mode) -> io::Result<Self> {
         if mode == Mode::Strict && !data.len().is_multiple_of(BLOCK_BYTES) {
             return Err(invalid("ADPCM chain is not a whole number of blocks"));
@@ -290,7 +289,7 @@ impl<'a> Stream<'a> {
     ///
     /// The capacity is checked against the whole request before anything is
     /// written, so a buffer that is too small leaves `output` and the stream
-    /// unchanged. This preserves the legacy native entry point's contract.
+    /// unchanged.
     pub fn decode_into(&mut self, output: &mut [i16], blocks: usize) -> io::Result<usize> {
         let available = self.blocks().saturating_sub(self.next);
         let blocks = blocks.min(available);

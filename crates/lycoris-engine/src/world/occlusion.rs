@@ -297,7 +297,7 @@ impl World {
     }
 
     /// The displayed map's first-tree node worlds at this Run's frame, from a
-    /// copy of the pose state so the map's own retained channels stay put.
+    /// copy of the pose state so the map's own stored channels stay put.
     pub(super) fn map_tree0_node_worlds(
         &self,
         assets: &mut dyn EventAssets,

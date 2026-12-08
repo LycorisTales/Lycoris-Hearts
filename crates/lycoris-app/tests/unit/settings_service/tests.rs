@@ -688,7 +688,7 @@ fn save_retry_keeps_persistence_unknown_until_the_existing_journal_recovers() {
         installed_app
     );
 
-    // Recover the original backup, then retry the same retained draft.
+    // Recover the original backup, then retry the same kept draft.
     fs::write(profile.current.join(TRANSACTION_DIR).join("old-0"), b"{}").unwrap();
     service.save(&mut session, &mut effects).unwrap();
     assert!(service.persisted_is_known);

@@ -163,7 +163,7 @@ pub fn select_exit<E>(
     } else {
         raw_exit
     };
-    // The scan starts allowing other exits; a failed candidate clears that,
+    // The scan starts allowing other exits; a failed exit row clears that,
     // and the next row for another exit then ends the scan with no transition.
     let mut skip_other_exits = true;
     for (record_index, record) in records.iter().enumerate() {

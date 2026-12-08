@@ -346,7 +346,7 @@ fn field_status_conditions_require_personal_state_before_life_reads() {
     use lycoris_engine::accuracy::AccuracyPolicy;
 
     // Condition 07 passes getter mode 1 with t0=0. Outside ready task 4, the
-    // HP/max/ailment getters read the retained personal life pointer. An absent
+    // HP/max/ailment getters read the stored personal life pointer. An absent
     // manager would dereference null; it does not define a portable zero result.
     for code in [0u32, 1, 12] {
         let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());

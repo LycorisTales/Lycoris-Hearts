@@ -24,7 +24,7 @@ pub const SLOT_BYTES: usize = 0xe0;
 pub const LOCAL_VALUES: usize = 10;
 
 /// Command 0x0E's descriptor in the script slot. Its pointer is represented
-/// as a checked byte offset into the slot's retained EVD payload.
+/// as a checked byte offset into the slot's kept EVD payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ScriptSignalDescriptor {
     pub argument: u8,
@@ -552,8 +552,8 @@ pub trait ScriptHost {
         None
     }
 
-    /// Allows per-candidate event reads without moving the value/RNG owner
-    /// out of the interpreter. Call only at the engine's own read sites.
+    /// Allows event value reads during a condition check without moving the
+    /// value/RNG state out of the interpreter. Call only at the engine's own read sites.
     fn condition_base_with_values(
         &mut self,
         base: u8,
@@ -728,7 +728,7 @@ pub struct InterpreterLimits {
     pub commands_per_step: usize,
     /// Largest EVD payload accepted from the host.
     pub script_bytes: usize,
-    /// Trace entries retained. Beyond this the trace stops growing and the
+    /// Trace entries kept. Beyond this the trace stops growing and the
     /// overflow is counted, so diagnostic memory stays bounded.
     pub trace_entries: usize,
 }
@@ -962,14 +962,14 @@ impl Interpreter {
         self.tick = tick;
     }
 
-    /// Drop the retained command trace, e.g. after a snapshot install
+    /// Drop the kept command trace, e.g. after a snapshot install
     /// replaced the state its entries describe.
     pub fn clear_trace(&mut self) {
         self.trace.clear();
         self.trace_dropped = 0;
     }
 
-    /// Lower (or raise) the retained-trace ceiling. Entries beyond a lowered
+    /// Lower (or raise) the kept-trace ceiling. Entries beyond a lowered
     /// ceiling are released and counted as dropped. The trace is diagnostic
     /// only: no command, digest or checkpoint reads it, so a host that never
     /// inspects it may keep none instead of the default million-entry plateau.

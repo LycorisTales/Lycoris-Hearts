@@ -1,7 +1,7 @@
-//! Bounded delivery of PCM already produced by the native BGM work owner.
+//! Bounded delivery of PCM already produced by the sound service.
 //!
 //! This module cannot decode SAC, apply a music gain, advance an IOP credit or
-//! change the native controller. Its only PCM operation is rate conversion.
+//! change the music controller. Its only PCM operation is rate conversion.
 use crate::resample::RateConverter;
 use crate::transport::StereoFrame;
 use lycoris_core::digest::Digest;
@@ -26,7 +26,8 @@ pub enum BgmDeliveryDisposition {
     DeliveryOverrun,
 }
 
-/// Admission into the bounded physical consumer, not a native work receipt.
+/// The bounded consumer's reply to one delivery. It says only whether the
+/// consumer took the batch, not what the sound service did with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BgmDeliveryReceipt {
     pub session_generation: u64,
@@ -44,8 +45,8 @@ pub struct BgmConsumerCut {
     pub span_serial: u64,
 }
 
-/// Cheap scalar delivery evidence for an explicitly enabled worker probe.
-/// Reading it does not hash PCM, allocate a snapshot or advance native work.
+/// Cheap scalar delivery counts for an explicitly enabled worker probe.
+/// Reading it does not hash PCM, allocate a snapshot or advance the sound service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BgmConsumerProbe {
     pub attachment: u64,
@@ -86,7 +87,7 @@ pub struct BgmPendingSpanInspection {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BgmConsumerInspection {
-    /// External delivery epoch; excluded from the device-free future hash.
+    /// Delivery connection number; excluded from the device-free future hash.
     pub attachment: u64,
     pub cut: BgmConsumerCut,
     pub last_effect_serial: u64,
@@ -137,9 +138,9 @@ pub(crate) struct NativeBgmConsumer {
 
 impl NativeBgmConsumer {
     pub(crate) fn new(attachment: u64, timeline_rate: u32) -> io::Result<Self> {
-        // The first source profile qualifies actual ring reads, not fabricated
-        // idle source samples. Keep the native mixer at its qualified rate;
-        // final device-rate conversion still follows the complete mixed block.
+        // The sound profile covers actual ring reads, not made-up idle
+        // samples. Keep the sound mixer at its own 48 kHz rate; final
+        // device-rate conversion still follows the complete mixed block.
         if timeline_rate != NATIVE_BGM_OUTPUT_RATE {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -167,7 +168,7 @@ impl NativeBgmConsumer {
         })
     }
 
-    /// A consumer continuing a source owner that was restored at `cut` with
+    /// A consumer continuing a sound service that was restored at `cut` with
     /// no history before it (an emulator-style snapshot load). Nothing is
     /// held or replayed: the next ordered batch of `attachment` is
     /// `cut.service_serial + 1`, its spans follow `cut.span_serial`, and the
@@ -184,8 +185,8 @@ impl NativeBgmConsumer {
         Ok(consumer)
     }
 
-    /// Batches of `attachment` retained ahead of a missing predecessor. A
-    /// cold consumer that received a restored owner's first credits before
+    /// Batches of `attachment` kept while an earlier batch is still missing. A
+    /// cold consumer that received a restored service's first credits before
     /// the restore itself holds them here, already acknowledged as accepted.
     pub(crate) fn staged_batches(&self, attachment: u64) -> Vec<BgmCommittedBatch> {
         if self.attachment != attachment {
@@ -201,9 +202,9 @@ impl NativeBgmConsumer {
         self.converter.input_frames()
     }
 
-    /// These frames have already passed the source owner's ordered commit.
-    /// Their EE stamps describe provenance, not a dependency on the separate
-    /// SE/dialogue admission clock, which can remain held after that commit.
+    /// These frames have already been committed in order by the sound service.
+    /// Their EE stamps say where they came from; they do not wait on the separate
+    /// SE/dialogue request clock, which can remain held after that commit.
     fn ready_frames(&self) -> usize {
         self.queue
             .iter()
@@ -213,8 +214,8 @@ impl NativeBgmConsumer {
 
     pub(crate) fn render_ready(&self, frames: usize) -> bool {
         if self.overrun.is_some() {
-            // A qualified combined sound bus cannot render a detached music
-            // block as silence while consuming its retained sound credit.
+            // A combined sound bus cannot render a detached music block
+            // as silence while consuming its kept sound credit.
             // The worker reports the existing delivery fault before resuming.
             return !self.sound.enabled();
         }
@@ -250,7 +251,7 @@ impl NativeBgmConsumer {
     }
 
     /// Leave a delivery in its existing bounded transport reservation while
-    /// one render can free the consumer's PCM capacity. A missing predecessor,
+    /// one render can free the consumer's PCM capacity. A missing earlier batch,
     /// oversized body or detached consumer still takes the normal refusal path.
     pub(crate) fn admission_waits_for_render(
         &self,
@@ -316,9 +317,9 @@ impl NativeBgmConsumer {
         Ok(())
     }
 
-    /// The contract's rebind after a delivery overrun: a newer epoch resumes
-    /// at the producer's cut. Everything retained for the old epoch, and the
-    /// overrun itself, is dropped; the source sound lane stays qualified and
+    /// Rebind after a delivery overrun: a newer connection resumes at the
+    /// producer's cut. Everything kept for the old connection, and the
+    /// overrun itself, is dropped; the sound lane stays enabled and
     /// continues from the same service/IOP credit.
     pub(crate) fn rebind(
         &mut self,
@@ -362,8 +363,8 @@ impl NativeBgmConsumer {
         if batch.session_generation != self.attachment {
             return Err(invalid("music batch from another connection"));
         }
-        // Gap batches are retained before their predecessor arrives. Validate
-        // their bounded local envelope before hashing or retaining it; only
+        // Batches after a gap are kept before the missing batch arrives. Validate
+        // their own bounds before hashing or keeping them; only
         // cross-batch effect order waits for the contiguous application cut.
         batch
             .control
@@ -629,7 +630,7 @@ impl NativeBgmConsumer {
             self.sound.accept(sound)?;
         }
         self.control = Some(batch.control.clone());
-        // An empty, ordered credit is the source owner's actual inactive
+        // An empty, ordered credit is the sound service's actual inactive
         // interval (startup, stop or pause); do not infer it from EE bank flags.
         self.output_active = !batch.output.is_empty();
         self.cut = BgmConsumerCut {
@@ -664,8 +665,8 @@ impl NativeBgmConsumer {
         }
     }
 
-    /// Fill only from already committed, causally available spans. Empty source
-    /// periods are output silence, never a fabricated SAC readiness receipt.
+    /// Fill only from already committed spans. Empty periods are output
+    /// silence; they never count as SAC data being ready.
     pub(crate) fn read_into(&mut self, _tick: u64, out: &mut [StereoFrame]) -> usize {
         out.fill([0; 2]);
         if self.overrun.is_some() {

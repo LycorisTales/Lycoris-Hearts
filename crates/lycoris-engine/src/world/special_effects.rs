@@ -22,14 +22,14 @@ pub struct CharacterEffects {
 #[serde(default)]
 pub struct SpecialEffectCollection {
     pub owners: Vec<CharacterEffects>,
-    /// False for older query-only fixture owners; they cannot accept mutations.
+    /// False for query-only fixture owners; they cannot accept mutations.
     pub equipment_owned: bool,
     /// The manager's run halt, zero at start. Distinct from camp halts.
     pub run_halt: u8,
-    /// The hunter effect's global count, retained by the single owned field
+    /// The hunter effect's global count, kept by the single field
     /// manager. Zero at start, not recomputed from elements or flag 914.
     pub hunter_count: i32,
-    /// The kick-sound and symbol-avoid effects' global counts, retained like
+    /// The kick-sound and symbol-avoid effects' global counts, kept like
     /// `hunter_count`.
     pub kick_count: i32,
     pub avoid_count: i32,
@@ -38,8 +38,8 @@ pub struct SpecialEffectCollection {
 
 impl SpecialEffectCollection {
     /// Item consumption's recovery. It aborts the first match of
-    /// 0016,1016,9016,B016 before changing HP. Their Finish owners are not
-    /// admitted here: any matching live record refuses the entire batch.
+    /// 0016,1016,9016,B016 before changing HP. Their Finish handlers are not
+    /// run here: any matching live record refuses the entire batch.
     pub(super) fn prepare_camp_recovery_9016(
         &self,
         people: &crate::personal::PersonalStore,
@@ -193,7 +193,7 @@ impl World {
 #[path = "../../tests/unit/world/special_effects/tests.rs"]
 mod tests;
 
-/// Effect admission and each type row's own category test, before any
+/// The effect category check and each type row's own test, before any
 /// element or immediate writer. The category table answers -1 for 3, 4, 6..8
 /// and A, and for 0, 1, B and D unless config flag 220 (battle) is set. The
 /// type table sends types >= 0x83 and its empty rows to -1. The grow rows and
@@ -339,7 +339,7 @@ impl World {
             return Ok(true);
         }
         if battle_flag {
-            // Every admitted row and every Finish under config 220 resolves
+            // Every accepted row and every Finish under config 220 resolves
             // its battle character through the battle code; without a battle
             // task that code is not loaded, so the behaviour is undefined.
             return Err(crate::accuracy::UnsupportedBehavior::new(
@@ -350,8 +350,7 @@ impl World {
             .into_error());
         }
         self.require_field_effect_context()?;
-        // The guard owns rollback before any staged writer can observe HP;
-        // post-write equality cannot establish that a lease was not bypassed.
+        // Check write access before any staged writer can observe HP.
         self.require_camp_use_write_access(
             if id == 0x2082 {
                 None

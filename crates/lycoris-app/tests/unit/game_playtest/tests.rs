@@ -116,7 +116,7 @@ fn immediate_stop_waits_for_mark_durability_and_worker_completion_receipts() {
     io.inflight_manual_marks.insert(7);
     assert!(!io.shutdown_ready(0, false));
     io.inflight_manual_marks.remove(&7);
-    // The host sent a state result, but its worker receipt is still outstanding.
+    // The host sent a state result, but the worker's confirmation is still outstanding.
     assert!(!io.shutdown_ready(1, false));
     assert!(!io.shutdown_ready(0, true));
     assert!(io.shutdown_ready(0, false));

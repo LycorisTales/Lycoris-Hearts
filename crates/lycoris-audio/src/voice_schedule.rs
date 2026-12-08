@@ -84,7 +84,7 @@ pub struct ScheduledVoice {
     pub request: VoiceRequest,
 }
 
-/// Producer identity remains unchanged when admission moves render time.
+/// Producer identity stays unchanged when a request is moved to a later render tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VoiceProducerStamp {
     pub tick: u64,

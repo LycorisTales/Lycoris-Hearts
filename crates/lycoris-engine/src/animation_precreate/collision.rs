@@ -191,7 +191,7 @@ pub struct CollisionEntryBinding {
 pub struct CollisionRuntimeState {
     installed: bool,
     layout: CollisionControllerLayout,
-    /// The cached move-collision radius, set up once at handler admission.
+    /// The cached move-collision radius, set up once when the handler is attached.
     /// SAF volume stores do not rewrite this cache.
     move_collision_radius_bits: u32,
     volumes: Vec<[u32; 8]>,
@@ -237,8 +237,8 @@ impl CollisionRuntimeState {
         self.move_collision_radius_bits = value.to_bits();
     }
     /// Reruns the radius setup when an attach with mask 1 allocates a fresh
-    /// field collision with an existing RTA handler. That admission observes
-    /// the handler's current volume fields.
+    /// field collision with an existing RTA handler. The setup reads the
+    /// handler's current volume fields.
     pub fn setup_move_collision_radius(&mut self) -> io::Result<()> {
         self.move_collision_radius_bits = setup_move_collision_radius(&self.layout, &self.volumes)?;
         Ok(())
@@ -433,7 +433,7 @@ impl CollisionRuntimeState {
     }
 }
 
-/// Caches the first admitted volume's x scale from a node with +8 bit 0x20
+/// Caches the first matching volume's x scale from a node with +8 bit 0x20
 /// set. A node without that bit skips its own list, but not its children.
 /// Shape-disable bit 0x10 and the node's volume channel do not gate this
 /// query. The walk is depth-first in child/sibling order and stops entirely

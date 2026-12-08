@@ -42,8 +42,8 @@ pub mod link_flags {
     pub const OFFSET: u8 = 0x04;
 
     pub const LOCAL_SPACE: u8 = 0x08;
-    /// Every bit whose branch this port does not reproduce. Trim, offset and
-    /// the local-space test are all ported.
+    /// Every bit whose branch is not implemented. Trim, offset and the
+    /// local-space test are all implemented.
     pub const UNPORTED: u8 = 0;
 }
 
@@ -252,7 +252,7 @@ pub fn world_nodes<'a>(
     Ok(out)
 }
 
-/// Bounds applied before any table is retained.
+/// Bounds checked before any table is kept.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Limits {
     pub max_managers: usize,

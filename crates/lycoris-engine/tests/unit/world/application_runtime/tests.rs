@@ -678,7 +678,7 @@ fn camp_task_only_starts_after_source_artifact_and_run_stage() -> io::Result<()>
         super::super::game_mode::ModeRequest::Accepted
     );
     world.advance_application_mode(true);
-    // Setting the process task reuses the retained decoded image at raw 5 /
+    // Setting the process task reuses the kept decoded image at raw 5 /
     // readiness 3; a fresh disk-read stage 3 / readiness 2 is not repeated.
     assert_eq!(world.application.task_readiness(3), 3);
     assert_eq!(

@@ -2484,9 +2484,9 @@ pub struct RetiredBattleVolty {
     pub persistent_person: Option<u16>,
 }
 
-/// A shot plugin retains the actual refcounted status, including its stat
+/// A shot plugin keeps the actual refcounted status, including its stat
 /// and revision getters, after the creating actor is released. Shot HP
-/// getters remain the base constants and do not write this retained status.
+/// getters remain the base constants and do not write this kept status.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RetiredBattleStatus {
     pub parameters: BattleParameters,
@@ -3688,7 +3688,7 @@ impl World {
     pub(super) fn battle_stage_effect_revisions(&mut self) -> io::Result<EffectRevisionStage> {
         let mut stage = EffectRevisionStage::default();
         for character in &self.battle.characters {
-            // The standard and shot plugins return their retained SE revision
+            // The standard and shot plugins return their stored SE revision
             // unconditionally. Task 4 readiness gates the SE owner's
             // battle-character lookup below, not these status objects.
             if !self.battle_volty_enabled(character.actor) {
@@ -3747,7 +3747,7 @@ impl World {
         stage: &EffectRevisionStage,
     ) -> io::Result<()> {
         // The same commit also serves the staged collision host, after cloned
-        // seed/parameters are admitted and before hit callbacks publish them.
+        // seed/parameters are accepted and before hit callbacks publish them.
         for &(number, at, length) in &stage.personal_life_writes {
             self.battle_mirror_personal_life_lane(number, at, length)?;
         }
@@ -3781,7 +3781,7 @@ impl World {
             .untargetable = value;
         Ok(())
     }
-    /// The actor's OWN status, including a shot's retained creator status; it
+    /// The actor's OWN status, including a shot's kept creator status; it
     /// does not follow that actor's Volty reference.
     pub(crate) fn battle_own_status_owner(&self, actor: ActorId) -> io::Result<ActorId> {
         // A shot already captures a canonical status parameter pointer at
@@ -4384,7 +4384,7 @@ impl World {
     }
 
     /// The standard action plugin returns the using-item number only while
-    /// its item state is nonzero. The base returns 0, including while retained
+    /// its item state is nonzero. The base returns 0, including while stored
     /// item data exists.
     pub(super) fn battle_using_item_number(&self, number: u32, variant: u32) -> u32 {
         let Some(actor) = self.battle_action_parameter_character(number, variant) else {
@@ -4548,7 +4548,7 @@ impl World {
                 // The character's RCAD record (a clone's source), then its
                 // weight index. The low 4 bits are masked into the RCAD
                 // halfword at 0x0A, bits 6..9, overlapping the low 2 bits of
-                // the separately retained sound byte at 0x0B.
+                // the separately stored sound byte at 0x0B.
                 let Some(id) = self.find_character(number, variant) else {
                     return Ok(0);
                 };
@@ -5034,7 +5034,7 @@ impl World {
             .character(actor)
             .ok_or_else(|| error("emotion update character unavailable"))?;
         let identity = effect_identity(character);
-        // The standard plugin tests team, the attached bit, the retained
+        // The standard plugin tests team, the attached bit, the stored
         // party slot, and the hero's low instance byte. Base and shot
         // plugins ignore emotion.
         if !self
@@ -5204,7 +5204,7 @@ impl World {
             let next = RewardParticipant {
                 identity,
                 team: character.team,
-                // The attached bit, and the retained field-party slot,
+                // The attached bit, and the stored field-party slot,
                 // independently of current config.
                 native_order: plugin.is_some_and(|plugin| plugin.attached),
                 field_party_member: character.party_slot.is_some(),
@@ -5299,7 +5299,7 @@ impl World {
             identity: effect_identity(character),
             team: character.team,
             // Base and shot plugins are always live, regardless of the
-            // retained status parameter's HP, so acquisition exits immediately.
+            // stored status parameter's HP, so acquisition exits immediately.
             live: !standard || character.live(),
             attached: self.battle.plugins.get(&actor).is_some_and(|p| p.attached),
             money: if standard {
@@ -5820,7 +5820,7 @@ impl World {
 
     /// Releasing a party member aborts its special effects (ID 0), even
     /// before battle teardown. Storage location and model attachment do not
-    /// change the owner; each Finish resolves its retained identity.
+    /// change the owner; each Finish resolves its stored identity.
     pub(super) fn battle_finish_party_effects(&mut self, character: u32) -> io::Result<()> {
         self.battle_sync_effect_owner_order()?;
         self.battle_sync_effect_attached();
@@ -7005,8 +7005,8 @@ impl World {
         }
     }
 
-    /// The global level-2 effect task. The portable field/combat stores own
-    /// disjoint views of the one list; the retained ledger preserves its birth order.
+    /// The global level-2 effect task. The field and combat stores hold
+    /// disjoint parts of the one list; the stored owner order keeps its creation order.
     pub(crate) fn battle_tick_effects(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -7263,7 +7263,7 @@ impl World {
                     if self.application.task_readiness(4) == 4 {
                         continue;
                     }
-                    // Match the existing field manager's mutation admission:
+                    // Match the field manager's check before writes:
                     // imported query-only effects cannot become personal writers.
                     if !self
                         .special_effects

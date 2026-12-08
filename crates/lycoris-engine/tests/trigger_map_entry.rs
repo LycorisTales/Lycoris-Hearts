@@ -461,7 +461,7 @@ fn a_replay_from_zero_replays_the_preloaded_map_init_script() -> io::Result<()> 
     Ok(())
 }
 
-/// The knob off is the cold start the port had: no map, no settle, no
+/// With the policy off the session starts cold: no map, no settle, no
 /// placement, and the provider is not even asked for a stand.
 #[test]
 fn the_policy_off_restores_the_cold_start() -> io::Result<()> {

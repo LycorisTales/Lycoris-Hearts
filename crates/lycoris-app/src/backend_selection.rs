@@ -90,13 +90,13 @@ pub struct BackendSelection {
     pub(crate) request: BackendRequest,
     pub selected: Backend,
     /// The preferred backend's error when automatic selection reached a later
-    /// candidate (Vulkan → DX12 on Windows). Explicit requests never populate
+    /// backend (Vulkan → DX12 on Windows). Explicit requests never populate
     /// this field.
     pub(crate) fallback_error: Option<String>,
 }
 
 impl BackendSelection {
-    /// Text retained in existing request/actual report fields. The actual
+    /// Text for the request/actual report fields. The actual
     /// backend and adapter remain independently queried from wgpu.
     pub fn requested_report(&self) -> String {
         let preferred = AUTO[0].name();

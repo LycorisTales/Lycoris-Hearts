@@ -1,5 +1,5 @@
-//! A re-admitted sound bank that would bind nothing keeps the driver and the
-//! whole Run; any other admission still binds.
+//! Loading a sound bank again when it would bind nothing keeps the driver and the
+//! whole Run; any other bank load still binds.
 
 use super::*;
 use crate::{
@@ -10,7 +10,7 @@ use crate::{
     },
 };
 
-/// Fails every bind, so a Run with an admission succeeds only when the bind is
+/// Fails every bind, so a Run with a bank load succeeds only when the bind is
 /// skipped.
 #[derive(Clone, Debug)]
 struct RebindProbe {
@@ -111,7 +111,7 @@ fn next_credit(state: &BgmWorkState) -> BgmClockCredit {
     }
 }
 
-/// A prepared battle bank, re-admitted every Run.
+/// A prepared battle bank, loaded again every Run.
 fn battle_bank() -> NativeSoundBankAdmission {
     let bytes = Arc::new(vec![0x5a_u8; 64]);
     NativeSoundBankAdmission {

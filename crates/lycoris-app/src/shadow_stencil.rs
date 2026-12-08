@@ -233,7 +233,7 @@ pub fn check_carried_copy_with(
         })
         .collect();
     // Duplicate keys intentionally select the existing independent-buffer
-    // semantics used by the legacy measurement switch.
+    // semantics used by the `legacy-keys` measurement switch.
     arena.begin(queue, &clip)?;
     arena.retain_many(
         device,

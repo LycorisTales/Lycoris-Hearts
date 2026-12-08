@@ -1,4 +1,4 @@
-//! The script's retained environment saves (command 0x11), separate from time
+//! The script's stored environment saves (command 0x11), separate from time
 //! transitions.
 use super::{
     World, camp_camera::CampCameraSnapshot, camp_window_status::CampWindowStatus, clock::Command11,
@@ -20,7 +20,7 @@ pub struct ScriptEnvironment {
     pub(crate) camera_halt: Option<u8>,
     pub(crate) time_flag: Option<u8>,
     // Bits 4/8 pushed while the live ambient quad or the glare/flare fields
-    // had no qualified owner; a pop clears them with the rest of its mask.
+    // had no known value; a pop clears them with the rest of its mask.
     pub(crate) unresolved_mask: u32,
     pub(crate) ambient: Option<super::background_environment::AmbientSnapshot>,
     pub(crate) lights: Option<super::background_environment::LightSnapshot>,

@@ -1,4 +1,4 @@
-//! One settings authority for native and host presentations.
+//! One settings service shared by native and host presentations.
 //!
 //! Disk preferences, session overrides and current effects are separate. A
 //! menu draft begins with the effective values, but only edited fields are
@@ -1400,8 +1400,8 @@ impl SettingsService {
             .collect();
     }
 
-    /// Refresh after a source-only host adapter wrote the legacy store. Live
-    /// state and explicit CLI choices remain owned by the active session.
+    /// Refresh after a source-only host adapter wrote the app settings file. Live
+    /// state and explicit CLI choices stay with the active session.
     pub fn refresh_persisted(&mut self) -> io::Result<()> {
         let Some(dir) = &self.dir else {
             return Ok(());
@@ -1718,7 +1718,7 @@ fn validate_bundle(bundle: &SettingsBundle) -> io::Result<()> {
     Ok(())
 }
 
-/// The legacy viewer writes only fields changed since it loaded. Output is
+/// The app settings file gets only fields changed since it loaded. Output is
 /// mirrored into the game store in the same recoverable transaction.
 pub(crate) fn save_app_changes(settings: &AppSettings, dir: &Path) -> io::Result<AppSettings> {
     with_preferences_lock(dir, true, || {
@@ -1876,7 +1876,7 @@ fn read_preferences_paths(
         }
     };
     let mut game = game;
-    // Presence, including JSON null, has precedence over the legacy viewer
+    // Presence, including JSON null, has precedence over the app settings
     // field. Default deserialization alone loses this distinction.
     let game_has_output = fs::metadata(game_path)
         .ok()
@@ -1921,7 +1921,7 @@ fn with_preferences_lock<T>(
     result
 }
 
-/// Called before legacy presentations load, as well as by the combined service.
+/// Called before the app settings load, as well as by the combined service.
 pub(crate) fn recover_preferences(dir: &Path) -> io::Result<()> {
     if !dir.join(TRANSACTION_DIR).exists() {
         return Ok(());

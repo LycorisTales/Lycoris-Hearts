@@ -758,7 +758,7 @@ fn finish_colour_rate(mut rate: f32, fade: Option<HeightFade>) -> io::Result<Opt
     }
 }
 
-/// Select prepared lights and accumulate eligible negative weights into the
+/// Select prepared lights and accumulate the negative weights of shadow-casting lights into the
 /// object's base rate, flooring after each addition.
 /// This still excludes visibility, secondary-object lifetime and plane setup.
 pub fn prepare_lights(

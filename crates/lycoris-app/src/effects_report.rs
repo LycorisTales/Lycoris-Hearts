@@ -17,7 +17,7 @@ pub struct ReducedEffect {
     pub code: &'static str,
     /// One line for the header badge tooltip and the drawer list.
     pub summary: String,
-    /// What is missing and what evidence records it.
+    /// What is missing and which data shows it.
     pub detail: String,
 }
 
@@ -55,7 +55,7 @@ pub struct SceneFacts {
     pub triangles: usize,
     pub decoded_textures: usize,
     pub unresolved_textures: usize,
-    /// Caster geometry retained by assembly but not rendered as a volume.
+    /// Caster geometry kept by assembly but not rendered as a volume.
     pub retained_shadow_triangles: usize,
     /// True once a static volume preparation has been submitted for this scene.
     pub volume_preview_submitted: bool,
@@ -94,7 +94,7 @@ pub struct SceneFacts {
     /// `lighting.no-ambient-schedule`, which now means only one thing: a live
     /// ambient channel the sampler refused.
     pub ambient_engine_derived: bool,
-    /// One line naming the ambient's provenance for the row text.
+    /// One line naming where the ambient came from, for the row text.
     pub ambient_note: String,
 
     pub script_hidden_nodes: usize,
@@ -105,7 +105,7 @@ pub struct SceneFacts {
     pub shadow_receiver: bool,
     /// Volume/resolve batches actually submitted for the shown scene.
     pub shadow_volumes: usize,
-    /// Retained casters whose light selection produced no surviving row.
+    /// Kept casters whose light selection produced no surviving row.
     pub shadow_casters_unselected: usize,
 
     pub game_projection: bool,

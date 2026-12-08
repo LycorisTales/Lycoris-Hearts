@@ -95,7 +95,7 @@ fn decoded_title_checks_integrity_header_and_exact_extent() -> std::io::Result<(
             bytes[offset] ^= 1;
         }
         // Full-payload validation checks the body CRC, not the summary CRC
-        // separately. Uncovered filler and allocation padding are retained.
+        // separately. Uncovered filler and allocation padding are kept.
         bytes[0x74] ^= 1;
         seal_body(&mut bytes, crc_offset);
         for offset in [crc_offset + 36, size - 9, size - 1] {

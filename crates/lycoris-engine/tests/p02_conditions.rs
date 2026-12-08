@@ -1,4 +1,4 @@
-//! Focused P02 condition acceptance against slot-qualified world hooks.
+//! Focused P02 condition tests against world hooks that take a script slot.
 use lycoris_core::GameBuild;
 use lycoris_engine::{
     actors::CreateOutcome,

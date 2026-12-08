@@ -1,7 +1,7 @@
-//! The publication stage: shared pose pages, the page digest, and what a lease
-//! is entitled to.
+//! The publication stage: shared pose pages, the page digest, and what a reader
+//! holding a snapshot can rely on.
 //!
-//! Publication includes dynamic presentation inputs, preserves leased state,
+//! Publication includes dynamic presentation inputs, never changes held state,
 //! and avoids per-Run allocation after warmup. An immutable [`PosePage`] is
 //! shared while its actor's rows are unchanged and hashed once per change.
 use crate::common;
@@ -131,7 +131,7 @@ fn track_rows(session: &PlaybackSession, tick: Tick) -> io::Result<Vec<Published
 // Sharing, and what a warm Run allocates
 // ---------------------------------------------------------------------------
 
-/// Plan section 3: "no per-Run allocation once warm". A Run whose actor rows
+/// No per-Run allocation once warm. A Run whose actor rows
 /// are unchanged publishes the page it published last Run — the same
 /// allocation, by pointer — so the copy, the allocation and the hash all
 /// disappear, and the cache's own buffers stop growing after the first page.
@@ -191,11 +191,11 @@ fn an_unchanged_pose_republishes_the_same_page_and_stops_allocating() -> io::Res
 }
 
 // ---------------------------------------------------------------------------
-// Leases
+// Held snapshots
 // ---------------------------------------------------------------------------
 
-/// Plan section 3: "never overwrite leased state." A page is immutable once
-/// published, so a reader holding a lease reads the same rows after twenty more
+/// Held state is never overwritten. A page is immutable once
+/// published, so a reader holding a snapshot reads the same rows after twenty more
 /// Runs have published twenty other pages — and the digest it verifies against
 /// is still the one that Run reported.
 #[test]

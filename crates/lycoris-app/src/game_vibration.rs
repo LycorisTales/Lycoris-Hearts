@@ -1,4 +1,5 @@
-//! UI-owned eligibility and selected-endpoint fencing. No simulation clock lives here.
+//! UI-side decision of whether vibration may run, sent only to the selected
+//! controller. No simulation clock lives here.
 use super::*;
 use crate::settings_service::SettingsCaller;
 use lycoris_input_windows::MotorOutput;
@@ -95,7 +96,7 @@ pub(super) struct HapticRoute {
     retry_after: Option<std::time::Instant>,
     pub(super) status: Option<String>,
     /// Whether the game's world sounds reach the actuators: the same
-    /// eligibility as the motors.
+    /// condition as the motors.
     sound_gate: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 impl HapticRoute {
@@ -313,7 +314,7 @@ impl Game {
             .motor_gate
             .decide(domain, publication, eligible, revision);
         if haptics {
-            // World sounds follow the motors' eligibility and the game's own
+            // World sounds follow the motors' condition and the game's own
             // Vibration option.
             self.haptics.gate_sound(
                 eligible

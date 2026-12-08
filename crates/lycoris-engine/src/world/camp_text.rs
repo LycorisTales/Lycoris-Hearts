@@ -1,5 +1,5 @@
-//! The Camp windows' text on the shared text pool: which windows the port
-//! keeps, each window's text update in its message-id / setter order, and the
+//! The Camp windows' text on the shared text pool: which windows are kept
+//! live, each window's text update in its message-id / setter order, and the
 //! message files they read.
 
 use super::super::camp_personal::CampPersonalPresentation;
@@ -235,7 +235,7 @@ fn tactics_name(ops: &mut Vec<CampMsgOp>, object: u8, index: u8, tactic: u8) {
 /// A skill list row (object, stars, skill): the skill's rank (config flags
 /// 0x708 + 3 * (skill - 1), three bits, for skill 1..0x27; else 0); no skill or
 /// rank 0 clears without taking an id; else the skill name under id 1. The
-/// port's list holds the ranks read when it opened.
+/// list holds the ranks read when it opened.
 fn skill_list_item(ops: &mut Vec<CampMsgOp>, object: u8, skill: u8, rank: u8) {
     if skill == 0 || skill >= 0x28 || rank == 0 {
         ops.push(CampMsgOp::Clear { object });
@@ -250,8 +250,8 @@ fn skill_list_item(ops: &mut Vec<CampMsgOp>, object: u8, skill: u8, rank: u8) {
 /// - another member: an empty slot, or one whose cost (the record's per-slot cost byte, 0xFF
 ///   without a record or for slot 12 on) is 0xFF, clears; else the slot's technique under id 1.
 ///
-/// The slots are the edit's working ids while the list is open, else the member's admitted slots.
-/// Without technique data the window keeps its zeroed slots and current character: the port takes
+/// The slots are the edit's working ids while the list is open, else the member's accepted slots.
+/// Without technique data the window keeps its zeroed slots and current character: it takes
 /// the other-member branch, whose null record clears every row.
 fn tec_window_ops(
     facts: Option<&CampPersonalPresentation>,
@@ -661,7 +661,7 @@ impl World {
         Some((words, bytes[0x54], bytes[0x58]))
     }
 
-    /// The Camp windows the port keeps live, in the order the manager added
+    /// The Camp windows kept live, in the order the manager added
     /// them, each with its window's text update.
     pub(crate) fn camp_text_windows(&self) -> Vec<CampWindowDesired> {
         let menu = &self.game_mode.menu;
@@ -751,8 +751,8 @@ impl World {
         ops
     }
 
-    /// The Link page's windows. They live while the port draws the Link
-    /// page (the page, or the Top cursor on its tag once it exists):
+    /// The Link page's windows. They live while the Link
+    /// page is drawn (the page, or the Top cursor on its tag once it exists):
     /// the link base creates the Navi, whose init runs its update before adding
     /// the Rank window; the List and DInfo come later.
     fn link_text(
@@ -1020,7 +1020,7 @@ impl World {
         {
             // Order detail (single instance): object 3 shows the tactic name
             // under id 0, object 5 the tactic details under id 1 (tactic 0
-            // clears, else member 4's packet `tactic`). The port keeps one
+            // clears, else member 4's packet `tactic`). This keeps one
             // tactic for the open and the exiting details, as its drawing does.
             let ops = || {
                 let mut ops = Vec::new();
@@ -1351,7 +1351,7 @@ impl World {
             1,
             record.as_ref().map(|(words, _, _)| words.clone()),
         ));
-        // The record's bytes; the port reads them only with a record.
+        // The record's bytes, read only when there is a record.
         let (ailment, skill) = record.map_or((0, 0), |(_, ailment, skill)| (ailment, skill));
         // Object 5: the ailment name under id 2.
         queer_name(&mut ops, 5, 2, ailment);

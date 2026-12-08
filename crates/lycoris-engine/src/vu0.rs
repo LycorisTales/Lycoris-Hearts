@@ -1,4 +1,4 @@
-//! VU0 macro-mode float operations as the port models them, in one place.
+//! VU0 macro-mode float operations, modelled in one place.
 //!
 //! Many vector steps run on VU0 in macro mode (`vsub`, `vmul`,
 //! `vmula`/`vmadd`/`vmsub` accumulator chains, `vadday`/`vmaddz` lane sums,
@@ -123,7 +123,7 @@ pub fn row_dot_point(rows: &[[f32; 4]; 4], point: [f32; 4]) -> [f32; 3] {
 }
 
 /// The `vmulax`/`vmadday`/`vmaddaz`/`vmaddw` transform of a point by a
-/// row-vector matrix in memory, written for the port's (transposed) matrix
+/// row-vector matrix in memory, written for this code's (transposed) matrix
 /// `m`: lane r = ((m[r][0] x + m[r][1] y) + m[r][2] z) + m[r][3] w, as the
 /// box and limited-plane constraints use it.
 #[must_use]
@@ -161,7 +161,7 @@ pub fn quaternion_product(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [xyz[0], xyz[1], xyz[2], w]
 }
 
-/// The inverse of a rotation-and-translation matrix in the port convention:
+/// The inverse of a rotation-and-translation matrix in this code's convention:
 /// the 3x3 transposed, and lane c of the translation `-(((m0c t0) + m1c t1) +
 /// m2c t2)` (`vmulax.xyz`, `vmadday.xyz`, `vmaddz.xyz`, then a negation by
 /// -1, exact). Row 3 is (0, 0, 0, 1); what the source leaves there is never

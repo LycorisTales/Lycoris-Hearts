@@ -96,9 +96,9 @@ pub fn markers(list: &[u8], budget: usize) -> io::Result<Vec<Marker>> {
     Ok(result)
 }
 
-/// `lycoris_vfs.is_compressed` / `decompress[0]`: an SLZ/SLE block decodes to
-/// its first block, anything else is already the payload. The chain's further
-/// blocks are deliberately not joined; a caller that needs them addresses them.
+/// An SLZ/SLE block decodes to its first block; anything else is already the
+/// payload. The chain's further blocks are not joined; a caller that needs
+/// them addresses them.
 fn unwrap_block(bytes: &[u8], limit: usize) -> io::Result<Vec<u8>> {
     if !matches!(bytes.get(..3), Some(b"SLZ") | Some(b"SLE")) {
         let mut copy = Vec::new();

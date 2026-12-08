@@ -1,4 +1,4 @@
-//! Callback lineage and EE consumer phase are distinct joined-clock inputs.
+//! Callback lineage and EE consumer phase are separate inputs to the music clock.
 use super::*;
 use crate::native_sound::{
     NativeSePlay, NativeSoundCommand, NativeSoundProfile, NativeSoundReceipt, RoomParameters,
@@ -8,7 +8,7 @@ use crate::world::audio::SeParams;
 fn controller() -> io::Result<BgmController> {
     let mut controller =
         BgmController::new(QualifiedBgmInit::usa_small_ring(false)).map_err(io::Error::other)?;
-    // Control-only fixture; source driver/DSP qualification has separate tests.
+    // Control-only fixture; the sound driver and DSP have separate tests.
     controller
         .install_sound(NativeSoundProfile {
             rooms: [RoomParameters {
@@ -110,7 +110,7 @@ fn held_play_reply_emits_pending_stop_in_the_observing_run_and_preserves_receipt
     ));
 
     // The Play callback belongs to a held credit at EE1. Its pending Stop is
-    // emitted only when the joined EE2 observation phase consumes that reply.
+    // emitted only when the EE2 observation phase consumes that reply.
     let reply = held_reply(1, 1, play.serial, 2);
     let original_reply = reply.clone();
     let scope = consumer(3);

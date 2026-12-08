@@ -194,7 +194,7 @@ impl<T: Clone + PartialEq> EquipmentElement<T> {
         }
     }
 
-    /// Advances both slots. Completion bit 8 remains eligible on later Runs.
+    /// Advances both slots. Completion bit 8 can still be set on later Runs.
     /// A host error is terminal for this Run; callers must not silently retry
     /// callbacks which already mutated state.
     pub fn run(

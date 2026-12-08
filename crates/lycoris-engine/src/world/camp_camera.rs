@@ -50,7 +50,7 @@ impl CampCameraSnapshot {
         }
     }
 
-    /// Heap retained by the displaced camera, including camera controller,
+    /// Heap held by the displaced camera, including camera controller,
     /// vibration, diagnostic, and bounded report Vec buffers.
     #[must_use]
     pub fn retained_bytes(&self) -> usize {

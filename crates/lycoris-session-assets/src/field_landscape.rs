@@ -144,7 +144,7 @@ impl Binding {
             .iter()
             .map(landscape::GroupState::from_authored)
             .collect::<io::Result<Vec<_>>>()?;
-        // A tree from another incarnation of the scene is not this binding's.
+        // A tree from another instance of the scene is not this binding's.
         let visibility = visibility.filter(|tree| {
             tree.objects().len() == nodes.len() && tree.groups().len() == landscape.groups.len()
         });

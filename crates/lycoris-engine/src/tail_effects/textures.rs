@@ -133,13 +133,13 @@ pub enum TextureOwner {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct TextureRegistry {
-    // None is an unresolved live renderer at its actual admission position.
-    // An older qualified match cannot override a newer unresolved handler.
+    // None is a live renderer without a texture layout, kept at the position it was
+    // attached. An older matching handler cannot override a newer one without a layout.
     handlers: Vec<(TextureOwner, Option<TextureHandler>)>,
 }
 impl TextureRegistry {
-    /// Called once when a real model handler is attached. An unqualified
-    /// provider is retained explicitly; a later lookup cannot call it absent.
+    /// Called once when a real model handler is attached. A handler without a
+    /// texture layout is still kept, so a later lookup does not treat it as absent.
     pub fn attach(
         &mut self,
         owner: ActorId,

@@ -11,7 +11,7 @@
 //!   picture drawn ahead was not yet due, so the game picture repeated).
 //! - `redraw_late`: a present 20 ms or more after the previous one, with what
 //!   happened once a refresh had passed since that previous present:
-//!   admission checks (`polls`, `wait_polls` of them answered Wait,
+//!   redraw checks (`polls`, `wait_polls` of them answered Wait,
 //!   `lock_polls` on a busy lock), redraw requests and events, skipped
 //!   redraws and the last Wait reason; plus the longest gap between checks
 //!   and the longest request-to-event delay since that present. A check
@@ -33,7 +33,7 @@ const PERIOD: Duration = Duration::from_nanos(16_666_667);
 /// More than one 60 Hz refresh, as `surface_acquire` uses.
 const LATE: Duration = Duration::from_millis(20);
 
-/// Why an admission check answered Wait.
+/// Why a redraw check answered Wait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WaitReason {
     Admitted,
@@ -109,7 +109,7 @@ struct Span {
     lock_polls: u32,
     /// The last Wait reason among the counted checks.
     reason: Option<WaitReason>,
-    /// The longest gap between two admission checks.
+    /// The longest gap between two redraw checks.
     poll_gap: Duration,
     requests: u32,
     wakes: u32,
@@ -140,7 +140,7 @@ impl RedrawProbe {
         self.last_present.is_some_and(|at| now >= at + PERIOD)
     }
 
-    /// An admission check at `now` and its answer.
+    /// A redraw check at `now` and its answer.
     pub(crate) fn poll(&mut self, now: Instant, admission: RedrawAdmission, reason: WaitReason) {
         if let Some(last) = self.last_poll {
             self.span.poll_gap = self.span.poll_gap.max(now.saturating_duration_since(last));

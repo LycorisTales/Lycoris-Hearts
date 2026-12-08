@@ -60,7 +60,7 @@ pub(crate) trait MotorTransport {
 pub(crate) struct SelectedMotors<T: MotorTransport> {
     transport: T,
     endpoint: Option<MotorEndpoint>,
-    /// An admitted endpoint that cannot rumble, kept so polls don't reopen it.
+    /// A selected endpoint that cannot rumble, kept so polls don't reopen it.
     refused: Option<MotorEndpoint>,
     capability: MotorCapability,
     submitted: Option<MotorOutput>,
@@ -114,7 +114,7 @@ impl<T: MotorTransport> SelectedMotors<T> {
         if self.endpoint.as_ref() == Some(&endpoint) || self.refused.as_ref() == Some(&endpoint) {
             return Ok(());
         }
-        // A failed old zero remains best effort; invalidate before new admission.
+        // Zeroing the old endpoint is best effort; release it before taking the new one.
         let _ = self.release();
         let capability = self.transport.capability(&endpoint)?;
         if !capability.rumble() {

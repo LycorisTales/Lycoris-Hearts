@@ -291,7 +291,7 @@ pub(crate) fn status() -> Option<Status> {
 }
 
 /// True means an active journal handled the diagnostic, including queue drops.
-/// The caller must then avoid its synchronous legacy file writer.
+/// The caller must then skip its own synchronous accuracy-log file write.
 pub(crate) fn record(message: &str) -> bool {
     let Ok(current) = active().lock() else {
         return false;
@@ -1252,8 +1252,8 @@ impl Journal {
                     .iter()
                     .chain(entry.evidence_history.iter())
                     .find(|evidence| {
-                        // Each receipt has its own integrity claim. A matching
-                        // path cannot qualify a conflicting hash or build receipt.
+                        // Each file record is checked on its own path, size,
+                        // hash and build; a matching path alone is not enough.
                         let key = format!("{:?}", evidence_receipt(evidence));
                         if let Some(valid) = self.checked_evidence.get(&key) {
                             return *valid;
@@ -1515,7 +1515,7 @@ impl Journal {
                 if let Some(index) = events.iter().position(|event| !event.manual_lifecycle()) {
                     events.remove(index);
                 } else {
-                    // Production admission caps unfinished marks at 64, and
+                    // Accepting new marks stops at 64 unfinished ones, and
                     // state pending work at eight, so this cannot be reached by
                     // a stalled host. Keep older lifecycle acknowledgments.
                     return;
@@ -1545,7 +1545,8 @@ impl Journal {
         serde_json::from_slice(&fs::read(path).ok()?).ok()
     }
 
-    /// This record is the durability boundary. Admission never precedes it.
+    /// A mark counts as saved only once this record is on disk; it is never
+    /// accepted before that.
     fn save_mark(&mut self, mark: ManualMark) -> io::Result<()> {
         let path = self.mark_path(mark.id);
         let previous_bytes = if path.exists() {
@@ -1753,7 +1754,7 @@ impl Journal {
             .and_then(|()| lycoris_core::file::sync_all(&file))
         {
             drop(file);
-            // We just created this file; no pre-existing evidence can be removed.
+            // We just created this file; no earlier screenshot can be removed.
             let _ = fs::remove_file(path);
             return Err(error);
         }

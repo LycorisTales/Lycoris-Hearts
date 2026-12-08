@@ -41,7 +41,7 @@ impl EventLeaveManager {
         !self.enter.is_empty() && !self.enter.contains(&(number, variant as u8))
     }
 
-    /// Heap bytes retained by the bounded enter-character identity list.
+    /// Heap bytes held by the bounded enter-character identity list.
     /// Fixed slot verdicts and fade counters live inline in the manager.
     pub(crate) fn retained_bytes(&self) -> usize {
         self.enter.capacity() * std::mem::size_of::<(u32, u8)>()

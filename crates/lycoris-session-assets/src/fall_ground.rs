@@ -1,4 +1,4 @@
-//! Preparation-qualified RLF ownership for a Fall query transaction.
+//! The prepared RLF landscape a Fall query reads and updates.
 use crate::{
     LANDSCAPE_EDGES, LANDSCAPE_GROUPS, LANDSCAPE_QUERY_TRIANGLES, LANDSCAPE_TRIANGLES,
     LandscapeCache, SourceAssets, field_landscape,
@@ -172,7 +172,7 @@ struct Source {
 }
 
 impl Source {
-    /// Evaluate source matrices against the retained frame into the private
+    /// Evaluate source matrices against the stored frame into the private
     /// scene shadow, then apply each group's write at its actual query edge.
     fn refresh_targets(&mut self) -> io::Result<Vec<landscape::GroupState>> {
         let mut targets = self.states.clone();
@@ -187,7 +187,7 @@ impl Source {
             )?;
         } else {
             // No group attached an object: each takes its group writes over
-            // the retained state.
+            // the stored state.
             let landscape = rlf::parse(&self.bytes, LANDSCAPE_GROUPS, LANDSCAPE_TRIANGLES)?;
             let first = field_landscape::first_headers(&landscape.groups);
             for (index, (group, state)) in landscape.groups.iter().zip(&mut targets).enumerate() {
@@ -317,7 +317,7 @@ impl PreparedGroundSource for Source {
         to: NativeQuad,
     ) -> io::Result<Option<lycoris_engine::movement::CrossSegment>> {
         // No refresh call here: the cross query's preceding destination height
-        // query already refreshed these retained group words.
+        // query already refreshed these stored group words.
         let landscape = rlf::parse(&self.bytes, LANDSCAPE_GROUPS, LANDSCAPE_TRIANGLES)?;
         let index = usize::from(group);
         let Some(record) = landscape.groups.get(index) else {

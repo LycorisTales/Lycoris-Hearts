@@ -116,7 +116,7 @@ fn localized_bank_digest_refreshes_only_after_successful_atomic_admission() -> i
     let before = bank_future_words(bank.clone());
     let mut missing_program = original.clone();
     // Preserve the first requested program and omit the second. Preparation
-    // finds one replacement before refusing the remaining source admission.
+    // finds one replacement before refusing the bank because the other is missing.
     missing_program[0x62..0x64].copy_from_slice(&0x60u16.to_le_bytes());
     let missing_program = SeBank::load(1, "incomplete alternate", missing_program)?;
     assert!(

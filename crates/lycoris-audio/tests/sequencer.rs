@@ -916,7 +916,7 @@ fn lfo_decoded_controllers_change_live_pcm_and_clone_replay_exactly() -> io::Res
         (events, samples)
     };
     // The first two key-on/frame walks consume delay. PCM remains identical
-    // even though the source commands and retained future state differ.
+    // even though the source commands and kept future state differ.
     for _ in 0..2 {
         assert_eq!(
             block(&mut ordinary, &mut ordinary_mixer).1,

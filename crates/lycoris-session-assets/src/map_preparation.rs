@@ -187,7 +187,7 @@ impl PreparedMapBundle {
                     }
                 }
                 // The landscape decode above already reports its source
-                // failure. Keep ground metadata unqualified without adding
+                // failure. Leave ground metadata unset without adding
                 // a second diagnostic for that same failed dependency.
                 None => {}
             }

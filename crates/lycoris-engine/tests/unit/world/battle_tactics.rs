@@ -321,7 +321,7 @@ fn analyze_frame_messages_follow_the_base_window() -> io::Result<()> {
 }
 
 /// Drives the real banter manager's AddRequest/Process into its showing
-/// state; StartShow's script receipt names `slot`.
+/// state; StartShow's script reply names `slot`.
 struct ShowingLine {
     slot: usize,
 }

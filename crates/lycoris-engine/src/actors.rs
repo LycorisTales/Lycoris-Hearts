@@ -15,7 +15,7 @@ pub const ACTOR_SLOTS: usize = 196;
 
 /// A typed generational identifier for one live actor.
 ///
-/// `index` is the engine's own slot index. `generation` is this port's: it
+/// `index` is the engine's own slot index. `generation` is added here: it
 /// increments every time the slot is re-created, so a stale id from an earlier
 /// occupant resolves to nothing instead of to whoever moved in.
 #[derive(
@@ -161,7 +161,7 @@ pub struct Actor {
 
     pub modelling_selector: Option<u8>,
     pub model_load: ModelLoadState,
-    /// Load-check mask for actors admitted through shared model resources.
+    /// Load-check mask for actors loaded through shared model resources.
     pub shared_model_load: Option<u16>,
     /// Which model the currently installed model-tied facts came from.
     pub model_facts: ModelFacts,
@@ -191,7 +191,7 @@ pub struct Actor {
 
     pub camera_walk: Option<crate::character_display::CharacterWalk>,
     pub attachment: Option<Attachment>,
-    /// Children are prepended to a parent's list. A retained serial preserves sibling order
+    /// Children are prepended to a parent's list. A kept serial preserves sibling order
     /// across detach/reattach, slot reuse, cloning and checkpoint restore.
     pub attachment_serial: u64,
     pub anim: CharacterAnim,
@@ -255,16 +255,16 @@ pub struct Actor {
     /// The move class owns Fall. Movement storage exists before the mask-1
     /// data attach and does not establish class presence.
     pub fall: Option<FallController>,
-    /// The character's retained status bits 0/5 and inhibit bit 10 for Fall,
+    /// The character's kept status bits 0/5 and inhibit bit 10 for Fall,
     /// plus bit 11 written by escape activation and read by parameter 24.
-    /// Existing contact/event/reaction booleans remain their sole owners.
+    /// Contact/event/reaction state stays in its existing booleans only.
     pub fall_character_bits: u32,
     pub collision_present: bool,
     /// Identity of the collision allocation, distinct from actor-slot
     /// identity so a same-turn mask-1 detach/reattach retires its cached pointer.
     pub(crate) collision_generation: u32,
-    /// Character setup qualifies this class from RCAD+09 bit4; an unanswered
-    /// fact is distinct from a qualified absent Option.
+    /// Character setup decides this class from RCAD+09 bit4; an undecided
+    /// class is distinct from a decided absent Option.
     pub option_present: bool,
     pub option_qualified: bool,
 
@@ -414,7 +414,7 @@ impl Actor {
         self.collision_present = true;
         self.collision_generation = next;
         // The data attach constructs the collision radius as zero, then
-        // caches the first admitted current RTA volume. A previous class's
+        // caches the first accepted current RTA volume. A previous class's
         // Guard-adjusted radius cannot survive this reallocation.
         self.animation
             .collision_fields
@@ -533,7 +533,7 @@ impl Actor {
         self.fall_character_bits = (self.fall_character_bits & !0x21) | (bits & 0x21);
     }
 
-    /// Portable class admission and exact controller future for World's
+    /// Fall class presence and exact controller state for World's
     /// digest. These fields are inline and ActorStore already charges them.
     pub fn fold_fall_digest(&self, fold: &mut dyn FnMut(u32)) {
         if self.animation.halt_flags_90 != 0 {
@@ -1857,7 +1857,7 @@ impl ActorStore {
     }
 
     /// Detaching data ignores the slot mask for a clone.
-    /// This literal source-head store is not a predecessor-search unlink.
+    /// This stores straight into the source's head; it does not search for the previous link.
     pub(crate) fn detach_clone_animation(&mut self, id: ActorId) -> bool {
         let Some(actor) = self.get(id) else {
             return false;
@@ -1905,7 +1905,7 @@ impl ActorStore {
         let source = actor.clone_of;
         let next = actor.clone_next;
         // The character's own data detach, separate from animation detach.
-        // Keep the literal source-head store; do not repair a predecessor.
+        // Store straight into the source's head; do not repair the previous link.
         if let Some(origin) = source.and_then(|source| self.get_mut(source)) {
             origin.clone_next = next;
             // A detach that leaves the source with no clone head sets its

@@ -57,8 +57,8 @@ impl<'a> AssetGround<'a> {
         binding: GroundBinding,
         state: BackgroundQueryState,
     ) -> Self {
-        // Height lookups read slot 0's RLF data as it lies, with no admission
-        // step that can fail. A provider that cannot qualify the slot
+        // Height lookups read slot 0's RLF data as it lies, with no checking
+        // step that can fail. A provider that cannot check the slot
         // (unprepared metadata, a digest mismatch, an archive read error) keeps
         // the provider's plain landscape answer, and the reason is kept for the
         // caller to state instead of being dropped.
@@ -169,7 +169,7 @@ impl GroundQuery for AssetGround<'_> {
         #[cfg(feature = "step2-debug")]
         let hit = if self.debug_walk_freely {
             // The shared cache is written after the height lookup.
-            // A partial legacy GroundHit cannot initialize the other words.
+            // A partial three-word GroundHit cannot initialize the other words.
             if let Some(payload) = self
                 .background_query
                 .as_mut()
@@ -284,7 +284,7 @@ impl BattleGroundQuery for AssetGround<'_> {
             return Ok(BattleHeight::MISS);
         }
         // The battle height step copies all 48 bytes into two persistent recovery
-        // snapshots. A legacy three-word GroundHit cannot qualify the other nine words.
+        // snapshots. A three-word GroundHit cannot supply the other nine words.
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "Battle2 terrain requires a prepared native twelve-word height result",

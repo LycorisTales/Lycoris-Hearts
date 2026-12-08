@@ -423,7 +423,7 @@ impl CharacterRotate {
         self.current_quaternion = quaternion;
     }
 
-    /// Copies the supplied quaternion to both retained
+    /// Copies the supplied quaternion to both kept
     /// rotation fields without replacing the existing capture or mode.
     pub(crate) fn set_chara_quaternion(&mut self, quaternion: [f32; 4]) {
         self.target_quaternion = quaternion;
@@ -2792,8 +2792,8 @@ pub trait GroundQuery {
         true
     }
 
-    /// A qualified absent/disabled cross query clears the shared query
-    /// payload. Legacy providers may have no such owner and preserve it.
+    /// A known absent/disabled cross query clears the shared query
+    /// payload. Providers without a shared query payload keep it as it is.
     fn absent_cross(&mut self) -> io::Result<()> {
         Ok(())
     }

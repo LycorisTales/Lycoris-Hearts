@@ -17,7 +17,7 @@ pub const ENGINE_TICK_RATE: u32 = 60;
 
 /// What one decoded `AudioCommand` asks for.
 ///
-/// Only the opcodes with a transcribed operand layout carry named fields; the
+/// Only the opcodes with a known operand layout carry named fields; the
 /// rest travel with their operands so a report can show exactly what was asked
 /// and refused. Opcode numbers are `lycoris-engine`'s command table rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,8 +45,8 @@ pub enum AudioRequest {
         opcode: u8,
         operands: Vec<i64>,
     },
-    /// `0x78`/`0x79`/`0x7A`: the listener, field and stack commands D005 leaves
-    /// open. Carried, never guessed at.
+    /// `0x78`/`0x79`/`0x7A`: listener, field and stack commands this schedule
+    /// does not decode. Carried, never guessed at.
     Positional {
         opcode: u8,
         operands: Vec<i64>,
@@ -110,7 +110,7 @@ pub const LATE_REPORTS_KEPT: usize = 256;
 /// Requests [`Self::due`] has already handed out are released on the next
 /// [`Self::submit`], as [`crate::voice_schedule::VoiceSchedule`] does: nothing
 /// reads them again, and the timeline clones this schedule into every audio
-/// checkpoint, so keeping them made each checkpoint carry every SE request of
+/// checkpoint, so keeping them would make each checkpoint carry every SE request of
 /// the session.
 #[derive(Debug, Clone)]
 pub struct SeSchedule {

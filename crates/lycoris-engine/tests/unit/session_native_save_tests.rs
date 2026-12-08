@@ -1,4 +1,4 @@
-//! Synthetic host replay evidence, not a fixture for native game behaviour.
+//! Synthetic host replay checks, not a fixture for the game's own behaviour.
 use super::*;
 use crate::{
     actors::CreateOutcome,

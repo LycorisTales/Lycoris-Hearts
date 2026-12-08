@@ -1,5 +1,5 @@
-//! Host eligibility around actual ordinary Run outcomes. These fixtures have
-//! no seeded native config or physical endpoint; a committed zero pair still
+//! When the host may drive the motors, around actual ordinary Run outcomes. These
+//! fixtures have no seeded game config or physical endpoint; a committed zero pair still
 //! has to be attributed and revoked exactly like any other logical pair.
 use super::*;
 
@@ -78,7 +78,7 @@ fn picture_fault_keeps_the_commit_and_failed_picture_revokes_it() -> io::Result<
             publication.completed_tick.0,
         ),
     );
-    // An omitted picture output never stops play, so the eligible pair stays.
+    // An omitted picture output never stops play, so the published pair stays.
     assert!(!worker.halted);
     assert!(worker.committed_motor.is_some());
     assert_eq!(

@@ -1,6 +1,6 @@
 //! Deterministic clock credits and the source-work service boundary.
 //!
-//! This clock is the named portable 60 Hz IOP / 48 kHz DMA policy. Device queue
+//! This clock steps at 60 Hz IOP frames with 48 kHz DMA. Device queue
 //! depth and endpoint consumption never produce credits or sound-driver readiness.
 use crate::{
     bgm_control::{
@@ -122,7 +122,7 @@ impl Drop for BgmCostProbe {
             recorded: self.recorded,
             tail_us: self.cursor.elapsed().as_micros(),
         };
-        // A poisoned or full diagnostic sink never changes source admission.
+        // A poisoned or full diagnostic sink never affects the music.
         if let Ok(mut rows) = bgm_cost_rows().lock()
             && rows.len() < 4_096
         {
@@ -205,7 +205,7 @@ pub struct BgmClockCredit {
     pub dma_frames: u32,
 }
 
-/// Lossless run-length encoding of explicit admitted clock inputs. Work stages
+/// Lossless run-length encoding of explicit accepted clock steps. Work stages
 /// and decoded PCM are regenerated, never inferred from the span's count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmCreditSpan {
@@ -271,7 +271,7 @@ impl BgmClockState {
         Ok(credit)
     }
 
-    /// Validate a candidate before any mutable decoder or clock state commits.
+    /// Validate a clock step before any mutable decoder or clock state commits.
     pub fn accepted(self, credit: BgmClockCredit) -> io::Result<Self> {
         if Some(credit.serial) != self.accepted_serial.checked_add(1)
             || Some(credit.iop_frame) != self.iop_frame.checked_add(1)
@@ -344,7 +344,7 @@ impl BgmClockState {
 pub struct BgmCreditJournal {
     spans: Vec<BgmCreditSpan>,
     clock: BgmClockState,
-    /// The clock before the first retained span: the zero clock for a journal
+    /// The clock before the first kept span: the zero clock for a journal
     /// that starts at the session's cold cut, a restored snapshot's cut, or
     /// the last credit [`Self::forget_before`] dropped.
     base: BgmClockState,
@@ -439,7 +439,7 @@ impl BgmCreditJournal {
     pub fn clock(&self) -> BgmClockState {
         self.clock
     }
-    /// The clock before the first retained span; see [`Self::starting_at`].
+    /// The clock before the first kept span; see [`Self::starting_at`].
     pub fn base(&self) -> BgmClockState {
         self.base
     }
@@ -542,7 +542,7 @@ impl BgmDispatch {
     }
 }
 
-/// One accepted logical clock credit. Empty output still owns this ordinal.
+/// One accepted clock step. Empty output still uses up this serial.
 #[serde_with::serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmCommittedBatch {
@@ -601,7 +601,7 @@ pub struct BgmBatchAck {
     pub disposition: BgmBatchDisposition,
 }
 
-/// A physical delivery gap is reported without changing any logical credit.
+/// A gap in audio output delivery is reported without changing any clock step.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmDeliveryOverrun {
     pub first_service_serial: u64,
@@ -665,8 +665,8 @@ pub struct BgmServiceStatus {
     pub delivery_overrun: Option<BgmDeliveryOverrun>,
 }
 
-/// An owned numeric source checkpoint. Immutable source descriptors/PCM may be
-/// shared, but no mutable service/provider is authoritative for this cut.
+/// A self-contained checkpoint of the music state. Immutable source descriptors
+/// and PCM may be shared, but nothing in it depends on a live service or provider.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BgmFrozenCut {
     pub cut: BgmServiceCut,
@@ -677,12 +677,12 @@ pub struct BgmFrozenCut {
     pub consumed_receipt: u64,
     pub last_operation_serial: u64,
     pub failure: Option<String>,
-    /// Exact eligible immutable admissions at this cut. Provider cache warmth
-    /// cannot add a future source through a restored held-credit boundary.
+    /// The prepared music sources usable at this cut. A warm provider cache
+    /// cannot add a later source through a restored held clock step.
     pub prepared: Vec<BgmPreparedAdmission>,
     clock: BgmClockState,
-    // Bounded physical transport is retained for an explicit direct handoff.
-    // It never contributes to portable readiness or a future-state digest.
+    // Bounded audio output is kept for an explicit direct handoff.
+    // It never counts toward readiness or a state digest.
     // A session snapshot leaves it out without losing audio: every batch held
     // here is PCM for IOP frames at or before the saved tick, and everything
     // still playing lives in `work` and `control`, which the snapshot keeps.
@@ -734,8 +734,8 @@ impl BgmFrozenCut {
             admission.descriptor.fold_digest(word);
         }
         // A refused attempt has no accepted credit and is recorded by the
-        // accuracy-stop transcript. Neither that external admission fault nor
-        // physical delivery changes the last accepted portable source head.
+        // accuracy-stop transcript. Neither that outside fault nor output
+        // delivery changes the last accepted music state.
     }
     pub fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
@@ -919,7 +919,7 @@ pub trait BgmServicePort: Send + Sync {
     fn restore(&self, saved: BgmFrozenCut, attachment: u64) -> io::Result<()>;
     fn journal_through(&self, serial: u64) -> io::Result<Vec<BgmCreditSpan>>;
     /// Restore a saved cut with no journal history before it: the journal
-    /// restarts at the cut's own clock. Same barrier/attachment rules as
+    /// restarts at the cut's own clock. Same freeze/attachment rules as
     /// `restore`; delivery is discarded (nothing held).
     fn restore_snapshot(&self, _saved: BgmFrozenCut, _attachment: u64) -> io::Result<()> {
         Err(io::Error::new(
@@ -941,8 +941,8 @@ pub trait BgmServicePort: Send + Sync {
     fn failure(&self) -> Option<String>;
     fn peek_batch(&self) -> io::Result<Option<BgmCommittedBatch>>;
     fn ack_batch(&self, ack: BgmBatchAck) -> io::Result<()>;
-    /// Start a newer physical delivery epoch after a delivery overrun. None
-    /// while a job, staged Run or barrier owns the head (retry later).
+    /// Start a newer output delivery epoch after a delivery overrun. None
+    /// while a job, staged Run or freeze holds the head (retry later).
     fn rebind_delivery(&self, _attachment: u64) -> io::Result<Option<BgmDeliveryRebind>> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -951,7 +951,7 @@ pub trait BgmServicePort: Send + Sync {
     }
 }
 
-/// Where a rebound physical consumer resumes: every batch through this cut
+/// Where a reconnected audio output resumes: every batch through this cut
 /// was produced under the previous epoch, and the next one continues it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmDeliveryRebind {
@@ -1078,7 +1078,7 @@ impl BgmLedger {
 }
 
 /// The only mutable BGM source driver. A finite pure job runs outside the lock;
-/// a barrier closes admission before joining that one job.
+/// a freeze stops accepting clock steps, then waits for that one job to finish.
 #[derive(Debug)]
 pub struct BgmService {
     profile: QualifiedBgmInit,
@@ -1086,7 +1086,7 @@ pub struct BgmService {
     joined: Condvar,
 }
 
-// Final-owner destruction is a fallback for a bounded diagnostic stopped
+// Dropping the last handle is a fallback for a bounded diagnostic stopped
 // before its post-window drain. No source work is created or skipped here.
 impl Drop for BgmService {
     fn drop(&mut self) {
@@ -1257,8 +1257,8 @@ impl BgmService {
         staged: bool,
     ) -> io::Result<Option<BgmStagedRun>> {
         let mut ledger = self.lock()?;
-        // Accept only while the leased Arc is still the head, at the cut,
-        // attachment and command FIFO the job was admitted with.
+        // Accept only while the held Arc is still the head, at the cut,
+        // attachment and command queue the job started with.
         if ledger.in_flight != Some(job.lease)
             || ledger.attachment != job.lease.attachment
             || ledger.cut() != job.lease.from
@@ -1307,8 +1307,8 @@ impl BgmService {
                 .collect();
             let mut callbacks = ledger.callbacks.clone();
             callbacks.extend(step.receipts);
-            // Seal the complete new numeric owner once. Nothing from this job
-            // is accepted until it is the sealed candidate.
+            // Seal the complete new music state once. Nothing from this job
+            // is accepted until it is sealed.
             let next_head = BgmOwnedHead::seal(step.next);
             if staged {
                 let clock = ledger.journal.clock().accepted(job.credit)?;
@@ -1432,8 +1432,8 @@ impl BgmService {
             ));
         }
         // A public saved work value can have changed since it was captured.
-        // Restore seals that validated value as a new owner, so no older job
-        // can still own it.
+        // Restore seals that validated value as a new head, so no older job
+        // can still hold it.
         let restored_head = BgmOwnedHead::seal(saved.work);
         // All fallible checks finish before replacing this attachment.
         ledger.attachment = attachment;
@@ -1607,9 +1607,9 @@ impl BgmServicePort for BgmService {
                 ..
             }) = &row.command
             {
-                // Joined admissions precede this credit's command prefix.
-                // Re-reserve hot file banks as well: another admission may
-                // collect an otherwise completed alias before its queued Play.
+                // Banks bound while frozen come before this credit's commands.
+                // Ask again for loaded file banks too: another bank bind may
+                // drop an otherwise completed alias before its queued Play.
                 if (request.bank < 0 || !sound.bank_prepared(*request))
                     && !demands.contains(request)
                 {
@@ -1693,8 +1693,8 @@ impl BgmServicePort for BgmService {
                 .wait(ledger)
                 .map_err(|_| io::Error::other("music service lock poisoned"))?;
         }
-        // A failed job has no accepted credit. Save still owns the last good
-        // numeric head and a named fault, so diagnostic capture remains usable.
+        // A failed job has no accepted credit. A save still gets the last good
+        // music state and a named fault, so diagnostic capture remains usable.
         Ok(ledger.frozen_cut())
     }
 
@@ -1940,10 +1940,10 @@ impl BgmServicePort for BgmService {
         Ok(())
     }
 
-    /// The contract's explicit rebind after a physical delivery overrun: the
-    /// retained undelivered batches and the recorded gap belong to the old
-    /// epoch and are dropped. No credit, journal row, head or digest changes;
-    /// the logical service never depended on their delivery.
+    /// The explicit rebind after an output delivery overrun: the kept
+    /// undelivered batches and the recorded gap belong to the old epoch and
+    /// are dropped. No credit, journal row, head or digest changes; the music
+    /// state never depended on their delivery.
     fn rebind_delivery(&self, attachment: u64) -> io::Result<Option<BgmDeliveryRebind>> {
         let mut ledger = self.lock()?;
         if attachment <= ledger.attachment {

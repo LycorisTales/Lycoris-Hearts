@@ -18,8 +18,8 @@ use crate::{
 };
 use std::sync::Arc;
 
-// The eight modifier bytes, exactly as retained in
-// `BattleSourceTables.battle_window_native`; this test imports no research CSV.
+// The eight modifier bytes, exactly as stored in
+// `BattleSourceTables.battle_window_native`.
 const MODIFIERS: [u8; 8] = [0x1a, 0x1b, 0x1c, 0x1d, 0x1f, 0x20, 0x6c, 0x58];
 fn id(index: u16) -> ActorId {
     ActorId {

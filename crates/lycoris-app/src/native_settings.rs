@@ -52,7 +52,7 @@ pub(crate) enum NativeSettingsAction {
     RoomVoice([f32; 3]),
 }
 
-/// Availability is host evidence. A unavailable choice never claims a working effect.
+/// Availability comes from the host. An unavailable choice never claims a working effect.
 pub(crate) struct NativeSettingsContext<'a> {
     pub art: Option<egui::TextureId>,
     /// How far the art's page extends the menu's own frame, across and down
@@ -4184,7 +4184,7 @@ mod tests {
     }
 }
 
-/// The Settings child's source ColorFade and the host presentation barrier.
+/// The Settings child's source ColorFade and whether the host has rendered and painted it.
 struct SettingsFade {
     fade: ColorFade,
     corners: [u32; 4],

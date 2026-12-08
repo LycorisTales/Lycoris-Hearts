@@ -117,7 +117,7 @@ fn buses_preserve_unclamped_48_voice_and_24_voice_sums() -> io::Result<()> {
 }
 
 /// The free-voice ring, read from the synth's future words: four master
-/// words, the qualified-reverb tag and two random words come first.
+/// words, the external-reverb tag and two random words come first.
 fn free_ring(synth: &Synth) -> Vec<usize> {
     let mut words = Vec::new();
     synth.fold_future(&mut |word| words.push(word));

@@ -401,7 +401,7 @@ mod tests {
             [participants[0].identity, identity(2)]
         );
         // The dead hero's physical actor was removed before stage2. A newly
-        // attached recipient can be present even without a retained EXP result.
+        // attached recipient can be present even without a stored EXP result.
         acquisition
             .select_reflection_recipients(&[identity(2), identity(8)])
             .unwrap();
@@ -740,7 +740,7 @@ pub enum RewardUpdate {
         actor: ActorId,
         delta: i8,
     },
-    /// Settlement strips all must-drop-eligible rows from each NPC
+    /// Settlement strips all must-drop rows from each NPC
     /// whose source id appears in the reward list, including overflow rows.
     RemoveDroppableNpcItems {
         character: u32,
@@ -793,7 +793,7 @@ pub struct Acquisition {
     pub learned_volty: Vec<u8>,
     pub revealed_skills: Vec<u8>,
     pub skill_level_ups: Vec<SkillLevelUp>,
-    /// Experience-reflection parameter copies retained for the result-window
+    /// Experience-reflection parameter copies kept for the result-window
     /// countdown.
     pub experience_records: Vec<ReflectionRecord>,
     pub learned_link: u8,

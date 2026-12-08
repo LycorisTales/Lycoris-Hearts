@@ -23,7 +23,7 @@ pub struct Limits {
 #[derive(Debug)]
 pub struct TextureAsset {
     pub reference: [u32; 2],
-    /// A failed reference is retained for inspection, never replaced by pixels.
+    /// A failed reference is kept for inspection, never replaced by pixels.
     pub decoded: Result<crate::fis::RgbaImage, String>,
 }
 #[derive(Debug)]
@@ -118,9 +118,9 @@ impl Prepared<'_> {
         Ok(Textures { assets, materials })
     }
 }
-/// Retain decoded geometry and deduplicated material headers for one FPS.
+/// Keep decoded geometry and deduplicated material headers for one FPS.
 /// Limits for vertices/triangles apply to the entire result, not each record.
-/// Incoming state and position scale are explicit evidence-dependent inputs.
+/// Incoming VIF state and position scale are passed in by the caller.
 ///
 /// This is [`unpack`] followed by [`Unpacked::into_prepared`]; there is one VIF
 /// unpack in this crate and both entry points run it.
@@ -148,11 +148,11 @@ pub struct UnpackedMesh {
 ///
 /// Nothing here depends on a pose, a placement matrix or a scale-flag mode;
 /// those reach `lycoris_render::pose::prepare_posed`, which consumes this and
-/// never re-runs it. It borrows nothing, so a caller may retain one and rebuild
+/// never re-runs it. It borrows nothing, so a caller may keep one and rebuild
 /// a [`Prepared`] from it per tick with [`Unpacked::to_prepared`].
 ///
-/// **The retained value is not the package's identity.** A caller that keeps
-/// one must key it by the package bytes it came from.
+/// A kept value does not identify its package. A caller that keeps one must
+/// key it by the package bytes it came from.
 #[derive(Debug)]
 pub struct Unpacked {
     pub meshes: Vec<UnpackedMesh>,
@@ -177,7 +177,7 @@ impl Unpacked {
         self.triangles
     }
 
-    /// A **lower bound** on the heap this retained unpack holds, for a caller
+    /// A lower bound on the heap this kept unpack holds, for a caller
     /// bounding a cache by bytes: the geometry vectors and the offset table.
     /// It is the sum of the allocations this type owns, not an allocator's
     /// accounting of them.
@@ -206,11 +206,11 @@ impl Unpacked {
     }
 
     /// The budget test [`prepare`] performs while it unpacks, for a caller
-    /// re-using a retained unpack under a fresh set of limits.
+    /// re-using a kept unpack under a fresh set of limits.
     ///
     /// `prepare` fails on the first underflow of its running budget, which is
     /// exactly when the *sum* exceeds the limit, which is what is checked here.
-    /// The decision is the same as `prepare`'s (a retained unpack is never
+    /// The decision is the same as `prepare`'s (a kept unpack is never
     /// served under a ceiling that would have refused the decode); the error
     /// messages differ.
     pub fn fits(&self, limits: Limits) -> io::Result<()> {
@@ -223,12 +223,12 @@ impl Unpacked {
         Ok(())
     }
 
-    /// Rebuild the borrowed half — the draw headers — over a **copy** of this
-    /// unpack's geometry, leaving the retained one intact.
+    /// Rebuild the borrowed half — the draw headers — over a copy of this
+    /// unpack's geometry, leaving the kept one intact.
     ///
     /// `segment` must be the segment this was unpacked from; a different one
-    /// would read different bytes at the retained offsets. The caller owns that
-    /// pairing, which is why the retained value carries no identity of its own.
+    /// would read different bytes at the stored offsets. The caller is
+    /// responsible for that pairing; this value does not record its package.
     pub fn to_prepared<'a>(&self, segment: &Segment<'a>) -> io::Result<Prepared<'a>> {
         let mut meshes = Vec::new();
         meshes
@@ -356,7 +356,7 @@ impl Unpacked {
 /// The record walk, the budget arithmetic and the per-record decode are
 /// `prepare`'s own, in `prepare`'s order — the draw header is still read at the
 /// point `prepare` read it, so a malformed header fails here and not later, and
-/// only its offset is retained.
+/// only its offset is kept.
 pub fn unpack(
     segment: &Segment<'_>,
     position_divisor: f32,

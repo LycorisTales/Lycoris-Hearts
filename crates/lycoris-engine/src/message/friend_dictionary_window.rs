@@ -304,7 +304,7 @@ impl FriendDictionaryWindow {
             DictionaryPhase::Detail if pressed & cancel_button() != 0 => Some(WindowInput::Cancel),
             DictionaryPhase::Detail if pressed & UP != 0 => Some(WindowInput::Up),
             DictionaryPhase::Detail if pressed & DOWN != 0 => Some(WindowInput::Down),
-            // The port's Complete exit is its Cancel arm.
+            // The Complete phase exits through the Cancel arm.
             DictionaryPhase::Complete if pressed & (confirm_button() | cancel_button()) != 0 => {
                 Some(WindowInput::Cancel)
             }
@@ -447,8 +447,8 @@ impl FriendDictionaryWindow {
     /// the complete book) in slot 0x26 and takes 2 when queued, 0x3E7
     /// otherwise; state 2 waits for the slot, attaches it and takes 3 in the
     /// same call; state 3 adds `(u32)(16.0 * sync)` to the byte alpha, clamps
-    /// it at 0x80, colours object 1 and is ready at 0x80. The port's picture
-    /// is resident when asked.
+    /// it at 0x80, colours object 1 and is ready at 0x80. Here the picture is
+    /// already resident when asked.
     fn run_top_texture(&mut self, sync: f32) {
         if self.top_texture_state == 1 {
             self.top_texture_state = 2;

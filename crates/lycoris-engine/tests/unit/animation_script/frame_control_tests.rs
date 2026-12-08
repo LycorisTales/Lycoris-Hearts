@@ -440,7 +440,7 @@ fn nonprogressing_controller_loop_stops_before_pose_publication() -> io::Result<
         })
         .unwrap();
     // Replacing the existing controller re-enters immediately, so even
-    // the first admitted Run must refuse this nonprogressing loop.
+    // the first Run must refuse this nonprogressing loop.
     let prior = world.actors.get(id).unwrap().animation.pose.clone();
     let error = world.run_actors(&mut assets, 1.0).unwrap_err();
     assert!(error.to_string().contains("AM05"));

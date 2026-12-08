@@ -110,7 +110,7 @@ impl CursorOrbit {
         segment.from_alpha = NEW_ALPHA;
         // The start colour and all four positions are rewritten, but this
         // slot's old endpoint alpha is kept. Usually it is zero; after
-        // overflow it can affect how long a resting point is retained.
+        // overflow it can affect how long a resting point is kept.
         self.tail = next;
     }
 
@@ -339,7 +339,7 @@ impl CursorHand {
     }
 }
 
-/// Retained float coordinates and controllers shared by ordinary camp cursors.
+/// Kept float coordinates and controllers shared by ordinary camp cursors.
 /// The target is keyed at time zero and the current position at the remaining
 /// duration. Each frame retargets a moving stop before decrementing that
 /// duration; it does not reconstruct the departure object on a later picture.

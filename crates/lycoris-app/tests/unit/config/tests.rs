@@ -148,8 +148,8 @@ fn retired_movie_decoder_keys_still_load_and_are_not_written_back() {
     assert!(text.lines().any(|line| line == "depth_of_field = off"));
 }
 
-/// The game always keeps playing past behavior the port has not implemented.
-/// A file from when that was a choice still loads; the line is dropped.
+/// The game always keeps playing past behavior that is not implemented.
+/// A file that still sets this option loads; the line is dropped.
 #[test]
 fn retired_accuracy_preview_key_still_loads_and_is_not_written_back() {
     for value in ["on", "off"] {

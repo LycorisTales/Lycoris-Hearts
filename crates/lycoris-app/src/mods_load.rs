@@ -58,7 +58,7 @@ pub fn load_for_game(game_path: &Path, enabled: bool) {
         session::turned_off(&mods_dir)
     };
     let mut report = loaded.report;
-    // Program text: only lines the port has.
+    // Program text: only lines the settings text already has.
     let mut text = std::collections::HashMap::new();
     for (key, line) in loaded.settings_text {
         if crate::settings_text::has_key(&key) {

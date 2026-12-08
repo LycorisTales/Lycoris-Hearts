@@ -1,9 +1,9 @@
-//! Battle runtime, source-backed rules, and retained presentation state.
+//! Battle runtime, rules, and persistent presentation state.
 //!
 //! Field scripts construct [`setup::BattleSetup`]; [`runtime`] drives the
 //! existing World tasks, actors, and ordinary EVD interpreter through combat
 //! and return. Source providers prepare the disc data, while actions and AI
-//! share the session RNG. Retained combat owners participate in checkpoints.
+//! share the session RNG. Persistent combat state is saved in checkpoints.
 
 pub mod action;
 pub mod ai;

@@ -5,14 +5,14 @@ use lycoris_formats::{
 };
 use std::io;
 
-/// Immutable material result retained with a prepared draw, before GPU upload.
+/// Immutable material result kept with a prepared draw, before GPU upload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnimatedBinding {
     pub texture: Option<usize>,
     pub scrolls: Vec<ScrollAnimation>,
 }
 
-/// A retained native texture-animation value addressed by its FPS attachment record.
+/// A stored native texture-animation value addressed by its FPS attachment record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LiveTextureValue {
     Scroll([i32; 2]),
@@ -26,8 +26,8 @@ pub struct LiveTextureRecord {
     pub value: LiveTextureValue,
 }
 
-/// Resolve retained per-record values, preserving duplicate IDs and attachment order.
-/// An exact record address is necessary: native controllers retain their bound pointer.
+/// Resolve stored per-record values, preserving duplicate IDs and attachment order.
+/// An exact record address is necessary: native controllers keep their bound pointer.
 pub fn binding_live(
     package: &[u8],
     segment: &Segment<'_>,

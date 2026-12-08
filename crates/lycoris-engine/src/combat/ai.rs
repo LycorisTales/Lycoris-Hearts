@@ -127,7 +127,7 @@ impl Default for AiBudget {
     }
 }
 
-/// SystemError paths with a defined continuation are retained and reported.
+/// SystemError paths with a defined continuation are kept and reported.
 /// Unsafe indexing or unavailable host data produces AiFault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AiSystemError {

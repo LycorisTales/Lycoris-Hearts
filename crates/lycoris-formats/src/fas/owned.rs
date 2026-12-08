@@ -61,7 +61,7 @@ impl OwnedAnimation {
     }
 
     /// Includes this wrapper, all Vec capacities and owned byte-span capacities.
-    /// Excludes a caller's separately retained original source allocation.
+    /// Excludes the original source allocation, if a caller keeps it separately.
     pub fn retained_bytes(&self) -> usize {
         self.retained_bytes
     }
@@ -115,7 +115,7 @@ fn vector_bytes<T>(vector: &Vec<T>) -> usize {
 }
 
 // The enum representation is required to charge owned capacity rather than
-// slice length, and to distinguish planned copies from actual retained bytes.
+// slice length, and to distinguish planned copies from bytes actually held.
 #[allow(clippy::ptr_arg)]
 fn span_bytes(span: &Cow<'_, [u8]>, planning: bool) -> usize {
     match span {

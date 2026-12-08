@@ -44,7 +44,7 @@ fn disabled_axes_come_from_the_previous_local_quaternion() {
 
     // Actor checkpoints clone both the billboard local and the last
     // successful pose-sample serial. With no new controller sample, a
-    // restored copy takes the same retained-local next step.
+    // restored copy takes the same next step from the kept local.
     let mut restored = state.clone();
     overrides.reset();
     state.run(&dynamics::IDENTITY, &pose, &mut overrides);

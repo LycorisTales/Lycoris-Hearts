@@ -91,7 +91,7 @@ fn root_nodes_names_and_volumes_keep_unread_fields() -> std::io::Result<()> {
         .nodes
         .first()
         .ok_or_else(|| std::io::Error::other("missing root"))?;
-    // The runtime pointer slot and +0x0B are retained, not zeroed.
+    // The runtime pointer slot and +0x0B are kept, not zeroed.
     assert_eq!(root.bound_object, 0xdead_beef);
     assert_eq!(root.reserved_b, 0x77);
     assert_eq!((root.broad_channel, root.volume_channel), (0x80, 0x40));

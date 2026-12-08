@@ -184,7 +184,7 @@ fn the_mailbox_hands_back_the_newest_eligible_tick_and_releases_the_rest() -> Re
             let _ = mailbox.offer(lease, 0);
         }
     }
-    // Audio has reached tick 2: tick 3 exists but is not eligible yet.
+    // Audio has reached tick 2: tick 3 exists but is not due yet.
     let lease = mailbox
         .take_newest_at_or_before(Tick(2))
         .ok_or("tick 2 is retained")?;
@@ -497,7 +497,7 @@ fn a_new_epoch_starts_the_picture_state_afresh() {
 /// Reproduce the adverse phase from the 416/25 Vulkan trace: the presenter
 /// owns the current packet while the worker keeps two successors prepared.
 /// Advancing one deadline at a time must collect every tick in order; the
-/// newer future packet may neither draw early nor supersede its predecessor.
+/// newer future packet may neither draw early nor supersede the packet before it.
 #[test]
 fn two_future_packets_cross_adverse_deadlines_without_a_skip() -> Result<(), String> {
     let sets = Arc::new(crate::playback::FrameBufferSets::new(FRAME_BUFFER_SETS));
@@ -864,7 +864,7 @@ fn upscaled_room_is_reclaimed_from_idle_entries_only() -> Result<(), String> {
 
 /// The cache key is map id and structural preparation revision. The live
 /// day frame stays out because the background step applies it to the
-/// retained controller each frame. Eviction never takes an entry a picture
+/// kept controller each frame. Eviction never takes an entry a picture
 /// holds.
 #[test]
 fn the_map_cache_is_keyed_by_map_and_revision_and_evicts_only_what_no_picture_holds()

@@ -673,7 +673,7 @@ fn one_shot(slot: i32, last: usize, wave: [u8; 3]) -> NativeSoundBankAdmission {
 }
 
 /// The primary lane's free-voice ring, read from its synth's future words:
-/// four master words, the qualified-reverb tag and two random words come
+/// four master words, the external-reverb tag and two random words come
 /// first.
 fn free_ring(work: &NativeSoundDriver) -> Vec<usize> {
     let mut words = Vec::new();
@@ -695,7 +695,7 @@ fn relaunches(write: &StampedNativeReverbWrite) -> bool {
 }
 
 /// One credit both ways: whole-span mixing once no effect DMA is in flight,
-/// and one sample at a time throughout. Receipts, every output bit and the
+/// and one sample at a time throughout. Command replies, every output bit and the
 /// whole driver state must agree.
 fn both_ways(
     work: &NativeSoundDriver,

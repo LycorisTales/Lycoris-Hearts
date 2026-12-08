@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 mod navigator;
 use navigator::AiSefaidNavigator;
 
-/// Control fields and navigator ownership, retained with the actor.
+/// Control fields and the navigator, kept with the actor.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BattleAiAux {
     pub algorithm: Option<u16>,
@@ -474,7 +474,7 @@ impl World {
             // No engine or a paused one with action status 10 makes the character get up
             // and drops the answer. Get-up's own refusals (not live, not down, the motion
             // cannot interrupt) are WouldBlock here and leave the character down. Any
-            // other error is a port-owned invariant (actor/plugin/catalog absent) and is
+            // other error is an invariant of this code (actor/plugin/catalog absent) and is
             // returned like every other dispatch in this file.
             if character.action.public_status() == 10 {
                 native_refusal(self.dispatch_battle_action(
@@ -714,8 +714,8 @@ impl<'a> BattleAiHost<'a> {
             // Clearing a character zeros the modelling byte. A base battle
             // shell can already report attachment 4 before a model is selected;
             // the modelling sieve reads this byte without that gate. None is
-            // the retained constructor/cleared selector, not missing source
-            // metadata (model admission owns its separate checks).
+            // the constructor/cleared selector, not missing source metadata
+            // (model loading makes its own checks).
             let modeling = actor.modelling_selector.unwrap_or(0);
             self.metadata.insert(character.actor, (radius, modeling));
             if !self.world.battle.plugins.contains_key(&character.actor) {

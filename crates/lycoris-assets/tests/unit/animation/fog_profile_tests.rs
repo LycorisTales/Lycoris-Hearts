@@ -126,7 +126,7 @@ fn clamped_ambient_quad_holds_its_boundary_keys_and_keeps_the_last_segment() -> 
     assert_eq!(quad(&clamp, 60.0)?, [0.625, 0.625, 0.625, 60.0]);
     let cycle = channel(keys, ControllerClass::VectorHermite, 2, 2);
     assert_eq!(quad(&cycle, 60.0)?, [0.375, 0.375, 0.375, 32.5]);
-    // Other out-of-range modes stay unqualified.
+    // Other out-of-range modes are refused.
     let extend = channel(
         vec![key(0.25, 30.0), key(0.5, 35.0)],
         ControllerClass::VectorHermite,

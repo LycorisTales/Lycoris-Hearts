@@ -120,8 +120,8 @@ fn update_walking_hp(
     effect.runtime[1] = 0;
 }
 
-/// The field effect execution owns this form: it is never admitted with flag
-/// 220 clear, is an immediate row, or creates an owned class.
+/// The field effect execution handles this form: the category check rejects it
+/// with flag 220 clear, it is an immediate row, or it creates a class handled here.
 pub(super) fn supported(id: u32) -> bool {
     !super::special_effects::execute_admitted(id, false) || field_immediate(id) || owned_class(id)
 }
@@ -268,7 +268,7 @@ impl SpecialEffectCollection {
             .collect::<io::Result<Vec<_>>>()?;
         let status = person.prefix()[0x54];
         // Each equipped item's effect word goes through the whole effect
-        // execution, so the admission table and the type rows may return -1
+        // execution, so the category check and the type rows may return -1
         // before any element exists.
         for (id, value) in effects {
             self.execute_equipment_effect(state, character, id, value, host)?;
@@ -301,7 +301,7 @@ impl SpecialEffectCollection {
         self.execute_character_skill(state, character, skill, rank)
     }
 
-    /// The skill preview also applies a candidate without changing the
+    /// The skill preview also applies the previewed skill without changing the
     /// equipped skill/progress bytes.
     pub(super) fn execute_character_skill(
         &mut self,
@@ -318,7 +318,7 @@ impl SpecialEffectCollection {
             let value = skill_rank_value(&self.skill_parameters, skill, rank)
                 .ok_or_else(|| io::Error::other("P24 skill rank outside native table"))?;
             let id = (row[0] & 0xfff) | 0xc000;
-            // Category C is never admitted to grow 0x34 or the 2082 forms.
+            // Category C never passes the check for the 0x34 grow row or the 2082 forms.
             self.execute_equipment_effect(
                 state,
                 character,
@@ -360,7 +360,7 @@ impl SpecialEffectCollection {
         self.execute_field_effect(state, (character, 0), id, value, host)
     }
 
-    /// Effect execution on the field manager: admission, the immediate rows,
+    /// Effect execution on the field manager: the category check, the immediate rows,
     /// then the category tail and the class Init. `owner` is the target
     /// number and instance; numbers >=305 have no field life record, so their
     /// Init writes no life data. Only the Random-drawing 0x34 row and the
@@ -658,7 +658,7 @@ impl SpecialEffectCollection {
     }
 
     /// Abort finds the record before any Finish runs, so an ID with no live
-    /// record (one the admission table or a type row never created) is a no-op.
+    /// record (one the category check or a type row never created) is a no-op.
     fn abort_owner_effect(
         &mut self,
         state: &mut PersistentGameState,
@@ -1049,7 +1049,7 @@ impl super::World {
                 0x9038 if !interpreter.flags.get(220) => {
                     self.field_effect_runtime_mut(owner, index)?.id = 0;
                 }
-                // The other admitted field classes inherit no-op Run, or are
+                // The other accepted field classes inherit no-op Run, or are
                 // field-created life-span/odd-state classes whose battle hooks
                 // have not run. Finite battle-only classes are never exported.
                 _ => {}

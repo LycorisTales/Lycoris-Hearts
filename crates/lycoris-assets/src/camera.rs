@@ -6,7 +6,7 @@ use crate::{
 use lycoris_formats::camera::CameraRecord;
 use std::io;
 
-/// Retained camera fields used by manager fog culling. Fog coefficients and
+/// Stored camera fields used by manager fog culling. Fog coefficients and
 /// rendering colour are separate; this is not the full camera fog renderer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CameraFogCullingFields {
@@ -228,7 +228,7 @@ pub enum ObjectFrustumPreparation {
     Special,
     /// Resolved after the special object's matrix work. The local position is
     /// copied verbatim; `preserve_depth` says whether local Z replaces the
-    /// retained depth.
+    /// stored depth.
     SpecialReady {
         local_position: [f32; 4],
         preserve_depth: bool,
@@ -244,7 +244,7 @@ pub enum ObjectFrustumPreparation {
 /// (None represents an attached manager without a camera). Caller handles an
 /// absent main camera before traversing the manager list. Facing callback
 /// resolves the linked-parent fallback (flag 0x4000) only when flag 2 is set;
-/// sphere callback evaluates bounds only after earlier gates have admitted it.
+/// sphere callback evaluates bounds only after earlier gates have passed it.
 pub fn prepare_object_frustum(
     flags: u16,
     camera: Option<&PreparedFrustumCamera>,
@@ -542,7 +542,7 @@ fn system_aspect_ee(width: i16, height: i16) -> f32 {
 #[derive(Debug, Clone, Copy)]
 pub struct CameraProjectionState {
     pub fog: CameraFogCullingFields,
-    /// Retained vertical correction, copied with the active camera basis.
+    /// Stored vertical correction, copied with the active camera basis.
     pub ratio_27c: f32,
     pub viewport_290: [f32; 4],
     pub viewport_2a0: [f32; 4],

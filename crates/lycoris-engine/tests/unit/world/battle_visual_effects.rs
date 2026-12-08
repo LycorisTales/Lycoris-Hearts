@@ -40,8 +40,8 @@ impl NativeActionVisualAssets {
             };
             animation.extend_from_slice(&offset.to_le_bytes());
         }
-        // A complete, empty-controller FAS/HFAS package keeps the retained
-        // members valid if this fixture later admits animation sampling.
+        // A complete, empty-controller FAS/HFAS package keeps the stored
+        // members valid if this fixture later allows animation sampling.
         animation.extend_from_slice(b"FAS\0");
         for word in [0u32, 0, 16] {
             animation.extend_from_slice(&word.to_le_bytes());
@@ -111,7 +111,7 @@ impl EventAssets for NativeActionVisualAssets {
         _: Option<u32>,
         _: [f32; 3],
     ) -> io::Result<Option<crate::movement::GroundHit>> {
-        // The aura's height selector 6 requires actual ground evidence;
+        // The aura's height selector 6 requires an actual ground hit;
         // this fixture supplies a prepared horizontal plane at y0.
         Ok(Some(crate::movement::GroundHit {
             height: 0.0,

@@ -1,5 +1,5 @@
-/// Only known inputs belong here. None means the caller has no
-/// qualified owner for that field in this Run, not that the game's bit is clear.
+/// Only known inputs belong here. None means the caller does not know that
+/// field in this Run, not that the game's bit is clear.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct PauseGate {

@@ -59,12 +59,12 @@ impl<'a> SacSource<'a> {
 
     /// Produce one valid PCM block into caller-owned storage. The complete
     /// compressed frame updates history before output trimming/prefix removal.
-    /// Loop jumps retain both histories; an independent target replaces entropy
-    /// selectors naturally. Corruption/refill fails explicitly in this physical
+    /// Loop jumps keep both histories; an independent target replaces entropy
+    /// selectors naturally. Corruption/refill fails explicitly in this
     /// file adapter; it does not silently discard audio or reset history.
     /// Caller-owned arithmetic state is not rolled back on failure; retry may
-    /// require a fresh backend. Current original-input loop evidence covers
-    /// independent targets; dependent-target PCM acceptance remains unverified.
+    /// require a fresh backend. Loops to independent targets are checked against
+    /// original input; PCM after a loop to a dependent target is not yet verified.
     pub fn next_block(
         &mut self,
         tables: &decoder::Tables,

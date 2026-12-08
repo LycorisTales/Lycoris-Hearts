@@ -147,7 +147,7 @@ pub struct Config {
     pub radius: f32,
     pub flags: u32,
 }
-/// One renderer object's retained colour-rate RGB (indices 0..=2 multiplied),
+/// One renderer object's stored colour-rate RGB (indices 0..=2 multiplied),
 /// visibility and scale written by the background auto-rate manager.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ObjectRate {
@@ -622,7 +622,7 @@ fn atoi(bytes: &[u8]) -> i32 {
 }
 
 impl super::World {
-    /// Builds a newly attached map tree (fresh or retained data): every flare
+    /// Builds a newly attached map tree (fresh or kept data): every flare
     /// is drawn as the tree is built, and the tree's modifier managers are
     /// appended to the level-11 task list. Called where the map's tree is
     /// created, with the shared Random.
@@ -632,7 +632,7 @@ impl super::World {
         resource: super::MapResource,
         random: &mut crate::rng::EngineRandom,
     ) -> io::Result<()> {
-        // The tree's own admission serial (register_map_tree, issued at the
+        // The tree's own registration serial (register_map_tree, issued at the
         // same tree build) orders it among the other trees.
         let serial = self.object_registration.map(resource);
         // A pack the provider cannot answer yet leaves the build to the
@@ -653,7 +653,7 @@ impl super::World {
 
     /// Builds a character model's tree when the model attaches: its flares are
     /// drawn and its modifier managers join the level-11 task list. Called
-    /// where the port attaches the model handler, with the shared Random. The
+    /// where the model handler is attached, with the shared Random. The
     /// new handler's meshes take tree creation's modifier modes, and its
     /// engines start with no visibility write; a clone's copy the source's.
     pub(crate) fn actor_tree_created(
@@ -689,8 +689,8 @@ impl super::World {
         let layout = assets
             .actor_wave_layout(file.disk, selector)?
             .unwrap_or_default();
-        // The model's admission serial (register_actor, issued at the same
-        // attach); kept, since a later shadow sort re-issues admissions but
+        // The model's registration serial (register_actor, issued at the same
+        // attach); kept, since a later shadow sort re-registers objects but
         // never re-orders the task list.
         let serial = self.object_registration.actor(id);
         let mut waves = crate::wave_modifier::WaveRuntime::new(file.disk, selector, layout, random);
@@ -790,7 +790,7 @@ impl super::World {
         sync: f32,
     ) {
         // A copy of the pose state: this query must not move the map's own
-        // retained channels.
+        // stored channels.
         let mut scratch = self.map.background_pose.clone();
         let frame = self.map.animation.evaluated_frame();
         let worlds: Vec<Option<Matrix>> = match self.map.background_phase() {

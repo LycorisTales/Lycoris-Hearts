@@ -149,7 +149,7 @@ fn model_only_tail_uses_retained_hierarchy_and_replays_its_visibility_and_group_
     world.run_character_tails(&mut assets)?;
     assert!(!world.actors.get(id).unwrap().collision_present);
     assert_eq!(world.tails.draws.len(), 1);
-    // Init seeds a pair with no valid predecessor. The first frame retains the
+    // Init seeds a pair with no valid previous point. The first frame keeps the
     // built strip's [0,0,1] vertices; the second fills the first real strip.
     let anchors = world.tails.effects.effects()[0].anchors;
     assert_eq!(

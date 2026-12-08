@@ -178,7 +178,7 @@ impl DataCenter {
     }
 
     /// An entry's file alias: an absent table, slot or second table has no
-    /// alias. Lookup uses the retained index only; no file size or
+    /// alias. Lookup uses the stored index only; no file size or
     /// source reads are needed. The caller's loader stores the low 16 bits.
     pub fn file_alias(&mut self, entity: u32, kind: u8, list: u16) -> io::Result<Option<u16>> {
         let location =

@@ -83,7 +83,7 @@ pub struct CameraStats {
     pub animation_poses: u64,
 
     pub rail_rounds: u64,
-    /// Solves that hit [`crate::camera_rail::RAIL_MAX_ROUNDS`], this port's one
+    /// Solves that hit [`crate::camera_rail::RAIL_MAX_ROUNDS`], this code's one
     /// stand-in for the engine's unbounded loop.
     pub rail_rounds_exhausted: u64,
     /// Ticks the armed capture had a live source in the actor store.

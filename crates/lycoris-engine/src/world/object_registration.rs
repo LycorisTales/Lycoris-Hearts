@@ -1,6 +1,6 @@
-//! Object registration appends each admitted object to the task list before
+//! Object registration appends each registered object to the task list before
 //! its sentinel. Handler object groups are developed without interleaving
-//! another handler's nodes; their retained serial plus the authored node
+//! another handler's nodes; their stored serial plus the authored node
 //! ordinal preserves this registration order. A new background tree also
 //! re-appends non-shadow character objects in physical slot order.
 use super::*;
@@ -34,7 +34,7 @@ impl Default for ObjectRegistration {
 }
 impl ObjectRegistration {
     /// The renderer nodes are destroyed by the parameter reset. Registration keys
-    /// remain monotonic across the retained MainLoop/presentation timeline.
+    /// keep increasing across the whole MainLoop/presentation timeline.
     pub(super) fn clear_for_native_reset(&mut self) {
         self.actors.fill(None);
         self.maps.clear();
@@ -123,8 +123,8 @@ impl ObjectRegistration {
     pub fn map(&self, resource: MapResource) -> u64 {
         self.maps.get(&resource.serial).copied().unwrap_or(0)
     }
-    /// The retained map resource may outlive its object tree. Only tree
-    /// creation admits fresh constructor bits; ordinary reuse keeps them.
+    /// The kept map resource may outlive its object tree. Only tree
+    /// creation takes fresh constructor bits; ordinary reuse keeps them.
     pub(super) fn capture_map_renderer_constructor_flags(
         &mut self,
         resource: MapResource,

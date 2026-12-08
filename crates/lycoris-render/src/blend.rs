@@ -82,7 +82,7 @@ pub struct GsAlpha {
 }
 
 impl GsAlpha {
-    /// Only the low byte selects A/B/C/D; the rest of the word is retained.
+    /// Only the low byte selects A/B/C/D; the whole word is kept in `raw`.
     pub fn from_raw(raw: u32) -> Self {
         let value = raw & 0xff;
         Self {
@@ -248,14 +248,14 @@ pub struct RecordState {
     /// PRIM.TME.
     pub textured: bool,
     /// Geometry record `+0xC0` non-zero: VU1 draws both faces without a
-    /// backface test. The stored value is 0, 1 or 2, retained in `two_sided_raw`.
+    /// backface test. The stored value is 0, 1 or 2, kept in `two_sided_raw`.
     pub two_sided: bool,
     pub two_sided_raw: u16,
     /// The record's own ZBUF_1 ZMSK, a file field independent of PRIM.ABE.
     pub zmsk: bool,
     /// Slot B's ZMSK lane, from the same block; a second pass draws with it.
     pub slot_b_zmsk: bool,
-    /// The PRIM the block programmed, retained for reports.
+    /// The PRIM the block programmed, kept for reports.
     pub prim: Prim,
     /// The ALPHA the block programmed, when ABE selected it.
     pub alpha: Option<GsAlpha>,
@@ -264,7 +264,7 @@ pub struct RecordState {
 /// How an unnamed ALPHA combination is treated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UnnamedAlphaPolicy {
-    /// Legacy viewer behaviour: fall back to ordinary alpha blending.
+    /// Fall back to ordinary alpha blending.
     #[default]
     TreatAsAlpha,
 }
