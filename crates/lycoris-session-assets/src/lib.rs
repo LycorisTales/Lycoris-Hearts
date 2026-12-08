@@ -1050,6 +1050,8 @@ pub struct SourceAssets {
     /// FSS tree, the `NDNC` tables and the `LCTP` emitters all come out of the
     /// same bytes.
     models: BTreeMap<ModelKey, Option<Vec<u8>>>,
+    /// Where each model chain was read from, for the ones a state may name.
+    model_chain_keys: BTreeMap<ModelKey, lycoris_core::snapshot::disc::DiscKey>,
     tail_texture_layouts:
         BTreeMap<ModelKey, Option<Arc<lycoris_engine::tail_effects::TextureDatabaseLayout>>>,
     /// Attachment names on each selected actor model, decoded on first sampled material channel.
@@ -1292,6 +1294,7 @@ impl SourceAssets {
         self.packages.clear();
         self.model_slots.clear();
         self.models.clear();
+        self.model_chain_keys.clear();
         self.tail_texture_layouts.clear();
         self.model_material_indexes.clear();
         self.model_addresses.clear();
@@ -1308,11 +1311,35 @@ impl SourceAssets {
 
     /// [`Self::read_character_vfs`] through the kept datacenter.
     fn read_character(&mut self, address: &vfs::Address) -> io::Result<Vec<u8>> {
+        self.read_character_keyed(address).map(|(bytes, _)| bytes)
+    }
+
+    /// [`Self::read_character`], with the packing member the bytes were read
+    /// from as [`Self::read_character_vfs_keyed`] gives it.
+    fn read_character_keyed(
+        &mut self,
+        address: &vfs::Address,
+    ) -> io::Result<(
+        Vec<u8>,
+        Option<Option<lycoris_core::snapshot::disc::DiscKey>>,
+    )> {
         let mut reader = match self.datacenter.take() {
             Some(center) => vfs::Vfs::with_center(self.source.as_ref(), DECODE_LIMIT, center),
             None => vfs::Vfs::new(self.source.as_ref(), DECODE_LIMIT),
         };
-        let read = Self::read_character_vfs(&self.packing_files, &mut reader, address);
+        let read = Self::read_character_vfs_keyed(&self.packing_files, &mut reader, address);
+        self.datacenter = reader.into_center();
+        read
+    }
+
+    /// Character data read from the disc alone, whatever packing files are
+    /// loaded.
+    fn read_character_disc(&mut self, address: &vfs::Address) -> io::Result<Vec<u8>> {
+        let mut reader = match self.datacenter.take() {
+            Some(center) => vfs::Vfs::with_center(self.source.as_ref(), DECODE_LIMIT, center),
+            None => vfs::Vfs::new(self.source.as_ref(), DECODE_LIMIT),
+        };
+        let read = reader.read(address);
         self.datacenter = reader.into_center();
         read
     }
@@ -2029,6 +2056,7 @@ impl SourceAssets {
             model_addresses: BTreeMap::new(),
             model_slots: BTreeMap::new(),
             models: BTreeMap::new(),
+            model_chain_keys: BTreeMap::new(),
             tail_texture_layouts: BTreeMap::new(),
             model_material_indexes: BTreeMap::new(),
             datacenter: None,
@@ -2212,26 +2240,44 @@ impl SourceAssets {
             if !self.model_slots.contains_key(&key) {
                 let _ = self.package_facts_for(disk, selector)?;
             }
-            let bytes = self
+            let text = self
                 .model_slots
                 .get(&key)
                 .copied()
                 .flatten()
-                .and_then(|slot| format!("{}#0.{slot}/1~0", disk.0).parse().ok())
-                .and_then(|address| self.read_character(&address).ok());
-            self.models.insert(key, bytes);
+                .map(|slot| format!("{}#0.{slot}/1~0", disk.0));
+            let read = text
+                .as_ref()
+                .and_then(|text| text.parse().ok())
+                .and_then(|address| self.read_character_keyed(&address).ok());
+            use lycoris_core::snapshot::disc::DiscKey;
+            // A chain a packing member supplied is named by that member; one
+            // whose member has no name of its own gets none.
+            let chain_key = match (&read, text) {
+                (Some((_, None)), Some(address)) => Some(DiscKey::Character { address }),
+                (Some((_, Some(Some(member)))), Some(address)) => Some(DiscKey::Vfs {
+                    address,
+                    member: Some(Box::new(member.clone())),
+                }),
+                _ => None,
+            };
+            match chain_key {
+                Some(chain_key) => self.model_chain_keys.insert(key, chain_key),
+                None => self.model_chain_keys.remove(&key),
+            };
+            self.models.insert(key, read.map(|(bytes, _)| bytes));
         }
         Ok(self.models.get(&key).and_then(Option::as_deref))
     }
 
-    /// The character VFS address [`Self::model_chain_for`] reads, once its
-    /// model slot is known.
-    fn model_chain_address(&self, disk: DiskIndex, selector: Option<u8>) -> Option<String> {
-        self.model_slots
-            .get(&(disk.0, selector))
-            .copied()
-            .flatten()
-            .map(|slot| format!("{}#0.{slot}/1~0", disk.0))
+    /// Where [`Self::model_chain_for`] read its chain from, when a state may
+    /// name it.
+    fn model_chain_key(
+        &self,
+        disk: DiskIndex,
+        selector: Option<u8>,
+    ) -> Option<lycoris_core::snapshot::disc::DiscKey> {
+        self.model_chain_keys.get(&(disk.0, selector)).cloned()
     }
 
     /// Read the exact selected FSS/FPS model chain for source accuracy
@@ -3760,7 +3806,7 @@ impl SourceAssets {
             }
             DiscKey::Character { address } => {
                 let parsed = address.parse::<vfs::Address>().map_err(io::Error::other)?;
-                Arc::from(self.read_character(&parsed)?)
+                Arc::from(self.read_character_disc(&parsed)?)
             }
             DiscKey::TaskArtifact { number } => {
                 task_artifact::prepare(self.source.as_ref(), *number)?
@@ -7412,18 +7458,15 @@ impl EventAssets for SourceAssets {
             return Ok(None);
         };
         let package = bytes.to_vec();
-        let chain = self.model_chain_address(disk, selector);
+        let chain = self.model_chain_key(disk, selector);
         let address = actor_particles::address(disk, selector);
         // A typed `MapParticleRefusal` names an engine branch with no runtime
         // owner and is the world's to apply its policy to; every other error
         // is malformed source and propagates. Neither is cached as an absent
         // answer, so a policy change re-decodes rather than seeing "no tree".
         let pack = map_particles::decode(disk.0, address, package)?;
-        if let (Some(pack), Some(address)) = (&pack, chain) {
-            lycoris_core::snapshot::disc::note(
-                &pack.package,
-                lycoris_core::snapshot::disc::DiscKey::Character { address },
-            );
+        if let (Some(pack), Some(chain)) = (&pack, chain) {
+            lycoris_core::snapshot::disc::note(&pack.package, chain);
         }
         actor_particles::cache(&mut self.actor_particles, key, pack.clone());
         Ok(pack)
@@ -7475,11 +7518,8 @@ impl EventAssets for SourceAssets {
             return Ok(layout.clone());
         }
         let bytes: Option<Arc<[u8]>> = self.model_chain_for(disk, selector)?.map(Arc::from);
-        if let (Some(bytes), Some(address)) = (&bytes, self.model_chain_address(disk, selector)) {
-            lycoris_core::snapshot::disc::note(
-                bytes,
-                lycoris_core::snapshot::disc::DiscKey::Character { address },
-            );
+        if let (Some(bytes), Some(chain)) = (&bytes, self.model_chain_key(disk, selector)) {
+            lycoris_core::snapshot::disc::note(bytes, chain);
         }
         let layout = bytes
             .map(lycoris_engine::tail_effects::TextureDatabaseLayout::from_package)
