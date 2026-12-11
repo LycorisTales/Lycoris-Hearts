@@ -1896,6 +1896,166 @@ fn with_controller_position(
     });
     Ok(positioned)
 }
+/// The save/load wait marker's running figure alone, drawn once for a host
+/// to show: each pose of its run and its end pose, all in one plane area
+/// about the figure's anchor, with straight alpha.
+pub(crate) struct WaitRunner {
+    /// `[x0, y0, x1, y1]` plane units about the anchor, every pose's area.
+    pub(crate) area: [f64; 4],
+    /// Each run pose with the clock it starts at, in order.
+    pub(crate) poses: Vec<(f32, crate::touch_bar_art::Picture)>,
+    /// The run poses' loop, in frames.
+    pub(crate) period: f32,
+    /// How far the run carries the figure each frame, in plane units.
+    pub(crate) step: f32,
+    pub(crate) end: crate::touch_bar_art::Picture,
+}
+
+/// Setup 70 with loop 74 (the poses) and track 72 (the run); 76 is the end.
+pub(crate) fn wait_runner(source: &dyn AssetSource, build: GameBuild) -> io::Result<WaitRunner> {
+    const SCALE: f64 = 8.0;
+    let page = SaveLoadPage::load(source, build)?;
+    let at = |track: u16, clock: f32| {
+        let mut marker = page.members[&70].clone();
+        item_window_draw::replay_paf_animation(&mut marker, &page.members[&track], clock);
+        marker
+    };
+    let draw = |marker: &paf::Paf| -> io::Result<(Vec<OverlayItem>, Vec<OverlayImage>)> {
+        let (mut items, mut images, mut sequence) = (Vec::new(), Vec::new(), 0x18000);
+        draw_object(
+            &mut items,
+            &mut images,
+            &page,
+            marker,
+            1,
+            [0.0, 0.0],
+            None,
+            None,
+            DisplayMode::FourThree,
+            &mut sequence,
+        )?;
+        Ok((items, images))
+    };
+    let x = |marker: &paf::Paf| -> io::Result<f32> {
+        item_window_draw::primitives(marker)
+            .get(1)
+            .map(|sprite| f32::from(sprite.position[0]))
+            .ok_or_else(|| io::Error::other("Save/Load wait marker figure absent"))
+    };
+    let step = x(&at(72, 1.0))? - x(&at(72, 0.0))?;
+    let period = f32::from(page.members[&74].duration.max(1));
+    let mut drawn = Vec::new();
+    let mut last = None;
+    for clock in 0..page.members[&74].duration.max(1) {
+        let (marker, clock) = (at(74, f32::from(clock)), f32::from(clock));
+        let pose = item_window_draw::primitives(&marker)
+            .get(1)
+            .and_then(|sprite| sprite.page)
+            .map(|page| format!("{page:?}"));
+        let uv = format!("{:?}", marker.evaluate(0.0, [0, 0]).primitives.get(1));
+        if last.as_ref() != Some(&(pose.clone(), uv.clone())) {
+            drawn.push((clock, draw(&marker)?));
+            last = Some((pose, uv));
+        }
+    }
+    let end = draw(&at(76, 0.0))?;
+    let mut area: Option<[f64; 4]> = None;
+    for (items, _) in drawn.iter().map(|(_, pose)| pose).chain([&end]) {
+        if let Some(b) = crate::touch_bar_art::bounds(items) {
+            area = Some(area.map_or(b, |a| {
+                [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ]
+            }));
+        }
+    }
+    let area = area.ok_or_else(|| io::Error::other("Save/Load wait marker draws nothing"))?;
+    let picture = |(items, images): &(Vec<OverlayItem>, Vec<OverlayImage>)| {
+        straight_alpha(
+            &crate::touch_bar_art::rasterize_over(items, images, area, SCALE, false, [0; 3])?,
+            &crate::touch_bar_art::rasterize_over(items, images, area, SCALE, false, [255; 3])?,
+        )
+    };
+    let poses = drawn
+        .iter()
+        .map(|(clock, pose)| Ok((*clock, picture(pose)?)))
+        .collect::<io::Result<Vec<_>>>()?;
+    let end = picture(&end)?;
+    // The area ends at the lowest inked row of any pose: the figure's feet.
+    let inked = poses
+        .iter()
+        .map(|(_, picture)| picture)
+        .chain([&end])
+        .filter_map(|picture| {
+            let width = picture.width as usize * 4;
+            picture
+                .rgba
+                .chunks_exact(width.max(4))
+                .rposition(|row| row.chunks_exact(4).any(|pixel| pixel[3] > 0))
+        })
+        .max()
+        .ok_or_else(|| io::Error::other("Save/Load wait marker has no ink"))?;
+    let rows = inked + 1;
+    let crop = |picture: crate::touch_bar_art::Picture| crate::touch_bar_art::Picture {
+        rgba: picture.rgba[..rows * picture.width as usize * 4].to_vec(),
+        height: rows as u32,
+        width: picture.width,
+    };
+    let poses = poses
+        .into_iter()
+        .map(|(clock, picture)| (clock, crop(picture)))
+        .collect();
+    let area = [area[0], area[1], area[2], area[1] + rows as f64 / SCALE];
+    Ok(WaitRunner {
+        area,
+        poses,
+        period,
+        step,
+        end: crop(end),
+    })
+}
+
+/// The picture with straight alpha, from the same drawing over black and
+/// over white.
+fn straight_alpha(
+    black: &crate::touch_bar_art::Picture,
+    white: &crate::touch_bar_art::Picture,
+) -> io::Result<crate::touch_bar_art::Picture> {
+    if black.rgba.len() != white.rgba.len() {
+        return Err(io::Error::other(
+            "Save/Load wait marker pictures differ in size",
+        ));
+    }
+    let rgba = black
+        .rgba
+        .chunks_exact(4)
+        .zip(white.rgba.chunks_exact(4))
+        .flat_map(|(b, w)| {
+            let cover = (0..3)
+                .map(|i| 255 - i32::from(w[i]) + i32::from(b[i]))
+                .max()
+                .unwrap_or(0);
+            let alpha = cover.clamp(0, 255);
+            let colour = |i: usize| {
+                if alpha == 0 {
+                    0
+                } else {
+                    (i32::from(b[i]) * 255 / alpha).clamp(0, 255) as u8
+                }
+            };
+            [colour(0), colour(1), colour(2), alpha as u8]
+        })
+        .collect();
+    Ok(crate::touch_bar_art::Picture {
+        width: black.width,
+        height: black.height,
+        rgba,
+    })
+}
+
 fn draw_object(
     items: &mut Vec<OverlayItem>,
     images: &mut Vec<OverlayImage>,

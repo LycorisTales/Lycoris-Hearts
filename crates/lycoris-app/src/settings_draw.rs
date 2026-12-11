@@ -78,6 +78,25 @@ pub(crate) struct SettingsArtwork {
     /// Single glyphs drawn outside the windows, by Shift-JIS code, each with
     /// its ink's first and last texel column; `None` for one the font lacks.
     symbols: BTreeMap<u16, Option<(egui::TextureHandle, [usize; 2])>>,
+    /// The save/load wait marker's running figure; `None` when the disc's
+    /// save window art could not be drawn.
+    runner: Option<crate::save_load_draw::WaitRunner>,
+    /// Its poses as textures, run poses first and the end pose last, made
+    /// when first drawn.
+    runner_textures: Vec<egui::TextureHandle>,
+}
+
+/// The save/load wait marker's running figure, ready to draw.
+pub(crate) struct WaitRunnerArt {
+    /// `[x0, y0, x1, y1]` plane units about the figure's anchor.
+    pub(crate) area: [f32; 4],
+    /// Each run pose's texture and the clock it starts at.
+    pub(crate) poses: Vec<(f32, egui::TextureId)>,
+    /// The run poses' loop, in frames.
+    pub(crate) period: f32,
+    /// How far the figure runs each frame, in plane units.
+    pub(crate) step: f32,
+    pub(crate) end: egui::TextureId,
 }
 /// The font's pad button glyphs, in the order of their words from
 /// [`PAD_GLYPH_FIRST`]: ○ × □ △ R1 R2 L1 L2.
@@ -140,6 +159,9 @@ impl SettingsArtwork {
             }
         }
         let layout = menu_layout(&top, &option);
+        let runner = crate::save_load_draw::wait_runner(source, build)
+            .map_err(|error| eprintln!("Event Skip running figure unavailable: {error}"))
+            .ok();
         let room = SpeakerRoom::open(source)
             .map_err(|error| eprintln!("Speaker Settings room unavailable: {error}"))
             .ok();
@@ -163,6 +185,8 @@ impl SettingsArtwork {
             glyphs: None,
             pad_glyphs: None,
             symbols: BTreeMap::new(),
+            runner,
+            runner_textures: Vec::new(),
         })
     }
     /// Follow the session's text font. A change redraws every text.
@@ -850,6 +874,44 @@ impl SettingsArtwork {
             .checked_sub(PAD_GLYPH_FIRST)
             .filter(|index| *index < PAD_GLYPH_COUNT)?;
         pad_glyph_sheet(&mut self.pad_glyphs, &self.font, ctx).1[usize::from(index)]
+    }
+    /// The save/load wait marker's running figure, or `None` when the disc's
+    /// art could not be drawn.
+    pub(crate) fn wait_runner(&mut self, ctx: &egui::Context) -> Option<WaitRunnerArt> {
+        let runner = self.runner.as_ref()?;
+        if self.runner_textures.is_empty() {
+            let pictures = runner
+                .poses
+                .iter()
+                .map(|(_, picture)| picture)
+                .chain([&runner.end]);
+            for (index, picture) in pictures.enumerate() {
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [picture.width as usize, picture.height as usize],
+                    &picture.rgba,
+                );
+                self.runner_textures.push(ctx.load_texture(
+                    format!("event-skip-runner-{index}"),
+                    image,
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
+        }
+        let ids = self.runner_textures.iter().map(egui::TextureHandle::id);
+        let mut ids = ids.collect::<Vec<_>>();
+        let end = ids.pop()?;
+        Some(WaitRunnerArt {
+            area: runner.area.map(|value| value as f32),
+            poses: runner
+                .poses
+                .iter()
+                .map(|(clock, _)| *clock)
+                .zip(ids)
+                .collect(),
+            period: runner.period,
+            step: runner.step,
+            end,
+        })
     }
     /// The width a glyph cell `height` tall is drawn at.
     pub(crate) fn glyph_cell_width(&self, height: f32) -> f32 {

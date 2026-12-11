@@ -295,6 +295,89 @@ pub(crate) fn paint(
     }
 }
 
+/// The running figure on a skip's cover: it runs while the skip does and
+/// stands where it is once the skip ends.
+#[derive(Debug, Default)]
+pub(crate) struct EventSkipRunner {
+    started: Option<Instant>,
+    /// The frames it had run when the skip ended.
+    stopped: Option<f32>,
+}
+impl EventSkipRunner {
+    /// Follow the cover, at `cover` opacity, while the skip is `running`:
+    /// the frames the figure has run and whether it stands, or `None` with
+    /// no cover.
+    pub(crate) fn follow(
+        &mut self,
+        running: bool,
+        cover: f32,
+        now: Instant,
+    ) -> Option<(f32, bool)> {
+        if cover <= 0.0 {
+            *self = Self::default();
+            return None;
+        }
+        if running && let Some(frames) = self.stopped.take() {
+            self.started = now.checked_sub(Duration::from_secs_f32(frames / 60.0));
+        }
+        let started = *self.started.get_or_insert(now);
+        let frames = now.saturating_duration_since(started).as_secs_f32() * 60.0;
+        if running {
+            Some((frames, false))
+        } else {
+            Some((*self.stopped.get_or_insert(frames), true))
+        }
+    }
+}
+
+/// Draw the running figure with its feet on the bottom edge of `frame`, the composed game
+/// picture, at `alpha`: `frames` into its run it has come in from the left
+/// edge toward the right, and comes in from the left again once past it;
+/// `standing`, it shows its end pose.
+pub(crate) fn paint_runner(
+    painter: &egui::Painter,
+    frame: egui::Rect,
+    art: &mut SettingsArtwork,
+    frames: f32,
+    standing: bool,
+    alpha: f32,
+) {
+    let alpha = alpha.clamp(0.0, 1.0);
+    let unit = frame.height() / 448.0;
+    if alpha <= 0.0 || unit <= 0.0 {
+        return;
+    }
+    let Some(runner) = art.wait_runner(painter.ctx()) else {
+        return;
+    };
+    let [x0, y0, x1, y1] = runner.area;
+    let size = egui::vec2((x1 - x0) * unit, (y1 - y0) * unit);
+    let lane = frame.width() + size.x;
+    let travel = (frames * runner.step * unit).rem_euclid(lane.max(1.0));
+    let at = egui::pos2(frame.left() - size.x + travel, frame.bottom() - size.y);
+    let texture = if standing {
+        Some(runner.end)
+    } else {
+        let clock = frames.rem_euclid(runner.period.max(1.0));
+        runner
+            .poses
+            .iter()
+            .take_while(|(start, _)| *start <= clock)
+            .last()
+            .or(runner.poses.first())
+            .map(|(_, texture)| *texture)
+    };
+    let Some(texture) = texture else {
+        return;
+    };
+    painter.with_clip_rect(frame).image(
+        texture,
+        egui::Rect::from_min_size(at, size),
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        egui::Color32::from_white_alpha((alpha * 255.0).round() as u8),
+    );
+}
+
 #[cfg(test)]
 #[path = "../tests/unit/event_skip_prompt/tests.rs"]
 mod tests;

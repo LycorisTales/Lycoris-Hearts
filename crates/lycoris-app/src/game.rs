@@ -792,6 +792,8 @@ struct Game {
     /// The Event Skip prompt's timers and the black cover of a running skip.
     event_skip_prompt: crate::event_skip_prompt::EventSkipPrompt,
     event_skip_cover: crate::event_skip_prompt::EventSkipCover,
+    /// The running figure on the cover.
+    event_skip_runner: crate::event_skip_prompt::EventSkipRunner,
     /// The worker reports a skip running, as last read for a redraw.
     event_skip_running: bool,
     /// A skip asked for and waiting for the cover to turn fully black;
@@ -1158,6 +1160,7 @@ impl Game {
             event_bars: EventBars::default(),
             event_skip_prompt: Default::default(),
             event_skip_cover: Default::default(),
+            event_skip_runner: Default::default(),
             event_skip_running: false,
             event_skip_wanted: None,
             event_skip_sent: None,
@@ -3820,6 +3823,20 @@ impl Game {
                     if cover > 0.0 {
                         ui.painter().rect_filled(picture.union(native_picture), 0.0,
                             egui::Color32::from_black_alpha((cover * 255.0).round() as u8));
+                    }
+                    let runner = self.event_skip_runner.follow(skip_covered, cover, Instant::now());
+                    if let Some((frames, standing)) = runner
+                        && let Some(art) = self.native_settings.artwork_mut()
+                    {
+                        let [fx0, fy0, fx1, fy1] = canvas.composed_fraction();
+                        let size = native_picture.size();
+                        let composed = egui::Rect::from_min_max(
+                            native_picture.min + egui::vec2(size.x * fx0, size.y * fy0),
+                            native_picture.min + egui::vec2(size.x * fx1, size.y * fy1),
+                        );
+                        crate::event_skip_prompt::paint_runner(
+                            ui.painter(), composed, art, frames, standing, cover,
+                        );
                     }
                     if native_reset::startup_splash_visible(
                         self.title_warmed_up,
