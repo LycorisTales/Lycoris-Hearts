@@ -3487,6 +3487,18 @@ pub struct World {
     pub(crate) hero_door_hit: hero_door_hit::HeroDoorHit,
 
     pub game_speed: f32,
+    /// Event Skip is running: scenes play with their waits finished at once.
+    pub event_skip: bool,
+    /// Runs left before Event Skip again plays character waits to their end.
+    pub(crate) event_skip_backoff: u32,
+    /// Music requests an Event Skip has passed and not yet applied.
+    pub(crate) event_skip_music: Vec<AudioRequestKind>,
+    /// The held requests are being sent on.
+    event_skip_music_flush: bool,
+    /// Whether a song plays once (true) or loops, as far as known.
+    pub(crate) event_skip_one_shot: std::collections::BTreeMap<u32, bool>,
+    /// Per bank: the song last selected during the skip, when it plays once.
+    event_skip_selected_once: std::collections::BTreeMap<i32, u32>,
 
     pub event_file: Option<i32>,
     pub event_file_ready_tick: u64,
@@ -3902,6 +3914,12 @@ impl World {
             background_query: fall_ground::BackgroundQueryState::default(),
             hero_door_hit: hero_door_hit::HeroDoorHit::default(),
             game_speed: 1.0,
+            event_skip: false,
+            event_skip_backoff: 0,
+            event_skip_music: Vec::new(),
+            event_skip_music_flush: false,
+            event_skip_one_shot: std::collections::BTreeMap::new(),
+            event_skip_selected_once: std::collections::BTreeMap::new(),
             event_file: None,
             event_file_ready_tick: 0,
             script_files: script_files::ScriptFiles::default(),
@@ -6102,6 +6120,146 @@ impl World {
         Ok(())
     }
 
+    /// A window that asks the player to choose is open: a message box with
+    /// options, or a shop, save, warp, lottery, training or mission window.
+    pub(crate) fn event_skip_window_choice(&self) -> bool {
+        use crate::message::window::WindowProcessState;
+        self.message_box_kind()
+            .is_some_and(|kind| kind != crate::message::window::box_kind::PLAIN)
+            || self.messages.windows.processes().iter().any(|window| {
+                !window.finished()
+                    && match &window.state {
+                        WindowProcessState::ItemSelect(_)
+                        | WindowProcessState::SaveLoad(_)
+                        | WindowProcessState::Lottery(_)
+                        | WindowProcessState::Training(_)
+                        | WindowProcessState::Mission(_) => true,
+                        // Money, party, friend and item notices only wait
+                        // for a confirm, unless a full party or bag makes
+                        // them ask; the other list windows are choices.
+                        WindowProcessState::CampStyle(camp) => {
+                            camp.asks_choice() || !matches!(window.id, 0x02 | 0x14 | 0x17 | 0x18)
+                        }
+                        _ => false,
+                    }
+            })
+    }
+
+    /// Event Skip starts: every sound effect that is playing stops, and so
+    /// does the dialogue voice, also one whose read has not ended yet.
+    /// A colour fade or a dissolve is playing.
+    pub(crate) fn event_skip_fading(&self) -> bool {
+        self.fade.get(0).is_some_and(|fade| fade.working() == 1)
+            || self
+                .dissolve
+                .as_ref()
+                .is_some_and(|fade| fade.working() != 0)
+    }
+
+    /// One actor pass of the running colour fade and dissolve.
+    pub(crate) fn event_skip_step_fades(&mut self, delta: f32) -> io::Result<()> {
+        if self.fade.get(0).is_some_and(|fade| fade.working() == 1) {
+            self.fade_colors = self.fade.run(delta, false)?;
+        }
+        if let Some(effect) = self.dissolve.as_mut() {
+            let id = effect.id;
+            effect.capture_ready(id);
+            if effect.working() != 0 {
+                effect.run(delta)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn silence_for_event_skip(&mut self) {
+        self.audio.cut_voices();
+        self.event_skip_selected_once.clear();
+        self.push_audio_request(AudioRequestKind::SeStop {
+            key: 0,
+            mask: 0,
+            fade: 0,
+        });
+    }
+
+    /// Event Skip ends: no dialogue voice of the passed scene is left sounding.
+    pub(crate) fn silence_after_event_skip(&mut self) {
+        self.audio.cut_voices();
+        self.push_audio_request(audio::stop_type_se(2, 0));
+    }
+
+    /// The songs the waiting music requests select whose kind (looping, or
+    /// played once) is not known yet.
+    pub(crate) fn event_skip_unknown_songs(&self) -> Vec<u32> {
+        let mut songs = Vec::new();
+        for request in &self.event_skip_music {
+            if let AudioRequestKind::BgmSet { music, .. } = *request
+                && !self.event_skip_one_shot.contains_key(&music)
+                && !songs.contains(&music)
+            {
+                songs.push(music);
+            }
+        }
+        songs
+    }
+
+    /// Send the music requests an Event Skip held for one Run to the music
+    /// owner, in their order, so its own rules decide what plays. Fades are
+    /// made instant. A song that plays once (a jingle, or a sound effect
+    /// packed as music) takes its bank as it would, already played to its
+    /// end: the music it replaces stops and nothing sounds.
+    pub(crate) fn flush_event_skip_music(&mut self) {
+        let held = std::mem::take(&mut self.event_skip_music);
+        self.event_skip_music_flush = true;
+        for request in held {
+            let mut played_out = None;
+            let request = match request {
+                AudioRequestKind::BgmSet { bank, music, .. } => {
+                    if self.event_skip_one_shot.get(&music) == Some(&true) {
+                        self.event_skip_selected_once.insert(bank, music);
+                        played_out = Some((bank, music));
+                    } else {
+                        self.event_skip_selected_once.remove(&bank);
+                    }
+                    request
+                }
+                AudioRequestKind::BgmPlay { bank } => {
+                    played_out = self
+                        .event_skip_selected_once
+                        .get(&bank)
+                        .map(|music| (bank, *music));
+                    request
+                }
+                AudioRequestKind::BgmVolume { bank, volume, .. } => AudioRequestKind::BgmVolume {
+                    bank,
+                    volume,
+                    time: 0,
+                },
+                AudioRequestKind::BgmStop { bank, .. } => {
+                    AudioRequestKind::BgmStop { bank, fade: 0 }
+                }
+                AudioRequestKind::BgmPause { bank, .. } => {
+                    AudioRequestKind::BgmPause { bank, fade: 0 }
+                }
+                other => other,
+            };
+            self.push_audio_request(request);
+            if let Some((bank, music)) = played_out
+                && let Some(owner) = self.audio.native_bgm.as_mut()
+            {
+                owner.pending_played_out(bank, music);
+            }
+        }
+        self.event_skip_music_flush = false;
+    }
+
+    /// The kind of the message box that is open, if one is.
+    pub(crate) fn message_box_kind(&self) -> Option<u8> {
+        match &self.messages.windows.get(9)?.state {
+            crate::message::window::WindowProcessState::MessageBox(window) => Some(window.kind),
+            _ => None,
+        }
+    }
+
     /// The fade phase. `delta` is the engine's frame sync count for this Run.
     pub fn run_fade(&mut self, delta: f32) -> io::Result<()> {
         self.run_fade_with_random(delta, None)
@@ -6168,6 +6326,14 @@ impl World {
                 effect.stop();
             }
             self.dissolve_frame = None;
+        }
+        // Event Skip draws nothing, so a dissolve has no picture to wait for:
+        // it counts as captured.
+        if self.event_skip
+            && let Some(effect) = self.dissolve.as_mut()
+        {
+            let id = effect.id;
+            effect.capture_ready(id);
         }
         self.dissolve_frame = match self.dissolve.as_mut() {
             Some(effect) => effect.run(delta)?,
@@ -13073,8 +13239,17 @@ impl World {
         equipment?;
         self.sync_save_load_audio();
         let tick = self.tick;
-        let auto = self.policy.window_auto_confirm;
+        // Event Skip confirms every window that offers no choice.
+        let skip_confirms = self.event_skip && !self.event_skip_window_choice();
+        let auto = if skip_confirms {
+            Some(0)
+        } else {
+            self.policy.window_auto_confirm
+        };
         let mut input = self.run_input.take();
+        if skip_confirms && input.is_none() {
+            input = Some(crate::message::WindowInput::Confirm);
+        }
         // The world display (internal region 1) owns its free cursor: analog
         // integration, hover snap, L1/R1 and Cross/Circle. A free cursor
         // whose floats no write has placed (the default point
@@ -13926,6 +14101,12 @@ impl World {
         input: MovieInput,
         feedback: Option<MovieFeedback>,
     ) {
+        // Event Skip stops a movie the way Start does.
+        let input = if self.event_skip {
+            MovieInput::new(crate::movie::PAD_START)
+        } else {
+            input
+        };
         let outcome = self
             .movie
             .run(self.tick, sync, input, feedback, self.limits.movie_requests);
@@ -14156,6 +14337,21 @@ impl World {
     /// `file_read_runs` is the disc read a file sound waits for before it
     /// plays.
     fn push_audio_request_read(&mut self, kind: AudioRequestKind, file_read_runs: u64) {
+        // Event Skip plays no sound effect of the scene it passes over.
+        if self.event_skip {
+            if matches!(
+                kind,
+                AudioRequestKind::SePlay { .. } | AudioRequestKind::Voice { .. }
+            ) {
+                return;
+            }
+            // Music requests wait for the next Run, where the songs that
+            // play once are known and left out.
+            if !self.event_skip_music_flush && kind.family() == audio::AudioFamily::Bgm {
+                self.event_skip_music.push(kind);
+                return;
+            }
+        }
         // A later music request replaces a held save/load replay.
         if matches!(
             kind,
@@ -14480,7 +14676,8 @@ impl World {
         // The talk latches the pad's new-press word and tests Cross on that
         // copy: no direction or shoulder of the same Run takes the press away.
         let session_confirm =
-            talk::session_trigger(self.run_input, self.messages.windows.run_pad_words().0);
+            talk::session_trigger(self.run_input, self.messages.windows.run_pad_words().0)
+                || (self.event_skip && !self.talk.runtime.balloon.is_live());
         let tick = self.tick;
 
         if self.talk.packet_bytes.is_some()

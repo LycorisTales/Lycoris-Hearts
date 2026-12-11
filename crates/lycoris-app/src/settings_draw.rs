@@ -72,6 +72,9 @@ pub(crate) struct SettingsArtwork {
     glyphs: Option<std::sync::Arc<crate::live_message::OverlayAssets>>,
     /// The font's pad button glyphs in one strip, made when first drawn.
     pad_glyphs: Option<(egui::TextureHandle, [bool; PAD_GLYPH_COUNT as usize])>,
+    /// Single glyphs drawn outside the windows, by Shift-JIS code, each with
+    /// its ink's first and last texel column; `None` for one the font lacks.
+    symbols: BTreeMap<u16, Option<(egui::TextureHandle, [usize; 2])>>,
 }
 /// The font's pad button glyphs, in the order of their words from
 /// [`PAD_GLYPH_FIRST`]: ○ × □ △ R1 R2 L1 L2.
@@ -156,6 +159,7 @@ impl SettingsArtwork {
             room,
             glyphs: None,
             pad_glyphs: None,
+            symbols: BTreeMap::new(),
         })
     }
     /// Follow the session's text font. A change redraws every text.
@@ -794,6 +798,18 @@ impl SettingsArtwork {
         height: f32,
         alpha: u8,
     ) -> bool {
+        self.paint_pad_glyph_wide(painter, position, word, height, None, alpha)
+    }
+    /// [`Self::paint_pad_glyph`] with the cell drawn `width` wide.
+    pub(crate) fn paint_pad_glyph_wide(
+        &mut self,
+        painter: &egui::Painter,
+        position: egui::Pos2,
+        word: u16,
+        height: f32,
+        width: Option<f32>,
+        alpha: u8,
+    ) -> bool {
         let Some(index) = word
             .checked_sub(PAD_GLYPH_FIRST)
             .filter(|index| *index < PAD_GLYPH_COUNT)
@@ -828,12 +844,13 @@ impl SettingsArtwork {
             return false;
         }
         let step = 1.0 / f32::from(PAD_GLYPH_COUNT);
-        // Cells draw at half width, as the English text's do.
-        let width = if font.fixed_pitch() {
+        // Cells draw at half width, as the English text's do, unless the
+        // caller names a width.
+        let width = width.unwrap_or(if font.fixed_pitch() {
             height
         } else {
             height * 0.5
-        };
+        });
         painter.image(
             texture.id(),
             egui::Rect::from_min_size(position, egui::vec2(width, height)),
@@ -842,6 +859,91 @@ impl SettingsArtwork {
                 egui::pos2(f32::from(index + 1) * step, 1.0),
             ),
             egui::Color32::from_white_alpha(alpha),
+        );
+        true
+    }
+    /// The width a glyph cell `height` tall is drawn at.
+    pub(crate) fn glyph_cell_width(&self, height: f32) -> f32 {
+        if self.font.fixed_pitch() {
+            height
+        } else {
+            height * 0.5
+        }
+    }
+    /// The font's glyph for the Shift-JIS `code` (low byte first) and its
+    /// ink's texel columns, made when first asked for.
+    fn symbol(
+        &mut self,
+        ctx: &egui::Context,
+        code: u16,
+    ) -> Option<&(egui::TextureHandle, [usize; 2])> {
+        let font = &self.font;
+        self.symbols
+            .entry(code)
+            .or_insert_with(|| {
+                let image = bitmap_glyph(font, font.glyph_for_shift_jis(code)?)?;
+                let ink = ink_bounds(&image.pixels)?;
+                let pixels = image
+                    .pixels
+                    .iter()
+                    .take(32 * 32)
+                    .map(|pixel| {
+                        egui::Color32::from_rgba_unmultiplied(
+                            pixel[0], pixel[1], pixel[2], pixel[3],
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                if pixels.len() != 32 * 32 {
+                    return None;
+                }
+                let texture = ctx.load_texture(
+                    format!("native-settings-symbol-{code:04x}"),
+                    egui::ColorImage::new([32, 32], pixels),
+                    egui::TextureOptions::LINEAR,
+                );
+                Some((texture, [ink[0], ink[2]]))
+            })
+            .as_ref()
+    }
+    /// The width the ink of the glyph for `code` takes in a cell `height`
+    /// tall, or `None` when the font has no such glyph.
+    pub(crate) fn symbol_width(
+        &mut self,
+        ctx: &egui::Context,
+        code: u16,
+        height: f32,
+    ) -> Option<f32> {
+        let texel = self.glyph_cell_width(height) / 32.0;
+        self.symbol(ctx, code)
+            .map(|(_, ink)| (ink[1] - ink[0]) as f32 * texel)
+    }
+    /// Draw the ink of the glyph for `code` in a cell `height` tall with its
+    /// left edge at `position`, tinted `tint`. `false` when the font has no
+    /// such glyph.
+    pub(crate) fn paint_symbol_wide(
+        &mut self,
+        painter: &egui::Painter,
+        position: egui::Pos2,
+        code: u16,
+        height: f32,
+        cell_width: f32,
+        tint: egui::Color32,
+    ) -> bool {
+        let texel = cell_width / 32.0;
+        let Some((texture, ink)) = self.symbol(painter.ctx(), code) else {
+            return false;
+        };
+        painter.image(
+            texture.id(),
+            egui::Rect::from_min_size(
+                position,
+                egui::vec2((ink[1] - ink[0]) as f32 * texel, height),
+            ),
+            egui::Rect::from_min_max(
+                egui::pos2(ink[0] as f32 / 32.0, 0.0),
+                egui::pos2(ink[1] as f32 / 32.0, 1.0),
+            ),
+            tint,
         );
         true
     }

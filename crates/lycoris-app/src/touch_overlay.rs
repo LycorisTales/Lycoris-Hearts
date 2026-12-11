@@ -125,6 +125,8 @@ enum Action {
     PageUp,
     PageDown,
     Skip,
+    /// Starts an Event Skip.
+    EventSkip,
     CampBack,
     CloseCamp,
 }
@@ -146,7 +148,7 @@ impl Action {
             Self::Map | Self::LockOn => R1,
             Self::Camp | Self::CloseCamp => TRIANGLE,
             Self::Pause | Self::Skip => START,
-            Self::More => 0,
+            Self::More | Self::EventSkip => 0,
             Self::Up | Self::Link => UP,
             Self::Down => DOWN,
             Self::Volty | Self::Detail => SQUARE,
@@ -184,7 +186,7 @@ impl Action {
             Self::Detail => Glyph::Tile(tile::DETAIL),
             Self::PageUp => Glyph::Label("L2"),
             Self::PageDown => Glyph::Label("R2"),
-            Self::Skip => Glyph::Skip,
+            Self::Skip | Self::EventSkip => Glyph::Skip,
             Self::CampBack => Glyph::Chevron,
         }
     }
@@ -220,7 +222,7 @@ impl Action {
             Self::Detail => "Detail",
             Self::PageUp => "Page up",
             Self::PageDown => "Page down",
-            Self::Skip => "Skip",
+            Self::Skip | Self::EventSkip => "Skip",
             Self::CloseCamp => "Close",
         }
     }
@@ -436,6 +438,9 @@ pub(crate) struct TouchOverlay {
     pending: Option<(TouchContext, Instant)>,
     buttons: Vec<Shown>,
     full_pad: bool,
+    /// A scene that may be skipped holds control: Skip shows with •••.
+    event_skip: bool,
+    event_skip_tapped: bool,
     revealed_until: Option<Instant>,
     now: Instant,
     tick: u64,
@@ -470,6 +475,8 @@ impl Default for TouchOverlay {
             pending: None,
             buttons: Vec::new(),
             full_pad: false,
+            event_skip: false,
+            event_skip_tapped: false,
             revealed_until: None,
             now: Instant::now(),
             tick: 0,
@@ -494,7 +501,12 @@ const TOUCH_NATIVE_CAMP: bool = false;
 
 /// The controls of a context. Every battle button hides while the
 /// battle has disabled it and greys while the battle takes no press.
-fn buttons(context: TouchContext, facts: &TouchFacts, revealed: bool) -> Vec<Button> {
+fn buttons(
+    context: TouchContext,
+    facts: &TouchFacts,
+    revealed: bool,
+    event_skip: bool,
+) -> Vec<Button> {
     let button = |action, place, look| Button {
         action,
         place,
@@ -529,11 +541,14 @@ fn buttons(context: TouchContext, facts: &TouchFacts, revealed: bool) -> Vec<But
             normal(Action::Map, Place::Top(3)),
         ],
         TouchContext::Dialogue | TouchContext::Cutscene => {
+            let mut shown = Vec::new();
             if revealed {
-                vec![more]
-            } else {
-                Vec::new()
+                shown.push(more);
+                if event_skip {
+                    shown.push(normal(Action::EventSkip, Place::Top(1)));
+                }
             }
+            shown
         }
         TouchContext::Movie { skippable } => {
             let mut shown = Vec::new();
@@ -842,6 +857,21 @@ impl TouchOverlay {
         self.mouse_down = false;
     }
 
+    /// Whether a scene that may be skipped holds control.
+    pub(crate) fn set_event_skip(&mut self, offered: bool) {
+        self.event_skip = offered;
+    }
+
+    /// Whether Skip was tapped for an Event Skip since the last call.
+    pub(crate) fn take_event_skip(&mut self) -> bool {
+        std::mem::take(&mut self.event_skip_tapped)
+    }
+
+    /// The full pad shows in place of the context's controls.
+    pub(crate) fn full_pad_shown(&self) -> bool {
+        self.full_pad
+    }
+
     /// Whether a button was pressed since the last call (haptics).
     pub(crate) fn take_haptic(&mut self) -> bool {
         std::mem::take(&mut self.haptic)
@@ -927,7 +957,12 @@ impl TouchOverlay {
                 look: Look::Normal,
             }]
         } else {
-            buttons(self.shown, &self.facts, self.revealed_until.is_some())
+            buttons(
+                self.shown,
+                &self.facts,
+                self.revealed_until.is_some(),
+                self.event_skip,
+            )
         };
         let previous = std::mem::take(&mut self.buttons);
         self.buttons = next
@@ -1120,6 +1155,10 @@ impl TouchOverlay {
                 Action::More => {
                     self.full_pad = true;
                     self.walk = None;
+                    Grip::Inert
+                }
+                Action::EventSkip => {
+                    self.event_skip_tapped = true;
                     Grip::Inert
                 }
                 Action::CampBack => Grip::CampBack { fired: false },
@@ -1643,6 +1682,26 @@ fn paint_button(
     }
 }
 
+/// The skip icon: two arrowheads and a bar, `r` half its width.
+pub(crate) fn paint_skip_icon(painter: &egui::Painter, c: Pos2, r: f32, colour: Color32) {
+    for dx in [-0.95, -0.12] {
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                c + vec2(dx * r, -0.7 * r),
+                c + vec2((dx + 0.85) * r, 0.0),
+                c + vec2(dx * r, 0.7 * r),
+            ],
+            colour,
+            Stroke::NONE,
+        ));
+    }
+    painter.rect_filled(
+        Rect::from_min_max(c + vec2(0.78 * r, -0.7 * r), c + vec2(0.95 * r, 0.7 * r)),
+        0.0,
+        colour,
+    );
+}
+
 /// A glyph in `rect`: a disc icon when read, else a white vector shape with
 /// a faint shadow (the pad button it sends for a missing tile).
 fn paint_glyph(
@@ -1687,24 +1746,7 @@ fn vector_glyph(painter: &egui::Painter, glyph: Glyph, bits: u16, rect: Rect, co
                 painter.circle_filled(c + vec2(dx * r, 0.0), r * 0.19, colour);
             }
         }
-        Glyph::Skip => {
-            for dx in [-0.95, -0.12] {
-                painter.add(egui::Shape::convex_polygon(
-                    vec![
-                        c + vec2(dx * r, -0.7 * r),
-                        c + vec2((dx + 0.85) * r, 0.0),
-                        c + vec2(dx * r, 0.7 * r),
-                    ],
-                    colour,
-                    Stroke::NONE,
-                ));
-            }
-            painter.rect_filled(
-                Rect::from_min_max(c + vec2(0.78 * r, -0.7 * r), c + vec2(0.95 * r, 0.7 * r)),
-                0.0,
-                colour,
-            );
-        }
+        Glyph::Skip => paint_skip_icon(painter, c, r, colour),
         Glyph::Chevron => {
             painter.line(
                 vec![

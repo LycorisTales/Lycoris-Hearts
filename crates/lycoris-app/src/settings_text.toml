@@ -332,6 +332,13 @@ homing = "@32"
 homing_help = "@33"
 unavailable_help = "Battle Camera settings are unavailable."
 
+[event_skip]
+title = "@6" # Event Skip
+on = "@12"
+on_help = "Enables the Event Skip feature.\nHold □ during an event\n to skip. Holding □ + △ will skip\n the entire sequence of events."
+off = "@14"
+off_help = "Disables the Event Skip feature"
+
 [text_font]
 title = "Text Font"
 original = "Original"

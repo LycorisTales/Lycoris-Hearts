@@ -363,6 +363,10 @@ fn preparing_worker_with_payload(
         runs_measured: 0,
         restore_snapshot: None,
         restored: None,
+        event_skipping: false,
+        event_skip_runs: 0,
+        event_skip_started: None,
+        event_skip_resume: false,
         run_observer: None,
         preparation: None,
     })

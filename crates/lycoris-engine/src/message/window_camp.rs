@@ -2061,6 +2061,16 @@ impl CampStyleWindow {
         self.result = CAMP_RESULT_RUNNING;
     }
 
+    /// The window asks the player to pick: who leaves a full party, or
+    /// which item makes room.
+    #[must_use]
+    pub fn asks_choice(&self) -> bool {
+        use super::event_party::Phase;
+        self.event_item_replacement.is_some()
+            || (self.is_event_party()
+                && matches!(self.event_party.phase, Phase::Select | Phase::Confirm))
+    }
+
     #[must_use]
     pub fn is_event_party(&self) -> bool {
         self.program.is_some_and(|row| row.window == 20)

@@ -3469,6 +3469,12 @@ impl CameraSystem {
             || (self.mode == CameraMode::Rail && self.rail_busy)
     }
 
+    /// A timed camera move is still playing.
+    #[must_use]
+    pub fn has_timed_moves(&self) -> bool {
+        self.slots.iter().any(Option::is_some)
+    }
+
     pub fn release_rail_interpolator(&mut self) {
         self.rail_busy = false;
     }

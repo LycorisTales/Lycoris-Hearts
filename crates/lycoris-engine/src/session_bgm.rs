@@ -441,6 +441,23 @@ impl PlaybackSession {
         Ok(())
     }
 
+    /// Music requests an Event Skip held go on to the music owner. A song
+    /// with no loop is a jingle or a sound effect of the passed scene and is
+    /// left out.
+    pub(super) fn flush_event_skip_music(&mut self) {
+        if self.world.event_skip_music.is_empty() {
+            return;
+        }
+        for music in self.world.event_skip_unknown_songs() {
+            let once = matches!(
+                self.assets.prepare_bgm_source(music),
+                Ok(Some(source)) if !source.work.loops()
+            );
+            self.world.event_skip_one_shot.insert(music, once);
+        }
+        self.world.flush_event_skip_music();
+    }
+
     pub(super) fn run_native_bgm_sound(&mut self, sync: f32) -> io::Result<()> {
         if let Some(error) = self.world.audio.native_sound_error.take() {
             return Err(self.bgm_dependency(error));

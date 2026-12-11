@@ -67,6 +67,8 @@ const HOST_FRAME_GRACE: Duration = Duration::from_millis(250);
 /// command, a preparation completion and the first-picture hold are still
 /// applied within a few tens of milliseconds of arriving.
 const FAST_FORWARD_BATCH_RUNS: u64 = 120;
+/// The longest an Event Skip may run before it gives the scene back.
+const EVENT_SKIP_LIMIT: Duration = Duration::from_secs(20);
 
 /// Sample interactive field control between every Run, including catch-up.
 /// Keep every owed Run; only the number run per control boundary changes.
@@ -402,6 +404,10 @@ pub struct SimulationStatus {
     pub preparation_pending: bool,
     /// First publication whose host picture must be painted before time resumes.
     pub first_picture_pending: Option<Tick>,
+    /// An Event Skip is running or its end state is being brought back.
+    pub event_skip: bool,
+    /// A scene that may be skipped holds control.
+    pub event_skip_available: bool,
     /// Exact worker epoch and tick, published with the pending hold. A numeric
     /// tick alone cannot release the hold after an epoch change.
     pub first_picture_admission: Option<(u64, Tick)>,
@@ -574,6 +580,8 @@ impl Default for SimulationStatus {
             visual_map_ids: Vec::new(),
             preparation_pending: false,
             first_picture_pending: None,
+            event_skip: false,
+            event_skip_available: false,
             first_picture_admission: None,
             last_digest: String::new(),
             witness_digest: None,
@@ -1103,6 +1111,10 @@ impl SimulationWorker {
                         runs_measured: 0,
                         restore_snapshot,
                         restored: None,
+                        event_skipping: false,
+                        event_skip_runs: 0,
+                        event_skip_started: None,
+                        event_skip_resume: false,
                         run_observer: None,
                         lens_flare_coverage,
                         view_extent,
@@ -1560,6 +1572,13 @@ struct Worker {
     /// The installed boundary until [`Worker::restore_lycostate`] publishes
     /// its picture after visual preparation.
     restored: Option<RestoredBoundary>,
+    /// An Event Skip is running: Runs execute unpaced and publish nothing.
+    event_skipping: bool,
+    event_skip_runs: u64,
+    event_skip_started: Option<Instant>,
+    /// The skip's end state is being brought back; play resumes with its
+    /// first picture.
+    event_skip_resume: bool,
     /// [`SimulationWorker::set_run_observer`].
     run_observer: Option<RunObserver>,
     /// [`LensFlareCoverageSender`]: the latest prepared picture's rows.
@@ -1680,12 +1699,16 @@ impl Worker {
     }
 
     fn update_bgm_host_activity(&self) -> io::Result<()> {
+        // An Event Skip's Runs take their own music clock credits, as an
+        // unpaced span's do; the host driver must not credit beside them.
         let running = self.playing
             && self.fast_forward_remaining() == 0
+            && !self.event_skipping
             && !self.halted
             && !self.bgm_frozen_for_host;
         let held = !self.halted
             && !self.bgm_frozen_for_host
+            && !self.event_skipping
             && (self.settings_pending()
                 || self.settings_music_retained
                 || self.awaiting_transition_picture.is_some()
@@ -2290,6 +2313,15 @@ impl Worker {
                 self.apply_bgm_source_fault(error);
                 continue;
             }
+            if self.event_skipping {
+                // A pause holds the skip where it is; Play carries it on.
+                if self.playing {
+                    self.run_event_skip_batch();
+                } else {
+                    std::thread::sleep(Duration::from_millis(4));
+                }
+                continue;
+            }
             // Runs still owed to the unpaced span, read once per iteration so
             // the two decisions below cannot disagree about the mode.
             let unpaced = self.fast_forward_remaining();
@@ -2367,6 +2399,15 @@ impl Worker {
                     || self.awaiting_capture.is_some()
                     || self.awaiting_transition_picture.is_some()
                 {
+                    break;
+                }
+                if self.playing
+                    && self
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.is_field() && session.event_skip())
+                {
+                    self.begin_event_skip();
                     break;
                 }
             }
@@ -2716,6 +2757,7 @@ impl Worker {
             });
         let battle_transition_sequence = session.world().battle_transition.sequence;
         let music_current = session.world().audio.bgm_playing_bank.is_some();
+        let event_skip_available = session.is_field() && session.event_skip_available();
         let title_flags =
             lycoris_engine::boot::TitleScriptFlags::from_event_flags(&session.interpreter().flags);
         let opaque_fade = session
@@ -3061,6 +3103,7 @@ impl Worker {
             status.first_picture_pending = first_picture_pending;
             status.transition_picture_pending = transition_picture_pending;
             status.publish_boundary(tick, boundary_map);
+            status.event_skip_available = event_skip_available;
             status.generation = generation;
             status.epoch = epoch;
             status.runs_executed = executed;
@@ -3363,8 +3406,15 @@ impl Worker {
                     session.set_pad_state(pad);
                 }
             }
+            TransportCommand::EventSkip { partial } => {
+                if let Some(session) = self.session.as_mut() {
+                    session.request_event_skip(partial);
+                }
+            }
             TransportCommand::Pause => {
                 self.playing = false;
+                // A pause during an Event Skip's reload stays a pause.
+                self.event_skip_resume = false;
                 if self.settings_pending() && self.audio.control.is_some() {
                     // The Camp Config menu keeps its music: the bridge stays held
                     // with no Hold freeze, so the IOP clock and the queued
@@ -3711,6 +3761,155 @@ impl Worker {
             control.resume();
         }
         self.refresh_motor_publication();
+    }
+
+    /// Start an Event Skip: sound stops and no Run is published until it ends.
+    fn begin_event_skip(&mut self) {
+        self.event_skipping = true;
+        self.event_skip_runs = 0;
+        self.event_skip_started = Some(Instant::now());
+        self.mute_motor_publication();
+        if let Some(audio) = self.audio.control.as_ref() {
+            audio.pause();
+        }
+        if let Err(error) = self.update_bgm_host_activity() {
+            self.note(format!(
+                "event skip could not hold the music driver: {error}"
+            ));
+        }
+        self.update(|status| {
+            status.event_skip = true;
+            status.event_skip_available = false;
+        });
+        eprintln!(
+            "event_skip: started at tick {}",
+            self.session.as_ref().map_or(0, |session| session.tick().0)
+        );
+    }
+
+    /// Up to one batch of an Event Skip's Runs: executed back to back, with no
+    /// picture, sound or status published. The skip ends when the session
+    /// turns it off (Square released, or something only the player answers).
+    fn run_event_skip_batch(&mut self) {
+        let mut done = false;
+        for _ in 0..FAST_FORWARD_BATCH_RUNS {
+            let hold = self
+                .bgm
+                .as_ref()
+                .map(|bgm| bgm.preparation_hold(!self.halted && !self.bgm_frozen_for_host));
+            let Some(session) = self.session.as_mut() else {
+                done = true;
+                break;
+            };
+            if !session.event_skip() {
+                done = true;
+                break;
+            }
+            // A skip that finds no end hands the scene back as it stands.
+            if self
+                .event_skip_started
+                .is_some_and(|started| started.elapsed() > EVENT_SKIP_LIMIT)
+            {
+                eprintln!("event_skip: no end reached within the limit; stopping here");
+                session.stop_event_skip();
+                if let Err(error) = session.run_once() {
+                    self.note(format!("event skip closing Run failed: {error}"));
+                }
+                if let Some(bgm) = &self.bgm {
+                    bgm.finish_publication();
+                }
+                done = true;
+                break;
+            }
+            // The skipped scene reads no buttons from the player: the one
+            // held to ask for the skip would answer its button checks.
+            session.replace_pad_state(scheduled_pad(&self.scripted_pad, session.tick().0 + 1));
+            let run = session.run_once();
+            drop(hold);
+            match run {
+                Ok((outcome, _)) => {
+                    self.event_skip_runs += 1;
+                    if let Some(bgm) = &self.bgm {
+                        bgm.finish_publication();
+                    }
+                    if outcome.finished {
+                        done = true;
+                        break;
+                    }
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    break;
+                }
+                Err(error) => {
+                    self.note(format!("event skip Run failed: {error}"));
+                    done = true;
+                    break;
+                }
+            }
+        }
+        if done {
+            self.finish_event_skip();
+        }
+    }
+
+    /// End an Event Skip: the state it reached is saved in memory and loaded
+    /// the way a saved state is, which rebuilds the picture and the sound
+    /// from that state alone. Play resumes with its first picture.
+    fn finish_event_skip(&mut self) {
+        self.event_skipping = false;
+        let runs = self.event_skip_runs;
+        let elapsed = self
+            .event_skip_started
+            .take()
+            .map_or(0.0, |started| started.elapsed().as_secs_f64());
+        let snapshot = (|| -> Result<SessionSnapshot, String> {
+            let session = self
+                .session
+                .as_mut()
+                .ok_or_else(|| "the skipped session disappeared".to_owned())?;
+            session.set_event_skip(false);
+            let export = session
+                .export_snapshot(lycoris_snapshot::CODEC)
+                .map_err(|error| format!("session snapshot failed: {error}"))?;
+            Ok(SessionSnapshot {
+                tick: export.tick,
+                digest: export.digest,
+                generation: session.generation().0,
+                bytes: export.bytes,
+            })
+        })();
+        let snapshot = match snapshot {
+            Ok(snapshot) => snapshot,
+            Err(message) => {
+                self.playing = false;
+                self.update(|status| status.event_skip = false);
+                self.note(format!("event skip could not end: {message}"));
+                self.set_phase(PlaybackPhase::Failed { message });
+                return;
+            }
+        };
+        eprintln!(
+            "event_skip: {runs} Runs in {elapsed:.2} s, ended at tick {} ({} bytes of state)",
+            snapshot.tick,
+            snapshot.bytes.len()
+        );
+        self.playing = false;
+        self.release();
+        self.restore_snapshot = Some(snapshot);
+        self.event_skip_resume = true;
+        self.start();
+        if self.session.is_some() {
+            self.resync = true;
+            self.set_phase(PlaybackPhase::Preparing);
+        } else {
+            self.event_skip_resume = false;
+            self.update(|status| status.event_skip = false);
+        }
     }
 
     /// Publish an installed snapshot's boundary after visual preparation.
@@ -4206,9 +4405,20 @@ impl Worker {
         self.resync = true;
         if let Err(message) = result {
             self.playing = false;
+            self.event_skip_resume = false;
             self.release();
             self.note(format!("first picture preparation failed: {message}"));
             self.set_phase(PlaybackPhase::Failed { message });
+        } else if self.restored.is_none() && std::mem::take(&mut self.event_skip_resume) {
+            // The skip's end state is on screen: play on from it.
+            if let Err(error) = self.resume_bgm_host() {
+                self.apply_bgm_source_fault(error);
+            } else {
+                self.playing = true;
+                self.resume_audio_if_ready();
+                self.set_phase(PlaybackPhase::Playing);
+                self.update(|status| status.event_skip = false);
+            }
         }
         self.refresh_motor_publication();
     }

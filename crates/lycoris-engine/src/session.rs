@@ -292,6 +292,18 @@ pub enum RunPhase {
     Publication,
 }
 
+/// What ends or pauses an Event Skip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventSkipBarrier {
+    /// No event holds control any more.
+    ControlReturned,
+    Battle,
+    /// A dialogue choice waits for the player.
+    Choice,
+    /// A window the player answers is open.
+    Window,
+}
+
 impl RunPhase {
     /// Which of the three per-Run budget rows this phase is
     /// charged to.
@@ -3396,6 +3408,10 @@ pub struct PlaybackSession {
     /// A field session survives the map initialization script ending.
     field_active: bool,
     field_pad: crate::pad::Ps2PadState,
+    pending_event_skip: Option<bool>,
+    /// A partial skip's event file and script.
+    event_skip_scope: Option<(i32, u32)>,
+    event_skip_silence: bool,
     /// Source-backed map requests waiting for the application's loading
     /// service. This is host state rather than checkpointed simulation state:
     /// preparation fills provider caches, then `complete_map_load` publishes
@@ -3404,6 +3420,34 @@ pub struct PlaybackSession {
     /// Cumulative map ids discovered by dynamic mode-1 event starts. This is
     /// host preparation metadata, not checkpointed simulation state.
     visual_map_dependencies: Vec<u32>,
+}
+
+/// A script an Event Skip is not offered for: one that only turns the player
+/// back with a short message, or a system script such as a save point.
+fn event_skip_exempt_script(file: i32, script: u32) -> bool {
+    let scripts: &[u32] = match file {
+        801..=810 => return true,
+        500 => &[11, 12],
+        501 => &[11, 12, 13, 14, 15, 18, 19, 20],
+        502 => &[12, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27],
+        504 => &[5, 10],
+        506 => &[11],
+        507 => &[7],
+        513 => &[10, 11, 12, 13, 14],
+        601 => &[12, 13, 14],
+        650 => &[11, 12, 13],
+        651 => &[7, 8],
+        700 => &[8, 9],
+        703 => &[9, 10, 11, 12],
+        704 => &[13],
+        750 => &[11, 12, 13, 14],
+        751 => &[11, 12],
+        752 => &[7, 9],
+        753 => &[5, 7],
+        800 => &[3, 6, 7, 8],
+        _ => return false,
+    };
+    scripts.contains(&script)
 }
 
 impl PlaybackSession {
@@ -3663,6 +3707,9 @@ impl PlaybackSession {
             bgm_host_error: None,
             field_active,
             field_pad: crate::pad::Ps2PadState::default(),
+            pending_event_skip: None,
+            event_skip_scope: None,
+            event_skip_silence: false,
             pending_map_loads: Vec::new(),
             visual_map_dependencies: Vec::new(),
             prepared,
@@ -4671,6 +4718,84 @@ impl PlaybackSession {
             self.pending_pad_state = Some(pad);
         }
     }
+    /// Event Skip: scenes play with their waits finished at once while on.
+    pub fn set_event_skip(&mut self, on: bool) {
+        self.world.event_skip = on;
+    }
+    #[must_use]
+    pub fn event_skip(&self) -> bool {
+        self.world.event_skip
+    }
+    /// End a running Event Skip from outside. The next Run settles the sound
+    /// and the music it held back.
+    pub fn stop_event_skip(&mut self) {
+        if self.world.event_skip {
+            self.world.event_skip = false;
+            self.event_skip_silence = true;
+        }
+    }
+    /// Why an Event Skip cannot go on from here, if anything stops it.
+    #[must_use]
+    pub fn event_skip_barrier(&self) -> Option<EventSkipBarrier> {
+        if self.world.battle.active() || self.world.battle_field_starting() {
+            return Some(EventSkipBarrier::Battle);
+        }
+        if !self.interpreter.flags.get(0) && !self.interpreter.flags.get(99) {
+            return Some(EventSkipBarrier::ControlReturned);
+        }
+        if self.world.talk.runtime.balloon.is_live() {
+            return Some(EventSkipBarrier::Choice);
+        }
+        if self.world.event_skip_window_choice() {
+            return Some(EventSkipBarrier::Window);
+        }
+        None
+    }
+    /// A scene of the event file holds control and nothing stops a skip.
+    #[must_use]
+    pub fn event_skip_available(&self) -> bool {
+        self.world
+            .event_file
+            .is_some_and(|file| file >= 0 && file & 0x8000 == 0)
+            && self
+                .interpreter
+                .slots()
+                .iter()
+                .any(|slot| slot.live() && slot.mode() == 1)
+            && !self
+                .event_skip_script()
+                .is_some_and(|(file, script)| event_skip_exempt_script(file, script))
+            && !self.world.in_game_pause.holds_simulation()
+            && self.event_skip_barrier().is_none()
+    }
+    /// Ask for an Event Skip. It starts at the next Run if a scene can be
+    /// skipped, and then runs until something stops it. A `partial` one also
+    /// stops where the script that is running hands over to another.
+    pub fn request_event_skip(&mut self, partial: bool) {
+        self.pending_event_skip = Some(partial);
+    }
+    /// The event file and script that hold control: the first live event
+    /// script.
+    fn event_skip_script(&self) -> Option<(i32, u32)> {
+        let file = self.world.event_file?;
+        self.interpreter
+            .slots()
+            .iter()
+            .find(|slot| slot.live() && slot.mode() == 1)
+            .map(|slot| (file, slot.script_number))
+    }
+    /// A partial skip's script no longer runs: it ended, another replaced
+    /// it, or another event file was loaded.
+    fn event_skip_script_left(&self) -> bool {
+        self.event_skip_scope.is_some_and(|(file, script)| {
+            self.world.event_file != Some(file)
+                || !self
+                    .interpreter
+                    .slots()
+                    .iter()
+                    .any(|slot| slot.live() && slot.mode() == 1 && slot.script_number == script)
+        })
+    }
     /// A scheduled sample owns this Run's pad: input the host queued since
     /// the last Run is dropped. The Settings release gates still apply.
     pub fn replace_pad_state(&mut self, pad: crate::pad::Ps2PadState) {
@@ -5293,6 +5418,248 @@ impl PlaybackSession {
                         crate::person::run_selection(world, assets.as_mut(), interpreter)?;
                     }
                     world.run_actors_with_scripts(assets.as_mut(), sync, Some(interpreter))?;
+                    // Event Skip plays a walk or an animation a script waits
+                    // on to its end, and the length of an event script's
+                    // timer, fade or camera move, without cloth or particles.
+                    const PASSES: u32 = 900;
+                    let timed = |record: &crate::wait::TriggerRecord| {
+                        record.kind == 1
+                            && !record.non_blocking()
+                            && f32::from_bits(record.payload) > 0.0
+                    };
+                    const STILL: u32 = 30;
+                    let placed = |world: &World| -> Vec<crate::placement::Placement> {
+                        world.actors.iter().map(|actor| actor.placement).collect()
+                    };
+                    let mut extra = 0;
+                    let mut waited = 0;
+                    let mut still = 0;
+                    // The passes stand for Runs the world clock is stopped in;
+                    // while it runs, the wait takes its own Runs.
+                    while world.event_skip
+                        && extra < PASSES
+                        && !(0..2)
+                            .any(|counter| world.radiata_time_enable(counter, &interpreter.flags))
+                    {
+                        // A character's own script waiting on its walk is
+                        // not the event's wait unless an event script waits
+                        // for that script to end.
+                        let own: Vec<usize> = {
+                            let slots = interpreter.slots();
+                            let mut awaited: Vec<usize> = Vec::new();
+                            let mut from: Vec<usize> = (0..slots.len())
+                                .filter(|&index| slots[index].live() && slots[index].mode() == 1)
+                                .collect();
+                            while let Some(index) = from.pop() {
+                                for record in slots[index].triggers.iter().flatten() {
+                                    if record.kind != 7 {
+                                        continue;
+                                    }
+                                    let query = record.script_query();
+                                    let query = crate::interpreter::SlotQuery {
+                                        character: 0,
+                                        variant: 0,
+                                        mode: query.mode,
+                                        script: query.script.map(u32::from),
+                                    };
+                                    let mut previous = -1;
+                                    while let Some(found) = crate::interpreter::search_script_slot(
+                                        slots, query, previous,
+                                    ) {
+                                        if !awaited.contains(&found) {
+                                            awaited.push(found);
+                                            from.push(found);
+                                        }
+                                        previous = found as i32;
+                                    }
+                                }
+                            }
+                            (0..slots.len())
+                                .filter(|&index| {
+                                    slots[index].live()
+                                        && matches!(slots[index].mode(), 2 | 4)
+                                        && !awaited.contains(&index)
+                                })
+                                .collect()
+                        };
+                        let pending = world.event_skip_backoff == 0 && {
+                            let records: Vec<crate::wait::TriggerRecord> = interpreter
+                                .slots()
+                                .iter()
+                                .filter(|slot| slot.live() && !own.contains(&slot.index))
+                                .flat_map(|slot| slot.triggers.iter().flatten().copied())
+                                .filter(|record| record.kind == 6 && record.flags & 0x0103 != 0)
+                                .collect();
+                            use crate::interpreter::ScriptHost;
+                            let mut host = WorldHost {
+                                world: &mut *world,
+                                assets: assets.as_mut(),
+                            };
+                            records
+                                .into_iter()
+                                .any(|mut record| host.check_trigger_mut(&mut record) == Some(true))
+                        };
+                        // An event script's timer runs the actors for its
+                        // length.
+                        let timer = interpreter
+                            .slots()
+                            .iter()
+                            .filter(|slot| slot.live() && slot.mode() == 1)
+                            .flat_map(|slot| slot.triggers.iter().flatten())
+                            .any(timed);
+                        // So does its wait on a running fade or camera move.
+                        let fading = world.event_skip_fading();
+                        let panning = world.camera_system.system.has_timed_moves()
+                            && !world.time_transition_camera_halted();
+                        let showing = !pending && (fading || panning) && {
+                            let records: Vec<crate::wait::TriggerRecord> = interpreter
+                                .slots()
+                                .iter()
+                                .filter(|slot| slot.live() && slot.mode() == 1)
+                                .flat_map(|slot| slot.triggers.iter().flatten().copied())
+                                .filter(|record| {
+                                    !record.non_blocking()
+                                        && (record.kind == 3 && fading
+                                            || record.kind == 5 && panning)
+                                })
+                                .collect();
+                            use crate::interpreter::ScriptHost;
+                            let mut host = WorldHost {
+                                world: &mut *world,
+                                assets: assets.as_mut(),
+                            };
+                            records
+                                .into_iter()
+                                .any(|mut record| host.check_trigger_mut(&mut record) == Some(true))
+                        };
+                        let timing = !pending && (timer || showing);
+                        if pending {
+                            waited += 1;
+                        } else if !timing {
+                            break;
+                        }
+                        // The Run's own actor step was the first of the wait:
+                        // each pass first takes its time off the timers, the
+                        // fade and the camera, and stops where they end.
+                        if timing {
+                            let mut ended = false;
+                            for index in 0..interpreter.slots().len() {
+                                let Some(slot) = interpreter.slot_mut(index) else {
+                                    continue;
+                                };
+                                if !slot.live() || slot.mode() != 1 {
+                                    continue;
+                                }
+                                for record in slot.triggers.iter_mut().flatten() {
+                                    if timed(record) {
+                                        let left = f32::from_bits(record.payload) - sync;
+                                        record.payload = left.to_bits();
+                                        ended |= left <= 0.0;
+                                    }
+                                }
+                            }
+                            if ended {
+                                break;
+                            }
+                            world.event_skip_step_fades(sync)?;
+                            if world.camera_system.system.has_timed_moves()
+                                && !world.time_transition_camera_halted()
+                            {
+                                world.run_camera(assets.as_mut(), sync)?;
+                            }
+                            // The script's own wait says when the fade or
+                            // the camera move is over.
+                            let waiting = timer || {
+                                let records: Vec<crate::wait::TriggerRecord> = interpreter
+                                    .slots()
+                                    .iter()
+                                    .filter(|slot| slot.live() && slot.mode() == 1)
+                                    .flat_map(|slot| slot.triggers.iter().flatten().copied())
+                                    .filter(|record| {
+                                        !record.non_blocking()
+                                            && (record.kind == 3 || record.kind == 5)
+                                    })
+                                    .collect();
+                                use crate::interpreter::ScriptHost;
+                                let mut host = WorldHost {
+                                    world: &mut *world,
+                                    assets: assets.as_mut(),
+                                };
+                                records.into_iter().any(|mut record| {
+                                    host.check_trigger_mut(&mut record) == Some(true)
+                                })
+                            };
+                            if !waiting {
+                                break;
+                            }
+                        }
+                        // A choice is the player's: the passes stop at it.
+                        if world.talk.runtime.balloon.is_live() || world.event_skip_window_choice()
+                        {
+                            break;
+                        }
+                        // An open dialogue takes each pass as a Run too.
+                        if world.talk.runtime.window_state() != crate::message::WindowState::Closed
+                        {
+                            world.run_message_with_interpreter(
+                                assets.as_mut(),
+                                sync,
+                                interpreter,
+                            )?;
+                        }
+                        let before = timing.then(|| placed(world));
+                        world.run_actor_stages(
+                            assets.as_mut(),
+                            sync,
+                            Some(&mut *interpreter),
+                            &crate::animation_driver::ENGINE_STAGES[..7],
+                            true,
+                        )?;
+                        extra += 1;
+                        // Time nobody moves in is passed over.
+                        if before.is_some_and(|before| before == placed(world)) {
+                            still += 1;
+                        } else {
+                            still = 0;
+                        }
+                        if still == STILL {
+                            let mut passed_over = 0.0_f32;
+                            for index in 0..interpreter.slots().len() {
+                                let Some(slot) = interpreter.slot_mut(index) else {
+                                    continue;
+                                };
+                                if !slot.live() || slot.mode() != 1 {
+                                    continue;
+                                }
+                                for record in slot.triggers.iter_mut().flatten() {
+                                    if timed(record) {
+                                        passed_over =
+                                            passed_over.max(f32::from_bits(record.payload));
+                                        record.payload = 0.0_f32.to_bits();
+                                    }
+                                }
+                            }
+                            // The fade and the camera still take the time
+                            // passed over.
+                            while passed_over > sync && sync > 0.0 {
+                                world.event_skip_step_fades(sync)?;
+                                if world.camera_system.system.has_timed_moves()
+                                    && !world.time_transition_camera_halted()
+                                {
+                                    world.run_camera(assets.as_mut(), sync)?;
+                                }
+                                passed_over -= sync;
+                            }
+                            break;
+                        }
+                    }
+                    // A wait that outlasts the passes is not one the actors
+                    // end on their own; leave it to ordinary Runs for a while.
+                    if waited == PASSES {
+                        world.event_skip_backoff = 120;
+                    } else {
+                        world.event_skip_backoff = world.event_skip_backoff.saturating_sub(1);
+                    }
                 }
                 // Collision's immediate map starts precede the game task's pad
                 // control.
@@ -5498,6 +5865,22 @@ impl PlaybackSession {
             ));
         }
         self.world.apply_confirm_layout();
+        // In the field a requested Event Skip starts when a scene can be
+        // skipped, and a running one ends at the first thing that stops it.
+        if self.is_field() {
+            let requested = self.pending_event_skip.take();
+            if self.world.event_skip {
+                self.world.event_skip =
+                    self.event_skip_barrier().is_none() && !self.event_skip_script_left();
+                self.event_skip_silence = !self.world.event_skip;
+            } else if let Some(partial) = requested
+                && self.event_skip_available()
+            {
+                self.event_skip_scope = partial.then(|| self.event_skip_script()).flatten();
+                self.event_skip_silence = true;
+                self.world.event_skip = true;
+            }
+        }
         let title_after_reset = self
             .pending_title_after_reset
             .or_else(|| self.recorded_title_after_reset(self.tick().0.saturating_add(1)));
@@ -5867,6 +6250,16 @@ impl PlaybackSession {
 
                     self.world
                         .set_tick(self.interpreter.tick().saturating_add(1));
+                    // The skip's sound stop belongs to this Run's tick.
+                    if std::mem::take(&mut self.event_skip_silence) {
+                        if self.world.event_skip {
+                            self.world.silence_for_event_skip();
+                        } else {
+                            self.world.silence_after_event_skip();
+                        }
+                    }
+                    // Music asked for after the last Run's sound step.
+                    self.flush_event_skip_music();
                     self.world.movie.set_generation(self.generation.0);
                     let boundary_tick = self.world.tick();
                     let boundary = if self.transcript_replay {
@@ -6293,7 +6686,12 @@ impl PlaybackSession {
                     self.world.pending_event_values = parked;
                     self.world.pending_event_values.clear();
                 }
-                RunPhase::Sound => self.run_native_bgm_sound(sync)?,
+                RunPhase::Sound => {
+                    // The music owner takes this Run's requests in this Run,
+                    // as it does outside a skip.
+                    self.flush_event_skip_music();
+                    self.run_native_bgm_sound(sync)?
+                }
                 RunPhase::Publication => {
                     if let Some(reset_step) = self
                         .world

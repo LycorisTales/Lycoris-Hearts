@@ -158,6 +158,14 @@ impl std::fmt::Debug for PreparedSource {
     }
 }
 impl PreparedSource {
+    /// Whether the song names a loop frame; one without plays once and ends.
+    #[must_use]
+    pub fn loops(&self) -> bool {
+        self.input
+            .get(8..10)
+            .is_some_and(|word| u16::from_le_bytes([word[0], word[1]]) != 0)
+    }
+
     pub fn prepare(input: Arc<[u8]>, tables: &QualifiedTables) -> io::Result<Self> {
         if input.len() > SOURCE_LIMIT {
             return Err(invalid("SAC source exceeds 128 MiB"));

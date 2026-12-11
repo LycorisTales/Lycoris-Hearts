@@ -440,6 +440,8 @@ pub(crate) enum OptionId {
     ConfirmButton,
     StickDeadzone,
     BattleCamera,
+    /// Scenes offer a skip prompt, or not.
+    EventSkip,
     TextFont,
     /// What the save and load lists name each save by.
     SavePlaceNames,
@@ -463,6 +465,7 @@ impl OptionId {
             Self::MovieAspect => "movie_aspect.title",
             Self::Vibration => "vibration.title",
             Self::BattleCamera => "battle_camera.title",
+            Self::EventSkip => "event_skip.title",
             Self::Speakers => "speakers.title",
             Self::Fullscreen => "display_mode.title",
             Self::Resolution => "resolution.title",
@@ -609,13 +612,14 @@ pub(crate) fn category_rows(
         Category::Game => {
             let mut rows = vec![
                 CategoryRow::option(OptionId::BattleCamera),
+                CategoryRow::option(OptionId::EventSkip),
                 CategoryRow::option(OptionId::TextFont),
                 CategoryRow::option(OptionId::SavePlaceNames),
                 // With a game or without one: changes apply at the next load.
                 CategoryRow::option(OptionId::Mods),
             ];
             if !cfg!(target_os = "ios") {
-                rows.insert(3, CategoryRow::option(OptionId::DataFeed));
+                rows.insert(4, CategoryRow::option(OptionId::DataFeed));
             }
             // Back to the startup screen's game list, while a game is up.
             if game_loaded {
@@ -943,6 +947,13 @@ pub(crate) fn option_window(
                 OptionRow::keyed("background_input.off"),
             ],
             on_off(game.background_input),
+        ),
+        OptionId::EventSkip => (
+            vec![
+                OptionRow::keyed("event_skip.on"),
+                OptionRow::keyed("event_skip.off"),
+            ],
+            on_off(game.event_skip),
         ),
         OptionId::ConfirmButton => {
             // Each choice names the button it confirms with on the loaded disc.
@@ -1626,6 +1637,10 @@ pub(crate) fn choose(
         OptionId::BackgroundInput => {
             game.background_input = index == 0;
             edit(SettingId::BackgroundInput);
+        }
+        OptionId::EventSkip => {
+            game.event_skip = index == 0;
+            edit(SettingId::EventSkip);
         }
         OptionId::ConfirmButton => {
             game.confirm_swapped = index == 1;

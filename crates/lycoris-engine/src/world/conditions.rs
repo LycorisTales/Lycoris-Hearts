@@ -472,11 +472,19 @@ fn pad_buttons(
         world.policy.debug_pad_auto_press,
         world.policy.debug_pad_row.unwrap_or(0),
     );
+    // Event Skip presses confirm for a script that waits on a new press of
+    // it; other buttons read as the pad gives them.
+    let asks_confirm_press = word0 >> 16 & 0x02 != 0 && word1 & 1 != 0;
+    let edge = if world.event_skip && asks_confirm_press {
+        world.pad.edge | crate::pad::confirm_button()
+    } else {
+        world.pad.edge
+    };
     let test = pad::evaluate(
         word0,
         word1,
         world.pad.held,
-        world.pad.edge,
+        edge,
         flag_891,
         flag_892,
         fade_running,

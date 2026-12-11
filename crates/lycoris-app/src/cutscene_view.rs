@@ -80,6 +80,10 @@ pub struct GameControlStatus {
     pub boundary_map_tick: Option<Tick>,
     pub preparation_pending: bool,
     pub first_picture_pending: Option<Tick>,
+    /// An Event Skip is running or its end state is being brought back.
+    pub event_skip: bool,
+    /// A scene that may be skipped holds control.
+    pub event_skip_available: bool,
 }
 
 /// One active real-time playback session. Owns its simulation/picture workers
@@ -641,6 +645,8 @@ impl PlaybackRuntime {
             boundary_map_tick: status.boundary_map_tick,
             preparation_pending: status.preparation_pending,
             first_picture_pending: status.first_picture_pending,
+            event_skip: status.event_skip,
+            event_skip_available: status.event_skip_available,
         }
     }
 

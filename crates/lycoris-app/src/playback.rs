@@ -726,6 +726,11 @@ pub enum TransportCommand {
     /// Physical controller snapshot delivered at a Run boundary and recorded
     /// by the session's deterministic input replay.
     Pad(lycoris_engine::pad::Ps2PadState),
+    /// Skip the scene that holds control, if one can be skipped.
+    EventSkip {
+        /// Only the script that is running, up to where it hands over.
+        partial: bool,
+    },
     /// GPU captured-image submission completed for this runtime epoch.
     DissolveCaptureReady {
         epoch: u64,

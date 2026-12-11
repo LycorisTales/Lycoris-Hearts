@@ -789,6 +789,18 @@ struct Game {
     initial_window: Option<(f64, f64)>,
     /// Fit to window's eased event bars.
     event_bars: EventBars,
+    /// The Event Skip prompt's timers and the black cover of a running skip.
+    event_skip_prompt: crate::event_skip_prompt::EventSkipPrompt,
+    event_skip_cover: crate::event_skip_prompt::EventSkipCover,
+    /// The worker reports a skip running, as last read for a redraw.
+    event_skip_running: bool,
+    /// A skip asked for and waiting for the cover to turn fully black;
+    /// `true` for a partial one.
+    event_skip_wanted: Option<bool>,
+    /// When the skip was sent to the game, until it reports it running.
+    event_skip_sent: Option<Instant>,
+    /// The sound fade last given to the output, with the cover.
+    event_skip_sound: f32,
     media: media_output::MediaOutput,
     movies: movie_view::MovieWorkspace,
     runtime: Option<cutscene_view::PlaybackRuntime>,
@@ -1144,6 +1156,12 @@ impl Game {
             active_voice_language: None,
             initial_window: args.window_size,
             event_bars: EventBars::default(),
+            event_skip_prompt: Default::default(),
+            event_skip_cover: Default::default(),
+            event_skip_running: false,
+            event_skip_wanted: None,
+            event_skip_sent: None,
+            event_skip_sound: 1.0,
             media,
             movies,
             runtime: None,
@@ -3044,7 +3062,12 @@ impl Game {
             );
         }
         if self.movie_owns_picture() && self.present_pacer.enabled {
-            if self.ui_redraw_pending || self.settings_session.is_some() || self.fade.is_some() {
+            if self.ui_redraw_pending
+                || self.settings_session.is_some()
+                || self.fade.is_some()
+                || self.event_skip_running
+                || self.event_skip_cover.visible()
+            {
                 return (
                     crate::frame_pacing::RedrawAdmission::Ui,
                     WaitReason::Admitted,
@@ -3115,7 +3138,10 @@ impl Game {
             self.ui_redraw_pending
                 || self.settings_session.is_some()
                 || self.fade.is_some()
-                || self.state_io.busy(),
+                || self.state_io.busy()
+                // A skip publishes no pictures: its cover repaints by itself.
+                || self.event_skip_running
+                || self.event_skip_cover.visible(),
             title_visible,
             self.runtime.as_ref().is_some_and(|runtime| {
                 runtime.epoch() == self.presenter.epoch() && self.presenter.picture_pending_paint()
@@ -3161,6 +3187,41 @@ impl Game {
             lycoris_render::view::DisplayMode::FourThree
         };
         self.poll_playback();
+        let (skip_running, skip_available) = self
+            .runtime
+            .as_ref()
+            .map(|runtime| {
+                let status = runtime.game_status();
+                (status.event_skip, status.event_skip_available)
+            })
+            .unwrap_or_default();
+        // A sent skip counts as covered until the game reports it running;
+        // one the game refused lets the cover go after a moment.
+        if skip_running
+            || self
+                .event_skip_sent
+                .is_some_and(|sent| sent.elapsed() > Duration::from_secs(1))
+        {
+            self.event_skip_sent = None;
+        }
+        if self.runtime.is_none() {
+            self.event_skip_cover.clear();
+            self.event_skip_wanted = None;
+            self.event_skip_sent = None;
+        }
+        let skip_covered =
+            skip_running || self.event_skip_wanted.is_some() || self.event_skip_sent.is_some();
+        self.event_skip_running = skip_covered;
+        let skip_prompt_shown = self.settings.event_skip
+            && skip_available
+            && !skip_running
+            && self.event_skip_prompt.offered()
+            && !self.event_skip_menu_open();
+        // The touch controls show their own Skip button; the full pad has a
+        // Square to hold, so the prompt shows with it.
+        let skip_on_touch = self.touch_controls_visible() && !self.touch_overlay.full_pad_shown();
+        let mut skip_clicked = false;
+        let mut skip_cover = 0.0;
         let (admission, wait_reason) = self.redraw_admission();
         let frame_started = Instant::now();
         let probing = crate::metrics::cadence_probe::enabled();
@@ -3690,6 +3751,49 @@ impl Game {
                             ui.painter().rect_filled(bar, 0.0, egui::Color32::BLACK);
                         }
                     }
+                    // The Event Skip prompt, under the host fade and menus.
+                    if skip_prompt_shown
+                        && !skip_on_touch
+                        && !self.logo_visible
+                        && let Some(art) = self.native_settings.artwork_mut()
+                    {
+                        let now = Instant::now();
+                        let [fx0, fy0, fx1, fy1] = canvas.composed_fraction();
+                        let size = native_picture.size();
+                        let composed = egui::Rect::from_min_max(
+                            native_picture.min + egui::vec2(size.x * fx0, size.y * fy0),
+                            native_picture.min + egui::vec2(size.x * fx1, size.y * fy1),
+                        );
+                        if ui.input(|input| input.pointer.delta() != egui::Vec2::ZERO) {
+                            self.event_skip_prompt.reveal(now);
+                        }
+                        if let Some(rect) = crate::event_skip_prompt::rect(composed) {
+                            let alpha = self.event_skip_prompt.alpha(now);
+                            let response = ui.interact(
+                                rect,
+                                egui::Id::new("event-skip-prompt"),
+                                egui::Sense::click(),
+                            );
+                            let hovered = response.hovered() && alpha > 0.0;
+                            if hovered {
+                                self.event_skip_prompt.hovered(now);
+                            }
+                            let grow = ui.ctx().animate_bool_with_time(
+                                egui::Id::new("event-skip-prompt-grow"),
+                                hovered,
+                                0.12,
+                            );
+                            skip_clicked = response.clicked();
+                            crate::event_skip_prompt::paint(
+                                ui.painter(),
+                                composed,
+                                art,
+                                alpha,
+                                self.event_skip_prompt.progress(now),
+                                grow,
+                            );
+                        }
+                    }
                     if self.logo_visible && let Some(logo) = &self.logo {
                         let texture_size = logo.size();
                         let (rect, uv) = if self.logo_from_mod {
@@ -3710,6 +3814,13 @@ impl Game {
                     // aspect differs from the setting's.
                     ui.painter().rect_filled(picture.union(native_picture), 0.0,
                         egui::Color32::from_black_alpha((self.black.clamp(0.0, 1.0) * 255.0) as u8));
+                    // A running Event Skip is covered in black, under the menus.
+                    let cover = self.event_skip_cover.follow(skip_covered, Instant::now());
+                    skip_cover = cover;
+                    if cover > 0.0 {
+                        ui.painter().rect_filled(picture.union(native_picture), 0.0,
+                            egui::Color32::from_black_alpha((cover * 255.0).round() as u8));
+                    }
                     if native_reset::startup_splash_visible(
                         self.title_warmed_up,
                         self.native_title_reset_boot,
@@ -3842,6 +3953,26 @@ impl Game {
         state
             .input
             .handle_platform_output(&state.window, output.platform_output);
+        // A click or tap on the showing prompt asks for the skip at once.
+        if skip_clicked && self.event_skip_prompt.activate(Instant::now()) {
+            self.event_skip_wanted = Some(self.pad.held & lycoris_engine::pad::TRIANGLE == 0);
+        }
+        // The sound fades with the cover, and the skip starts only once the
+        // picture is fully covered.
+        let sound = 1.0 - skip_cover;
+        if sound != self.event_skip_sound {
+            self.event_skip_sound = sound;
+            if let Err(error) = self.media.client().set_output_fade(sound) {
+                eprintln!("event skip sound fade failed: {error}");
+            }
+        }
+        if skip_cover >= 1.0
+            && let Some(partial) = self.event_skip_wanted.take()
+            && let Some(runtime) = &self.runtime
+        {
+            let _ = runtime.send(TransportCommand::EventSkip { partial });
+            self.event_skip_sent = Some(Instant::now());
+        }
         let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
         if self.settings_session.is_some()
             && self
@@ -5496,6 +5627,28 @@ impl Game {
                 }
             }
         }
+        // The Event Skip prompt reads the mapped pad the game is sent.
+        let (skip_running, skip_available) = self
+            .runtime
+            .as_ref()
+            .map(|runtime| {
+                let status = runtime.game_status();
+                (status.event_skip, status.event_skip_available)
+            })
+            .unwrap_or_default();
+        let skip_input = crate::event_skip_prompt::PromptInput {
+            enabled: self.settings.event_skip
+                && !skip_running
+                && self.event_skip_wanted.is_none()
+                && self.event_skip_sent.is_none()
+                && !self.event_skip_menu_open(),
+            available: skip_available,
+            square: self.pad.held & lycoris_engine::pad::SQUARE != 0,
+            now,
+        };
+        if self.event_skip_prompt.update(skip_input) && self.runtime.is_some() {
+            self.event_skip_wanted = Some(self.event_skip_partial());
+        }
         self.pad_delivery.pending.accumulate_sample(self.pad);
         if !self.state_io.paused()
             && !self.state_io.automatic_snapshot_pending()
@@ -5973,6 +6126,19 @@ impl Game {
             self.settings.selected_device.as_deref(),
         )
     }
+    /// Whether a skip asked for now stops where the running script hands
+    /// over; with Triangle held it goes through the whole sequence.
+    fn event_skip_partial(&self) -> bool {
+        self.pad.held & lycoris_engine::pad::TRIANGLE == 0
+    }
+    /// A host menu, pause or error stands over the game: no Event Skip prompt.
+    fn event_skip_menu_open(&self) -> bool {
+        self.settings_session.is_some()
+            || self.title_load_menu.is_some()
+            || self.field_save_menu.is_some()
+            || self.paused
+            || self.error.is_some()
+    }
     /// Advance the touch controls and read their input; nothing while hidden.
     fn touch_input(&mut self, context: InputContext) -> crate::touch_overlay::TouchOutput {
         if !crate::touch_overlay::active() {
@@ -6006,6 +6172,15 @@ impl Game {
             input_context: context,
         };
         self.touch_overlay.set_style(self.settings.touch.style());
+        let skip_offered = self.settings.event_skip
+            && self.event_skip_prompt.offered()
+            && self.event_skip_wanted.is_none()
+            && self.event_skip_sent.is_none()
+            && !self.event_skip_menu_open();
+        self.touch_overlay.set_event_skip(skip_offered);
+        if self.touch_overlay.take_event_skip() && skip_offered {
+            self.event_skip_wanted = Some(self.event_skip_partial());
+        }
         self.touch_overlay.update(
             Instant::now(),
             status.as_ref().map_or(0, |status| status.tick.0),

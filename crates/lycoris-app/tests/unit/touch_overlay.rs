@@ -208,7 +208,7 @@ fn battle_hides_what_the_battle_refuses() {
         ..TouchFacts::default()
     };
     let actions = |facts: &TouchFacts| -> Vec<(Action, Look)> {
-        buttons(TouchContext::Battle, facts, false)
+        buttons(TouchContext::Battle, facts, false, false)
             .into_iter()
             .map(|button| (button.action, button.look))
             .collect()
@@ -344,14 +344,14 @@ fn paused_orders_reach_items_and_camp_is_a_plain_menu() {
         ..TouchFacts::default()
     };
     let has_items = |facts: &TouchFacts| {
-        buttons(TouchContext::BattleMenu, facts, false)
+        buttons(TouchContext::BattleMenu, facts, false, false)
             .iter()
             .any(|button| button.action == Action::Items)
     };
     assert!(has_items(&paused(true)));
     assert!(!has_items(&paused(false)));
     assert_eq!(Action::Items.bits(), L1);
-    let camp: Vec<Action> = buttons(TouchContext::Camp, &TouchFacts::default(), false)
+    let camp: Vec<Action> = buttons(TouchContext::Camp, &TouchFacts::default(), false, false)
         .into_iter()
         .map(|button| button.action)
         .collect();
@@ -382,7 +382,7 @@ fn paused_orders_reach_items_and_camp_is_a_plain_menu() {
         ..TouchFacts::default()
     };
     let map_actions = |facts: &TouchFacts| -> Vec<Action> {
-        buttons(TouchContext::MapCamp, facts, false)
+        buttons(TouchContext::MapCamp, facts, false, false)
             .into_iter()
             .map(|button| button.action)
             .collect()

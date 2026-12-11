@@ -362,6 +362,10 @@ impl NativeSettings {
             .map(|art| art.render(render, mode, canvas, page, target, frame))
             .transpose()
     }
+    /// The loaded source's artwork, for glyphs drawn outside Settings.
+    pub(crate) fn artwork_mut(&mut self) -> Option<&mut SettingsArtwork> {
+        self.artwork.as_mut()
+    }
     pub(crate) fn retire(&mut self, render: &egui_wgpu::RenderState) {
         if let Some(art) = &mut self.artwork {
             art.retire(render);

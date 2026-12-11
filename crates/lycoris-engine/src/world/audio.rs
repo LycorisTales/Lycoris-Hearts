@@ -1295,6 +1295,13 @@ impl AudioState {
         }
     }
 
+    /// Drop the dialogue voice, whether it sounds or is still being read.
+    pub(crate) fn cut_voices(&mut self) {
+        self.voice.alias = None;
+        self.voice.pending = None;
+        self.voice_secondary.alias = None;
+    }
+
     /// One Run of the voice channel, stepped before the message phase asks
     /// whether it is still sounding. Returns the voice's play request on the
     /// Run its read ends, for the caller to publish.

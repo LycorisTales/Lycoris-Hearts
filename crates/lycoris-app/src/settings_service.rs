@@ -106,10 +106,11 @@ pub enum SettingId {
     WaitAllVoices,
     SavePlaceNames,
     DataFeed,
+    EventSkip,
 }
 
 impl SettingId {
-    pub const ALL: [Self; 40] = [
+    pub const ALL: [Self; 41] = [
         Self::AspectRatio,
         Self::KeepEventsFramed,
         Self::MovieAspect,
@@ -150,6 +151,7 @@ impl SettingId {
         Self::WaitAllVoices,
         Self::SavePlaceNames,
         Self::DataFeed,
+        Self::EventSkip,
     ];
 
     pub const fn stable_id(self) -> &'static str {
@@ -194,6 +196,7 @@ impl SettingId {
             Self::WaitAllVoices => "application.wait_all_voices",
             Self::SavePlaceNames => "game.save_place_names",
             Self::DataFeed => "game.data_feed",
+            Self::EventSkip => "game.event_skip",
         }
     }
 
@@ -233,7 +236,8 @@ impl SettingId {
             | Self::MessageFontPath
             | Self::BattleCamera
             | Self::SavePlaceNames
-            | Self::DataFeed => SettingsTab::Game,
+            | Self::DataFeed
+            | Self::EventSkip => SettingsTab::Game,
             _ => SettingsTab::Application,
         }
     }
@@ -1641,6 +1645,7 @@ fn copy_setting(id: SettingId, source: &SettingsBundle, target: &mut SettingsBun
         }
         SettingId::SavePlaceNames => target.app.save_place_names = source.app.save_place_names,
         SettingId::DataFeed => target.app.data_feed = source.app.data_feed,
+        SettingId::EventSkip => target.game.event_skip = source.game.event_skip,
     }
 }
 

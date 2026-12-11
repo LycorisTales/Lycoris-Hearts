@@ -256,6 +256,10 @@ pub struct BgmPending {
     pub field_08: u32,
     pub field_0c: u32,
     pub flags: u32,
+    /// The song counts as played to its end: it takes the bank and nothing
+    /// sounds.
+    #[serde(default)]
+    pub played_out: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -959,6 +963,7 @@ impl BgmController {
                                 field_08: info.field_08,
                                 field_0c: info.field_0c,
                                 flags: info.flags,
+                                played_out: false,
                             },
                             origin,
                         )?;
@@ -991,6 +996,7 @@ impl BgmController {
                         field_08: record.field_08,
                         field_0c: record.field_0c,
                         flags: record.flags,
+                        played_out: false,
                     },
                     origin,
                 )?;
@@ -1046,6 +1052,16 @@ impl BgmController {
         }
         Ok(BgmCommandOutcome::Accepted)
     }
+    /// The pending start of `music` on `bank` counts as played to its end.
+    pub fn pending_played_out(&mut self, bank: i32, music: u32) {
+        if let Some(pending) = &mut self.state.pending
+            && pending.bank == bank
+            && pending.music == music
+            && music != 0
+        {
+            pending.played_out = true;
+        }
+    }
     fn set_pending(
         &mut self,
         pending: BgmPending,
@@ -1094,6 +1110,7 @@ impl BgmController {
                     field_08: fade,
                     field_0c: 0,
                     flags: 0,
+                    played_out: false,
                 },
                 origin,
             )?;
@@ -1294,6 +1311,17 @@ impl BgmController {
                             self.state.banks[index].music = 0;
                             self.state.banks[index].volume = 0;
                         }
+                    }
+                    self.state.pending = None;
+                    self.state.pending_token = None;
+                    self.state.active_bank = -1;
+                    self.state.phase = BgmPhase::Idle;
+                } else if pending.played_out {
+                    if let Some(index) = bank_index(pending.bank) {
+                        self.state.banks[index].music = pending.music;
+                        self.state.banks[index].volume = pending.volume;
+                        self.state.banks[index].flags = pending.flags;
+                        self.state.banks[index].paused = false;
                     }
                     self.state.pending = None;
                     self.state.pending_token = None;

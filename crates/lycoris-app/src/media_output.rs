@@ -481,6 +481,8 @@ struct Core {
     /// Host fade on the Music bus (`UNITY_VOLUME` = none), over the
     /// player's own Music volume: Speaker Settings fades the BGM out.
     music_duck: u16,
+    /// The host's fade over every bus, for an Event Skip's cover.
+    output_fade: u16,
     config: Option<MediaOutputConfig>,
     endpoint: MediaEndpoint,
     effective_device_name: Option<String>,
@@ -520,6 +522,7 @@ impl Default for Core {
             sink: None,
             listener: ListenerControl::default(),
             music_duck: UNITY_VOLUME,
+            output_fade: UNITY_VOLUME,
             config: None,
             endpoint: MediaEndpoint::default(),
             effective_device_name: None,
@@ -624,6 +627,20 @@ impl MediaOutputClient {
     pub fn set_music_duck(&self, scale: f32) -> io::Result<()> {
         let mut core = lock_core(self.shared()?)?;
         core.music_duck = crate::audio_lane::volume_scale(scale);
+        let mix = core
+            .config
+            .as_ref()
+            .map(|config| config.mix)
+            .unwrap_or_default();
+        core.set_mix(mix);
+        Ok(())
+    }
+
+    /// Fade every bus to `scale` (0.0..=1.0) of the player's own volumes;
+    /// the sound keeps playing underneath. 1.0 lifts the fade.
+    pub fn set_output_fade(&self, scale: f32) -> io::Result<()> {
+        let mut core = lock_core(self.shared()?)?;
+        core.output_fade = crate::audio_lane::volume_scale(scale);
         let mix = core
             .config
             .as_ref()
@@ -1610,6 +1627,12 @@ impl Core {
     fn set_mix(&self, mut mix: lycoris_audio::device::MixGains) {
         mix.music =
             (u32::from(mix.music) * u32::from(self.music_duck) / u32::from(UNITY_VOLUME)) as u16;
+        let fade = |gain: u16| {
+            (u32::from(gain) * u32::from(self.output_fade) / u32::from(UNITY_VOLUME)) as u16
+        };
+        mix.music = fade(mix.music);
+        mix.effects = fade(mix.effects);
+        mix.voices = fade(mix.voices);
         self.listener.set_mix(mix);
     }
     fn apply_listener(&mut self, snapshot: AudioPreviewSnapshot) -> io::Result<()> {

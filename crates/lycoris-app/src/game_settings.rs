@@ -935,6 +935,9 @@ pub(crate) struct GameSettings {
     /// default.
     #[serde(default)]
     pub confirm_swapped: bool,
+    /// Event Skip: scenes offer a skip prompt. Off by default.
+    #[serde(default, deserialize_with = "event_skip_saved")]
+    pub event_skip: bool,
     /// A saved explicit selection, including None, must not be replaced by
     /// first-controller initialization or disconnect discovery.
     pub controls_initialized: bool,
@@ -1024,6 +1027,7 @@ impl Default for GameSettings {
             selected_device: None,
             background_input: false,
             confirm_swapped: false,
+            event_skip: false,
             controls_initialized: false,
             profiles: Vec::new(),
             remember_boot_source: true,
@@ -1857,3 +1861,19 @@ pub(crate) use controls::{
 #[cfg(test)]
 #[path = "../tests/unit/game_settings/tests.rs"]
 mod tests;
+
+/// Reads on or off, and the mode name earlier settings files hold.
+fn event_skip_saved<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Flag(bool),
+        Mode(String),
+    }
+    Ok(
+        match <Saved as serde::Deserialize>::deserialize(deserializer)? {
+            Saved::Flag(on) => on,
+            Saved::Mode(mode) => mode != "Off",
+        },
+    )
+}
