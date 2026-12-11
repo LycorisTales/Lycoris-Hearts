@@ -183,7 +183,6 @@ impl EventSkipCover {
 
 /// The prompt's measures in `frame`, the composed game picture.
 struct Layout {
-    pad_height: f32,
     pad_width: f32,
     icon: f32,
     stroke: f32,
@@ -191,9 +190,6 @@ struct Layout {
     centre: egui::Pos2,
     rect: egui::Rect,
 }
-/// How far above its cell's middle the pad glyph's backdrop is drawn, in
-/// cell heights.
-const GLYPH_RISE: f32 = 0.04;
 /// How much larger the prompt is under the pointer.
 const GROWN: f32 = 1.12;
 
@@ -204,10 +200,9 @@ fn layout(frame: egui::Rect, grow: f32) -> Option<Layout> {
     }
     // Grown, the prompt keeps its centre.
     let line = unit * (1.0 + (GROWN - 1.0) * grow.clamp(0.0, 1.0));
-    // The pad glyph's art fills the middle half of its cell; cells are half
-    // as wide as tall.
-    let pad_height = 30.0 * line;
-    let pad_width = pad_height * 0.5;
+    // The pad glyph's ink fills a box this wide, as in a half-width cell 30
+    // lines tall.
+    let pad_width = 15.0 * line;
     let icon = 7.5 * line;
     let stroke = 1.5 * line;
     let radius = pad_width * 0.5 + 2.0 * line;
@@ -219,7 +214,6 @@ fn layout(frame: egui::Rect, grow: f32) -> Option<Layout> {
         egui::vec2(width, radius * 2.0 + stroke),
     );
     Some(Layout {
-        pad_height,
         pad_width,
         icon,
         stroke,
@@ -247,7 +241,6 @@ pub(crate) fn paint(
     grow: f32,
 ) {
     let Some(Layout {
-        pad_height,
         pad_width,
         icon,
         stroke,
@@ -264,18 +257,23 @@ pub(crate) fn paint(
     }
     let level = (alpha * 255.0).round() as u8;
     let tint = egui::Color32::from_white_alpha(level);
-    // The glyph's backdrop sits a little above the middle of its cell.
-    let glyph_at = egui::pos2(
-        centre.x - pad_width * 0.5,
-        centre.y - pad_height * (0.5 - GLYPH_RISE),
-    );
-    let square = crate::game_settings::Ps2Button::Square
-        .glyph_word()
-        .is_some_and(|word| {
-            art.paint_pad_glyph_wide(painter, glyph_at, word, pad_height, Some(pad_width), level)
-        });
+    // A font whose cells are as wide as tall draws its pad glyphs round; one
+    // with half-width cells stores them stretched. Either way the cell is
+    // drawn `pad_width` wide, and the glyph's ink is centred in the ring.
+    let cell_height = pad_width / art.glyph_cell_width(1.0);
+    let word = crate::game_settings::Ps2Button::Square.glyph_word();
+    let square = word.is_some_and(|word| {
+        art.pad_glyph_ink(painter.ctx(), word).is_some_and(|ink| {
+            let at = egui::pos2(
+                centre.x - (ink[0] + ink[2]) as f32 / 64.0 * pad_width,
+                centre.y - (ink[1] + ink[3]) as f32 / 64.0 * cell_height,
+            );
+            art.paint_pad_glyph_wide(painter, at, word, cell_height, Some(pad_width), level)
+        })
+    });
     if !square {
-        art.paint_symbol_wide(painter, glyph_at, PLAIN_SQUARE, pad_height, pad_width, tint);
+        let at = egui::pos2(centre.x - pad_width * 0.5, centre.y - cell_height * 0.5);
+        art.paint_symbol_wide(painter, at, PLAIN_SQUARE, cell_height, pad_width, tint);
     }
     crate::touch_overlay::paint_skip_icon(
         painter,

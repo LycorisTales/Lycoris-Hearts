@@ -71,7 +71,10 @@ pub(crate) struct SettingsArtwork {
     /// text here is drawn with it, as the game's own windows are.
     glyphs: Option<std::sync::Arc<crate::live_message::OverlayAssets>>,
     /// The font's pad button glyphs in one strip, made when first drawn.
-    pad_glyphs: Option<(egui::TextureHandle, [bool; PAD_GLYPH_COUNT as usize])>,
+    pad_glyphs: Option<(
+        egui::TextureHandle,
+        [Option<[usize; 4]>; PAD_GLYPH_COUNT as usize],
+    )>,
     /// Single glyphs drawn outside the windows, by Shift-JIS code, each with
     /// its ink's first and last texel column; `None` for one the font lacks.
     symbols: BTreeMap<u16, Option<(egui::TextureHandle, [usize; 2])>>,
@@ -817,30 +820,8 @@ impl SettingsArtwork {
             return false;
         };
         let font = &self.font;
-        let (texture, present) = self.pad_glyphs.get_or_insert_with(|| {
-            let width = 32 * usize::from(PAD_GLYPH_COUNT);
-            let mut pixels = vec![egui::Color32::TRANSPARENT; width * 32];
-            let mut present = [false; PAD_GLYPH_COUNT as usize];
-            for cell in 0..PAD_GLYPH_COUNT {
-                let Some(image) = bitmap_glyph(font, PAD_GLYPH_FIRST + cell) else {
-                    continue;
-                };
-                present[usize::from(cell)] = ink_bounds(&image.pixels).is_some();
-                for (at, pixel) in image.pixels.iter().enumerate().take(32 * 32) {
-                    pixels[at / 32 * width + usize::from(cell) * 32 + at % 32] =
-                        egui::Color32::from_rgba_unmultiplied(
-                            pixel[0], pixel[1], pixel[2], pixel[3],
-                        );
-                }
-            }
-            let texture = painter.ctx().load_texture(
-                "native-settings-pad-glyphs",
-                egui::ColorImage::new([width, 32], pixels),
-                egui::TextureOptions::LINEAR,
-            );
-            (texture, present)
-        });
-        if !present[usize::from(index)] {
+        let (texture, inks) = pad_glyph_sheet(&mut self.pad_glyphs, font, painter.ctx());
+        if inks[usize::from(index)].is_none() {
             return false;
         }
         let step = 1.0 / f32::from(PAD_GLYPH_COUNT);
@@ -861,6 +842,14 @@ impl SettingsArtwork {
             egui::Color32::from_white_alpha(alpha),
         );
         true
+    }
+    /// The texel bounds `[left, top, right, bottom]` of the ink of the pad
+    /// glyph `word` in its 32-texel cell, or `None` when the font has none.
+    pub(crate) fn pad_glyph_ink(&mut self, ctx: &egui::Context, word: u16) -> Option<[usize; 4]> {
+        let index = word
+            .checked_sub(PAD_GLYPH_FIRST)
+            .filter(|index| *index < PAD_GLYPH_COUNT)?;
+        pad_glyph_sheet(&mut self.pad_glyphs, &self.font, ctx).1[usize::from(index)]
     }
     /// The width a glyph cell `height` tall is drawn at.
     pub(crate) fn glyph_cell_width(&self, height: f32) -> f32 {
@@ -1625,6 +1614,41 @@ impl BitmapText {
             );
         }
     }
+}
+/// The pad glyphs side by side in one texture, with each one's ink bounds,
+/// made when first asked for.
+fn pad_glyph_sheet<'a>(
+    sheet: &'a mut Option<(
+        egui::TextureHandle,
+        [Option<[usize; 4]>; PAD_GLYPH_COUNT as usize],
+    )>,
+    font: &Font,
+    ctx: &egui::Context,
+) -> &'a (
+    egui::TextureHandle,
+    [Option<[usize; 4]>; PAD_GLYPH_COUNT as usize],
+) {
+    sheet.get_or_insert_with(|| {
+        let width = 32 * usize::from(PAD_GLYPH_COUNT);
+        let mut pixels = vec![egui::Color32::TRANSPARENT; width * 32];
+        let mut inks = [None; PAD_GLYPH_COUNT as usize];
+        for cell in 0..PAD_GLYPH_COUNT {
+            let Some(image) = bitmap_glyph(font, PAD_GLYPH_FIRST + cell) else {
+                continue;
+            };
+            inks[usize::from(cell)] = ink_bounds(&image.pixels);
+            for (at, pixel) in image.pixels.iter().enumerate().take(32 * 32) {
+                pixels[at / 32 * width + usize::from(cell) * 32 + at % 32] =
+                    egui::Color32::from_rgba_unmultiplied(pixel[0], pixel[1], pixel[2], pixel[3]);
+            }
+        }
+        let texture = ctx.load_texture(
+            "native-settings-pad-glyphs",
+            egui::ColorImage::new([width, 32], pixels),
+            egui::TextureOptions::LINEAR,
+        );
+        (texture, inks)
+    })
 }
 pub(crate) fn bitmap_glyph(font: &Font, word: u16) -> Option<lycoris_formats::fis::RgbaImage> {
     let slot = font.resolve(word, 1)?;
