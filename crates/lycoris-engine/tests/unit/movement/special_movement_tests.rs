@@ -16,6 +16,29 @@ fn input(position: [f32; 3]) -> TickInput {
 }
 
 #[test]
+fn waypoint_speed_rounds_before_storage_and_motion_start() {
+    // The scaled speed falls just below 700 and truncates to 699.
+    for (raw, stored) in [(700u16, 699u16), (750, 750), (1300, 1299), (1500, 1500)] {
+        let mut movement = CharacterMove::new();
+        movement.alloc_buffer(1, 1).unwrap();
+        movement
+            .set_point_data(
+                0,
+                Some([1., 0., 2.]),
+                32,
+                3,
+                f32::from(raw) / super::SPEED_SCALE,
+                0,
+            )
+            .unwrap();
+        assert_eq!(movement.points()[0].speed, stored);
+        movement.set_point_data(0, None, 32, 3, -1.0, 0).unwrap();
+        let start = movement.move_start(0, 0.0, &input([0.; 3]));
+        assert_eq!(start.motion.unwrap().play_speed, f32::from(stored) / 1000.0);
+    }
+}
+
+#[test]
 fn straight_accumulates_vector_and_finishes_on_next_length_check() {
     let mut movement = CharacterMove::new();
     assert!(movement.straight_move(straight_set_param(

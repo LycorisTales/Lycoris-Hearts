@@ -1408,7 +1408,7 @@ impl CharacterMove {
         position: Option<[f32; 3]>,
         radius: u8,
         motion: u8,
-        seconds: f32,
+        speed: f32,
         point_type: u8,
     ) -> io::Result<()> {
         let record = self.points.get_mut(index).ok_or_else(|| {
@@ -1428,14 +1428,11 @@ impl CharacterMove {
             record.y = position[1] as i16;
             record.z = position[2] as i16;
         }
-        let scaled = seconds * SPEED_SCALE;
-        record.speed = if !scaled.is_finite() || scaled <= 0.0 {
-            0
-        } else if scaled >= f32::from(u16::MAX) {
-            u16::MAX
-        } else {
-            scaled as u16
-        };
+        // Negative inputs preserve the previous speed. Round the product
+        // before converting it to the stored integer.
+        if speed >= 0.0 {
+            record.speed = crate::camera_runtime::r5900::mul(speed, SPEED_SCALE) as u32 as u16;
+        }
         record.radius = radius;
         record.motion = motion & 0x3F;
         record.point_type = point_type & 3;
