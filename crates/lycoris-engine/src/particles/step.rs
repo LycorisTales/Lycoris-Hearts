@@ -1,10 +1,17 @@
 use super::parameters::Life;
 use super::pool::Pool;
+use crate::camera_runtime::r5900 as fp;
 use lycoris_formats::fisp::{LoopMode, SpriteRecord};
 
 pub const COLOUR_CEILING: f32 = f32::from_bits(0x437f_0000);
 
 pub const FRAME_DT: f32 = f32::from_bits(0x3c88_8889);
+
+// Use the same duration at spawn and on subsequent frames. Round the
+// product before adding the remainder from the previous frame.
+pub(super) fn texture_seconds(record: &SpriteRecord) -> f32 {
+    fp::mul(FRAME_DT, record.duration_ticks())
+}
 
 /// Why a particle died, in the order the tests are dispatched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -61,7 +68,7 @@ pub fn step_texture(
         return false;
     }
 
-    pool.frame_time[slot] -= dt;
+    pool.frame_time[slot] = fp::sub(pool.frame_time[slot], dt);
     let budget = frame_walk_budget(count);
     let mut stalled = 0;
     // `c.le.s clock, 0` loops; NaN leaves the walk.
@@ -89,10 +96,8 @@ pub fn step_texture(
         pool.frame[slot] = clamped;
 
         // clock + 0x3C888889 (1/60) * the record's duration (mul.s, add.s).
-        let seconds = sequence
-            .get(clamped as usize)
-            .map_or(0.0, |record| FRAME_DT * record.duration_ticks());
-        pool.frame_time[slot] += seconds;
+        let seconds = sequence.get(clamped as usize).map_or(0.0, texture_seconds);
+        pool.frame_time[slot] = fp::add(before, seconds);
         if pool.frame_time[slot] > before {
             stalled = 0;
         } else {

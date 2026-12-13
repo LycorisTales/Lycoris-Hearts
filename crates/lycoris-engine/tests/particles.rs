@@ -148,6 +148,23 @@ fn one_record_sequence(duration_ticks: f32) -> Vec<SpriteRecord> {
 const DT: f32 = f32::from_bits(0x3c88_8889);
 
 #[test]
+fn texture_countdown_crosses_zero_on_each_fifth_update() -> io::Result<()> {
+    let mut world = ParticleWorld::new(1, 2);
+    let params = point_emitter().float(off::RATE, 0.).decode()?;
+    let sequence = (0..3).flat_map(|_| one_record_sequence(5.)).collect();
+    let emitter = world.add_emitter(params, sequence, LoopMode::Restart)?;
+    assert_eq!(world.emit_now(emitter, 1, None), 1);
+    let slot = world.live(0).next().unwrap();
+    for tick in 1..=15 {
+        world.tick(DT);
+        let pool = &world.engines[0].pool;
+        assert_eq!(pool.frame[slot], (tick / 5) % 3, "update {tick}");
+        assert_eq!(pool.loop_count[slot], tick / 15);
+    }
+    Ok(())
+}
+
+#[test]
 fn fractional_emission_rounds_each_update_before_spending_credit() -> io::Result<()> {
     // All values here are nonnegative. Compute each operation in higher
     // precision and take the largest single-precision value no greater than it.

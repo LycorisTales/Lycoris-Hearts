@@ -1353,7 +1353,7 @@ impl ParticleWorld {
         engine.pool.frame_time[slot] = engine
             .sequence
             .get(bounded.max(0) as usize)
-            .map(SpriteRecord::duration_seconds)
+            .map(step::texture_seconds)
             .unwrap_or(0.0);
         engine.pool.loop_count[slot] = 0;
         self.report.events.push(ParticleEvent::Born {
@@ -1378,7 +1378,7 @@ impl ParticleWorld {
         }
         self.engines[index].drawn_count = 0;
 
-        let dt = dt * self.engines[index].speed_rate;
+        let dt = fp::mul(dt, self.engines[index].speed_rate);
 
         let (life, life_param, has_colour, loop_mode) = {
             let engine = &self.engines[index];
