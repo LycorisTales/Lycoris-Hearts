@@ -27,6 +27,7 @@ pub mod network;
 #[cfg(any(windows, target_os = "android"))]
 #[allow(unsafe_code)]
 pub mod present_hold;
+pub mod shutdown;
 #[allow(unsafe_code)]
 pub mod thread_qos;
 #[cfg(target_os = "macos")]
