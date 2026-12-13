@@ -64,6 +64,62 @@ fn transpose(matrix: &skin::MatrixRows) -> skin::MatrixRows {
     std::array::from_fn(|row| std::array::from_fn(|column| matrix[column][row]))
 }
 
+// Resolve indices within the current tree. The signed count and node array
+// follow the fixed portion of the particle record.
+fn bind_deflectors(
+    payload: &[u8],
+    tree: &ssf::Tree<'_>,
+    segments: &[chain::Segment<'_>],
+    tree_base: usize,
+    matrices: &[Option<NodeMatrices>],
+) -> io::Result<Vec<lycoris_engine::particles::deflector::Deflector>> {
+    use lycoris_engine::particles::deflector::{Deflector, Shape};
+    use lycoris_formats::reader::Reader;
+    let reader = Reader::new(payload);
+    if payload.get(0x6a).copied().unwrap_or(0) == 0 {
+        return Ok(Vec::new());
+    }
+    let count = reader.u16(0x242).map_err(io::Error::other)? as i16;
+    let mut result = Vec::new();
+    for i in 0..count.max(0) as usize {
+        let index = reader.u32(0x250 + i * 4).map_err(io::Error::other)? as usize;
+        let Some(node) = tree.nodes.get(index) else {
+            continue;
+        };
+        if !matches!(node.node_type(), 11 | 12) {
+            continue;
+        }
+        let Some(segment) = node.referenced_segment(segments)? else {
+            continue;
+        };
+        let Some(matrix) = matrices[index] else {
+            continue;
+        };
+        let data = Reader::new(segments[segment].payload());
+        let scalar = |at| data.u32(at).map(f32::from_bits).map_err(io::Error::other);
+        let (shape, friction, restitution) = if node.node_type() == 12 {
+            (Shape::Sphere { radius: scalar(0)? }, scalar(4)?, scalar(8)?)
+        } else {
+            (
+                Shape::Plane {
+                    half_width: scalar(0)?,
+                    half_depth: scalar(4)?,
+                },
+                scalar(8)?,
+                scalar(12)?,
+            )
+        };
+        result.push(Deflector::new(
+            tree_base + index,
+            shape,
+            friction,
+            restitution,
+            transpose(&matrix.world),
+        ));
+    }
+    Ok(result)
+}
+
 fn mesh_volume(
     tree: &ssf::Tree<'_>,
     segments: &[chain::Segment<'_>],
@@ -285,7 +341,7 @@ pub(crate) fn prepare_animation_bytes(
                 flags: node.authored_render_flags()?,
                 root: node.category() == 3,
                 composes: transform::composes_hierarchy_matrix(node.category(), node.node_type())
-                    || matches!(node.node_type(), 10 | 29),
+                    || matches!(node.node_type(), 10 | 11 | 29),
             })
         })
         .collect::<io::Result<Vec<_>>>()?;
@@ -683,6 +739,12 @@ pub(crate) fn sample_with_camera(
                 Ok(ParticleFrame {
                     slot,
                     emitter: translated(entry.emitter_matrix, follows_root),
+                    deflectors: entry
+                        .parameters
+                        .deflectors
+                        .iter()
+                        .map(|d| Ok(translated(d.world, under_root(d.node)?)))
+                        .collect::<io::Result<Vec<_>>>()?,
                     engine: (!entry.parameters.together).then(|| {
                         translated(
                             entry.engine_matrix,
@@ -817,11 +879,30 @@ pub(crate) fn sample_with_camera(
             emitter: transpose(&matrix.world),
             engine,
             mesh: mesh_frame(entry, matrices),
+            deflectors: deflector_frames(entry, matrices),
             parent: parent_world,
             writes,
         });
     }
     Ok(output)
+}
+
+fn deflector_frames(
+    entry: &ParticleTreeEmitter,
+    matrices: &[Option<NodeMatrices>],
+) -> Vec<skin::MatrixRows> {
+    entry
+        .parameters
+        .deflectors
+        .iter()
+        .map(|d| {
+            matrices
+                .get(d.node)
+                .copied()
+                .flatten()
+                .map_or(d.world, |node| transpose(&node.world))
+        })
+        .collect()
 }
 
 /// This frame's world matrix of the slot's volume-11 polygon object, read from
@@ -959,6 +1040,7 @@ fn sample_static_camera(
                 emitter: transpose(&emitter.world),
                 engine,
                 mesh: mesh_frame(entry, &matrices),
+                deflectors: deflector_frames(entry, &matrices),
                 parent,
                 writes: Vec::new(),
             })
@@ -992,7 +1074,7 @@ fn prepare_camera_hierarchy(
                 flags: node.authored_render_flags()?,
                 root: node.category() == 3,
                 composes: transform::composes_hierarchy_matrix(node.category(), node.node_type())
-                    || matches!(node.node_type(), 10 | 29),
+                    || matches!(node.node_type(), 10 | 11 | 29),
             });
             prepared.authored_scale.push(authored_scale);
         }
@@ -1076,7 +1158,7 @@ pub(crate) fn decode(
                 continue;
             }
             if !transform::composes_hierarchy_matrix(node.category(), node.node_type())
-                && node.node_type() != 10
+                && !matches!(node.node_type(), 10 | 11)
             {
                 continue;
             }
@@ -1119,6 +1201,13 @@ pub(crate) fn decode(
                         ))
                     },
                 )?;
+            parameters.deflectors = bind_deflectors(
+                emitter_segment.payload(),
+                &tree,
+                &segments,
+                tree_base,
+                &matrices,
+            )?;
             let mesh = mesh_volume(&tree, &segments, &parameters, tree_base, &matrices)?;
             diagnostics.extend(parameter_notes.into_iter().map(|note| {
                 format!("map {map} node {index} particle emitter parameters: {note:?}")

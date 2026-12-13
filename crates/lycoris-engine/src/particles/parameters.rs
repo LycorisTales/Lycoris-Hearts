@@ -642,6 +642,10 @@ pub struct EmitterParameters {
     pub filter: FilterSprite,
     #[serde(default)]
     pub motion: EmitterMotion,
+    /// Linked FSS nodes resolved during tree creation. Only a pool's
+    /// constructing emitter supplies the deflectors for that pool.
+    #[serde(default)]
+    pub deflectors: Vec<super::deflector::Deflector>,
 }
 
 fn f32_at(reader: Reader<'_>, at: usize) -> io::Result<f32> {
@@ -889,6 +893,7 @@ pub fn decode(
         }
     };
     Ok(Some(EmitterParameters {
+        deflectors: Vec::new(),
         motion: EmitterMotion {
             offset: enabled_scale(offsets::MOTION_OFFSET_ENABLE, offsets::MOTION_OFFSET)?,
             spread: byte_at(reader, offsets::SPREAD_BIRTHS)? != 0,

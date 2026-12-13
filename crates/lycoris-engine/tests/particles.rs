@@ -997,6 +997,80 @@ fn a_callback_life_element_never_dies_of_its_life_and_reports_nothing() -> io::R
 }
 
 #[test]
+fn moving_sphere_uses_world_motion_and_the_engine_local_centre() -> io::Result<()> {
+    use lycoris_engine::particles::{
+        deflector::{Deflector, Shape},
+        math::IDENTITY,
+    };
+    let mut params = point_emitter().float(off::RATE, 0.).decode()?;
+    let mut engine = IDENTITY;
+    engine[3][0] = 100.;
+    params.deflectors.push(Deflector::new(
+        1,
+        Shape::Sphere { radius: 3. },
+        0.,
+        0.,
+        engine,
+    ));
+    let mut world = ParticleWorld::new(1, 2);
+    world.add_emitter(params, vec![], LoopMode::Restart)?;
+    world.set_live_frame(0, IDENTITY, Some(engine));
+    world.tick(DT);
+    let saved = world.clone();
+    for shift in [0., 1.] {
+        world = saved.clone();
+        let collider = &mut world.emitters[0].parameters.deflectors[0];
+        collider.world[3][0] += shift;
+        world.emit_now(0, 1, Some([104., 0., 0.]));
+        let slot = world.live(0).next().unwrap();
+        world.engines[0].pool.velocity[slot][0] = -120.;
+        world.tick(DT);
+        let pool = &world.engines[0].pool;
+        assert!((pool.position[slot][0] - (shift + 3.)).abs() < 0.0001);
+        assert!((pool.velocity[slot][0] - 60. * shift).abs() < 0.001);
+        assert_eq!(pool.travel[slot][3], DT);
+    }
+    Ok(())
+}
+
+#[test]
+fn finite_plane_projects_hits_and_leaves_outside_particles_alone() -> io::Result<()> {
+    use lycoris_engine::particles::{
+        deflector::{Deflector, Shape},
+        math::IDENTITY,
+    };
+    let mut params = point_emitter().float(off::RATE, 0.).decode()?;
+    params.deflectors.push(Deflector::new(
+        1,
+        Shape::Plane {
+            half_width: 2.,
+            half_depth: 2.,
+        },
+        0.,
+        0.5,
+        IDENTITY,
+    ));
+    let mut world = ParticleWorld::new(1, 2);
+    world.add_emitter(params, vec![], LoopMode::Restart)?;
+    for x in [0., 4.] {
+        world.emit_now(0, 1, Some([x, -1., 0.]));
+    }
+    let pool = &mut world.engines[0].pool;
+    for slot in pool.live_slots().collect::<Vec<_>>() {
+        pool.velocity[slot][1] = 120.;
+    }
+    world.tick(DT);
+    let pool = &world.engines[0].pool;
+    assert_eq!(pool.live(), 2);
+    for slot in pool.live_slots() {
+        let inside = pool.position[slot][0] == 0.;
+        assert_eq!(pool.position[slot][1], if inside { 0. } else { 1. });
+        assert_eq!(pool.velocity[slot][1], if inside { -60. } else { 120. });
+    }
+    Ok(())
+}
+
+#[test]
 fn connected_pool_takes_bounded_substeps_and_emits_only_once() -> io::Result<()> {
     for (frames, steps) in [(0.5, 1), (2., 2), (3.5, 3), (6., 4)] {
         let mut world = ParticleWorld::new(1, 2);

@@ -64,6 +64,21 @@ pub struct ParticleFrame {
     #[serde(default)]
     pub parent: Option<Matrix>,
     pub writes: Vec<ParticleWrite>,
+    #[serde(default)]
+    pub deflectors: Vec<Matrix>,
+}
+
+impl ParticleFrame {
+    fn apply_deflectors(&self, particles: &mut crate::particles::ParticleWorld, emitter: usize) {
+        if !self.deflectors.is_empty()
+            && let Some(owner) = particles.emitters.get_mut(emitter)
+        {
+            for (deflector, &world) in owner.parameters.deflectors.iter_mut().zip(&self.deflectors)
+            {
+                deflector.world = world;
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -237,6 +252,7 @@ impl World {
 
             self.particles
                 .set_live_frame(emitter, frame.emitter, frame.engine);
+            frame.apply_deflectors(&mut self.particles, emitter);
             if let Some(mesh) = frame.mesh {
                 self.particles.set_mesh_frame(emitter, mesh);
             }
@@ -321,6 +337,7 @@ impl World {
                 };
                 self.particles
                     .set_live_frame(emitter, frame.emitter, frame.engine);
+                frame.apply_deflectors(&mut self.particles, emitter);
                 if let Some(mesh) = frame.mesh {
                     self.particles.set_mesh_frame(emitter, mesh);
                 }

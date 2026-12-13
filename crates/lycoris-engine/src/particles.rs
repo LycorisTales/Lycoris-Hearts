@@ -1,4 +1,5 @@
 pub mod clip_out;
+pub mod deflector;
 pub mod frame;
 pub mod math;
 pub mod orbit;
@@ -835,6 +836,13 @@ impl ParticleWorld {
             + self
                 .emitters
                 .iter()
+                .map(|e| {
+                    e.parameters.deflectors.capacity() * std::mem::size_of::<deflector::Deflector>()
+                })
+                .sum::<usize>()
+            + self
+                .emitters
+                .iter()
                 .filter_map(|emitter| emitter.mesh.as_ref())
                 .map(|mesh| mesh.retained_bytes())
                 .sum::<usize>()
@@ -1390,12 +1398,12 @@ impl ParticleWorld {
         let Some(engine_len) = (engine_index < self.engines.len()).then_some(engine_index) else {
             return;
         };
-        let frame = self.emitters[index].frame;
-        let parameters = self.emitters[index].parameters.clone();
-        let mesh = self.emitters[index].mesh.clone();
+        let frame = emitter.frame;
+        let parameters = &emitter.parameters;
+        let mesh = &emitter.mesh;
         // Rule 1: the volume is drawn here, before any slot exists.
         let outcome = spawn::begin_with_mesh(
-            &parameters,
+            parameters,
             &frame,
             overrides,
             mesh.as_deref(),
@@ -1426,7 +1434,7 @@ impl ParticleWorld {
             return;
         };
         let spawned = spawn::finish_with_normal(
-            &parameters,
+            parameters,
             &frame,
             local,
             world,
@@ -1483,6 +1491,17 @@ impl ParticleWorld {
         if dt == 0.0 || sync == 0.0 {
             return;
         }
+        let engine = &self.engines[index];
+        let contacts = match engine
+            .emitters
+            .first()
+            .and_then(|&id| self.emitters.get_mut(id))
+        {
+            Some(owner) if !owner.parameters.deflectors.is_empty() => {
+                deflector::prepare(&mut owner.parameters.deflectors, &engine.matrix, sync)
+            }
+            _ => Vec::new(),
+        };
         // The empty sphere, then the clip-out freeze.
         if !self.engines[index].clip_out.admits_run(dt) {
             return;
@@ -1505,7 +1524,7 @@ impl ParticleWorld {
         };
         let elapsed = fp::mul(elapsed, engine.speed_rate);
         for pass in 1..=passes {
-            self.run_engine_step(index, elapsed, pass == passes, random);
+            self.run_engine_step(index, elapsed, pass == passes, &contacts, random);
         }
     }
 
@@ -1514,6 +1533,7 @@ impl ParticleWorld {
         index: usize,
         dt: f32,
         final_pass: bool,
+        contacts: &[deflector::Contact],
         random: &mut ParticleRandom<&mut crate::rng::EngineRandom>,
     ) {
         self.engines[index].drawn_count = 0;
@@ -1582,6 +1602,15 @@ impl ParticleWorld {
                 for tail in pool.trails.get(slot).into_iter().flatten() {
                     bounds.include_vertex(tail.position);
                 }
+            }
+            if !contacts.is_empty() {
+                let pool = &mut self.engines[index].pool;
+                deflector::apply(
+                    contacts,
+                    pool.previous[slot],
+                    &mut pool.position[slot],
+                    &mut pool.velocity[slot],
+                );
             }
             let cause = cause.or_else(|| {
                 let engine = &self.engines[index];
