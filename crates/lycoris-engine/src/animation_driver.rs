@@ -3485,7 +3485,7 @@ impl AnimationDriver {
         };
         let endpoint_position = outgoing.and_then(|root| root.position);
         let overshoot = if matches!(state, TickState::Looped | TickState::Finished) {
-            counter - end
+            crate::camera_runtime::r5900::sub(counter, end)
         } else {
             0.0
         };
@@ -3598,10 +3598,9 @@ impl AnimationDriver {
                         | TickState::Finished
                         | TickState::Switch(SwitchArm::NaturalSuccession)
                 ) {
-                    actor
-                        .anim
-                        .end_frame()
-                        .map_or(0.0, |end| actor.anim.counter() - end)
+                    actor.anim.end_frame().map_or(0.0, |end| {
+                        crate::camera_runtime::r5900::sub(actor.anim.counter(), end)
+                    })
                 } else {
                     0.0
                 }
@@ -4892,10 +4891,9 @@ impl AnimationDriver {
         let reuse_controller =
             actor.anim.running().is_some() && actor.animation.clip == Some(address);
         let overshoot = if arm == SwitchArm::NaturalSuccession {
-            actor
-                .anim
-                .end_frame()
-                .map_or(0.0, |end| actor.anim.counter() - end)
+            actor.anim.end_frame().map_or(0.0, |end| {
+                crate::camera_runtime::r5900::sub(actor.anim.counter(), end)
+            })
         } else {
             0.0
         };
@@ -4999,7 +4997,12 @@ impl AnimationDriver {
         if let Some(actor) = actors.get_mut(id) {
             actor.anim.consume_frame_request();
         }
-        self.reset_root_at(actors, assets, id, outcome.counter - overshoot)?;
+        self.reset_root_at(
+            actors,
+            assets,
+            id,
+            crate::camera_runtime::r5900::sub(outcome.counter, overshoot),
+        )?;
         if let Some(actor) = actors.get_mut(id) {
             actor.animation.pose.controller_nonnegative_applied = false;
             actor.animation.main_pose.controller_nonnegative_applied = false;

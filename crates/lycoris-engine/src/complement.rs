@@ -1,4 +1,10 @@
+use crate::camera_runtime::r5900 as fp;
 use std::io;
+
+// Round after each operation so script markers and clip endings agree.
+fn advance_counter(counter: f32, sync: f32, speed: f32, multiplier: f32) -> f32 {
+    fp::add(counter, fp::mul(multiplier, fp::mul(sync, speed)))
+}
 
 pub const RING_SLOTS: usize = 8;
 
@@ -712,7 +718,12 @@ impl CharacterAnim {
         // An attached idle handler also counts. This standalone state keeps
         // its no-handler check; the manager's own checks are outside it.
         if self.running.is_some() || self.data_attached {
-            self.counter += (sync_count * self.play_speed) * self.speed_multiplier;
+            self.counter = advance_counter(
+                self.counter,
+                sync_count,
+                self.play_speed,
+                self.speed_multiplier,
+            );
         }
     }
 
@@ -750,7 +761,9 @@ impl CharacterAnim {
     /// commits explicitly.
     pub(crate) fn resolve_boundary(&mut self) -> TickState {
         let state = self.transition_state();
-        let overshoot = self.end_frame().map_or(0.0, |end| self.counter - end);
+        let overshoot = self
+            .end_frame()
+            .map_or(0.0, |end| fp::sub(self.counter, end));
         self.commit_boundary(state, overshoot)
     }
 
@@ -762,7 +775,7 @@ impl CharacterAnim {
                         running.remaining -= 1;
                     }
 
-                    self.counter = running.request.start_frame + overshoot;
+                    self.counter = fp::add(running.request.start_frame, overshoot);
                     // The previous counter restarts too, so marker/complement
                     // bounds now belong to the new lap.
                     self.previous_counter = running.request.start_frame;
@@ -790,7 +803,7 @@ impl CharacterAnim {
             request.behaviour |= behaviour::REPLACE;
         }
         let overshoot = match (arm, self.running) {
-            (SwitchArm::NaturalSuccession, Some(block)) => self.counter - block.end_frame,
+            (SwitchArm::NaturalSuccession, Some(block)) => fp::sub(self.counter, block.end_frame),
             _ => 0.0,
         };
         let root_sample_frame = self.running.map(|block| match arm {
@@ -846,7 +859,7 @@ impl CharacterAnim {
             -blend
         };
 
-        self.counter = switch_start + overshoot;
+        self.counter = fp::add(switch_start, overshoot);
 
         self.previous_counter = if signed == 0.0 {
             switch_start
@@ -1115,7 +1128,12 @@ impl SubAnimation {
     pub fn advance(&mut self, sync_count: f32) -> Option<SubAdvance> {
         let block = self.running?;
         let sample_frame = self.counter;
-        self.counter = sample_frame + sync_count * block.play_speed * self.speed_multiplier;
+        self.counter = advance_counter(
+            sample_frame,
+            sync_count,
+            block.play_speed,
+            self.speed_multiplier,
+        );
         let mut advance = SubAdvance {
             sample_frame,
             looped: false,
@@ -1141,7 +1159,7 @@ impl SubAnimation {
                 advance.wrap_exhausted = true;
                 return Some(advance);
             }
-            self.counter = block.start_frame + (self.counter - block.end_frame);
+            self.counter = fp::add(block.start_frame, fp::sub(self.counter, block.end_frame));
             advance.looped = true;
             laps += 1;
         }

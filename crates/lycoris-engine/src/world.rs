@@ -6727,7 +6727,10 @@ impl World {
                                         if let Some(seek) = transition_seek {
                                             if let Some(actor) = self.actors.get_mut(id) {
                                                 actor.anim.set_phase_counter(
-                                                    actor.anim.counter() + seek.overshoot,
+                                                    crate::camera_runtime::r5900::add(
+                                                        actor.anim.counter(),
+                                                        seek.overshoot,
+                                                    ),
                                                 );
                                             }
                                         }
