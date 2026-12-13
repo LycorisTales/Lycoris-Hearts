@@ -79,31 +79,102 @@ fn play_table_row_drives_only_its_bound_node() {
     );
 }
 
-fn renderer_package(renderer: u8) -> Vec<u8> {
-    let scene_size = 16 + 16 + 144 + 4;
-    let mut package = b"FSS\0".to_vec();
-    for value in [164u32, 0, scene_size as u32, 2, 0, 1, 3] {
-        package.extend_from_slice(&value.to_le_bytes());
-    }
+fn fixture_node(kind: u8, segment: u32) -> [u8; 144] {
     let mut node = [0u8; 144];
     node[..2].copy_from_slice(&144u16.to_le_bytes());
     node[4..8].copy_from_slice(&(-1i32).to_le_bytes());
-    node[8..12].copy_from_slice(&(scene_size as u32).to_le_bytes());
-    node[15] = 10;
+    node[8..12].copy_from_slice(&segment.to_le_bytes());
+    node[15] = kind;
     for offset in [0x30, 0x44, 0x48, 0x4c, 0x60, 0x74, 0x78, 0x7c] {
         node[offset..offset + 4].copy_from_slice(&1f32.to_le_bytes());
     }
-    package.extend_from_slice(&node);
-    package.extend_from_slice(&1u32.to_le_bytes());
-    package.extend_from_slice(b"LCTP");
-    for value in [parameters::PAYLOAD_BYTES as u32, scene_size as u32, 0] {
-        package.extend_from_slice(&value.to_le_bytes());
-    }
+    node
+}
+
+fn renderer_package(renderer: u8) -> Vec<u8> {
     let mut payload = vec![0; parameters::PAYLOAD_BYTES];
     payload[parameters::offsets::VERSION] = parameters::VERSION;
     payload[parameters::offsets::RENDERER] = renderer;
-    package.extend_from_slice(&payload);
+    particle_package(&payload, &[])
+}
+
+fn particle_package(payload: &[u8], surfaces: &[(u8, &[f32])]) -> Vec<u8> {
+    let mut package = Vec::new();
+    let mut previous = 0;
+    let mut nodes = Vec::new();
+    for &(kind, values) in surfaces {
+        nodes.push(fixture_node(kind, package.len() as u32));
+        let size = values.len() as u32 * 4;
+        package.extend_from_slice(b"TEST");
+        for value in [size, previous, size + 16] {
+            package.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in values {
+            package.extend_from_slice(&value.to_le_bytes());
+        }
+        previous = size + 16;
+    }
+    let count = nodes.len() as u32 + 1;
+    let scene_size = 16 + 16 + 144 * count + 4;
+    nodes.push(fixture_node(10, package.len() as u32 + scene_size));
+    package.extend_from_slice(b"FSS\0");
+    for value in [scene_size - 16, previous, scene_size, 2, 0, count, 3] {
+        package.extend_from_slice(&value.to_le_bytes());
+    }
+    for node in nodes {
+        package.extend_from_slice(&node);
+    }
+    package.extend_from_slice(&1u32.to_le_bytes());
+    package.extend_from_slice(&fisp::EMITTER_MAGIC);
+    for value in [payload.len() as u32, scene_size, 0] {
+        package.extend_from_slice(&value.to_le_bytes());
+    }
+    package.extend_from_slice(payload);
     package
+}
+
+#[test]
+fn motion_and_deflector_links_survive_tree_creation() -> io::Result<()> {
+    use lycoris_engine::particles::{ParticleWorld, deflector::Shape, parameters::offsets};
+    let mut payload = vec![0; parameters::PAYLOAD_BYTES];
+    payload[offsets::VERSION] = parameters::VERSION;
+    payload[offsets::POOL_SIZE..][..4].copy_from_slice(&8u32.to_le_bytes());
+    payload[offsets::SPREAD_BIRTHS] = 1;
+    payload[offsets::VELOCITY_INHERIT_ENABLE] = 1;
+    payload[offsets::VELOCITY_INHERIT..][..4].copy_from_slice(&0.25f32.to_le_bytes());
+    payload[0x6a] = 1;
+    payload[0x242..0x244].copy_from_slice(&2u16.to_le_bytes());
+    // Link in reverse order, including the surface at byte offset zero.
+    payload.extend_from_slice(&1u32.to_le_bytes());
+    payload.extend_from_slice(&0u32.to_le_bytes());
+    let bytes = particle_package(
+        &payload,
+        &[(12, &[2., 0.25, 0.5]), (11, &[3., 4., 0., 0.75])],
+    );
+    let pack = decode(1, "fixture".into(), bytes)?
+        .ok_or_else(|| io::Error::other("missing fixture tree"))?;
+    let mut world = ParticleWorld::new(1, 2);
+    world.add_tree(&pack.tree)?;
+    assert_eq!(world.emitters.len(), 1);
+    let p = &world.emitters[0].parameters;
+    assert!(p.motion.spread);
+    assert_eq!(p.motion.velocity, 0.25);
+    assert_eq!(p.deflectors.len(), 2);
+    let plane = &p.deflectors[0];
+    assert_eq!(plane.node, 1);
+    assert_eq!(
+        plane.shape,
+        Shape::Plane {
+            half_width: 3.,
+            half_depth: 4.
+        }
+    );
+    assert_eq!(plane.restitution, 0.75);
+    let sphere = &p.deflectors[1];
+    assert_eq!(sphere.node, 0);
+    assert_eq!(sphere.shape, Shape::Sphere { radius: 2. });
+    assert_eq!((sphere.friction, sphere.restitution), (0.25, 0.5));
+    Ok(())
 }
 
 #[test]
