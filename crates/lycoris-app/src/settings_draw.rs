@@ -1595,7 +1595,7 @@ impl BitmapText {
         colour: egui::Color32,
     ) -> egui::Rect {
         if !self.supported(text) {
-            return fallback_text(painter, position, text, height, max_width, colour);
+            return fallback_text(painter, position, text, height, max_width, colour, false);
         }
         let bounds = self
             .measure(painter, text, height, max_width)
@@ -1637,7 +1637,7 @@ impl BitmapText {
     ) {
         if !self.supported(&text.replace('\n', "")) {
             fallback_lines(
-                painter, position, text, height, max_width, max_lines, colour,
+                painter, position, text, height, max_width, max_lines, colour, false,
             );
             return;
         }
@@ -1813,6 +1813,37 @@ pub(crate) fn fallback_measure(
     let galley = fallback_layout(painter, text, height, max_width, egui::Color32::WHITE);
     egui::Rect::from_min_size(egui::pos2(0.0, height * 0.21), galley.size())
 }
+/// Reuse the same glyph layout for the white edge and the foreground so
+/// wrapping, truncation and hit boxes stay identical.
+fn paint_galley(
+    painter: &egui::Painter,
+    position: egui::Pos2,
+    galley: std::sync::Arc<egui::Galley>,
+    height: f32,
+    colour: egui::Color32,
+    outlined: bool,
+) {
+    if outlined {
+        let edge = (height * 0.035).max(1.0 / painter.ctx().pixels_per_point());
+        for (x, y) in [
+            (-1.0, 0.0),
+            (1.0, 0.0),
+            (0.0, -1.0),
+            (0.0, 1.0),
+            (-0.7, -0.7),
+            (0.7, -0.7),
+            (-0.7, 0.7),
+            (0.7, 0.7),
+        ] {
+            painter.galley_with_override_text_color(
+                position + egui::vec2(x, y) * edge,
+                galley.clone(),
+                egui::Color32::WHITE,
+            );
+        }
+    }
+    painter.galley(position, galley, colour);
+}
 pub(crate) fn fallback_text(
     painter: &egui::Painter,
     position: egui::Pos2,
@@ -1820,11 +1851,12 @@ pub(crate) fn fallback_text(
     height: f32,
     max_width: f32,
     colour: egui::Color32,
+    outlined: bool,
 ) -> egui::Rect {
     let galley = fallback_layout(painter, text, height, max_width, colour);
     let position = position + egui::vec2(0.0, height * 0.21);
     let bounds = egui::Rect::from_min_size(position, galley.size());
-    painter.galley(position, galley, colour);
+    paint_galley(painter, position, galley, height, colour, outlined);
     bounds
 }
 pub(crate) fn fallback_lines(
@@ -1835,6 +1867,7 @@ pub(crate) fn fallback_lines(
     max_width: f32,
     max_lines: usize,
     colour: egui::Color32,
+    outlined: bool,
 ) {
     let font = egui::FontId::proportional(height * 0.64);
     let galley = painter.layout(
@@ -1845,13 +1878,14 @@ pub(crate) fn fallback_lines(
     );
     let clip =
         egui::Rect::from_min_size(position, egui::vec2(max_width, height * max_lines as f32));
-    painter
-        .with_clip_rect(clip.intersect(painter.clip_rect()))
-        .galley(
-            position + egui::vec2(0.0, height * 0.21),
-            galley,
-            egui::Color32::WHITE,
-        );
+    paint_galley(
+        &painter.with_clip_rect(clip.intersect(painter.clip_rect())),
+        position + egui::vec2(0.0, height * 0.21),
+        galley,
+        height,
+        colour,
+        outlined,
+    );
 }
 
 /// External paths/device names may exceed both the game's Latin atlas and the

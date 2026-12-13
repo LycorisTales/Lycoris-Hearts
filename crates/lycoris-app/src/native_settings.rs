@@ -9,7 +9,7 @@ use crate::{
         self as screens, Category, Entry, FrameRow, FrameWindow, OPTION_ROWS, OptionId, OptionKind,
         ScreenText, SettingsFrame, TOP_ROWS, WindowKind,
     },
-    settings_service::{CloseChoice, CloseIntent, SettingId, SettingsSession},
+    settings_service::{CloseChoice, CloseIntent, SettingId, SettingsCaller, SettingsSession},
     settings_text as words,
 };
 use lycoris_engine::fade::ColorFade;
@@ -1278,6 +1278,7 @@ fn row_shift(page: &Page) -> f32 {
 #[derive(Clone, Copy)]
 struct MenuMap {
     rect: egui::Rect,
+    startup: bool,
 }
 impl MenuMap {
     fn point(self, x: f32, y: f32) -> egui::Pos2 {
@@ -1294,6 +1295,19 @@ impl MenuMap {
     }
     fn width(self, value: f32) -> f32 {
         value * self.rect.width() / 640.0
+    }
+    /// Keep focus visible when every available choice uses solid black text.
+    fn startup_cursor(self, ui: &egui::Ui, label: egui::Rect) {
+        if self.startup {
+            let tip = label.left_center() - egui::vec2(self.height(5.0), 0.0);
+            let back = tip - egui::vec2(self.height(8.0), 0.0);
+            let half = egui::vec2(0.0, self.height(6.0));
+            ui.painter().add(egui::Shape::convex_polygon(
+                vec![back - half, tip, back + half],
+                egui::Color32::BLACK,
+                egui::Stroke::new(self.height(0.8), egui::Color32::WHITE),
+            ));
+        }
     }
 }
 fn row_top(page: &Page, index: usize) -> f32 {
@@ -1375,31 +1389,62 @@ impl NativeSettings {
         width: f32,
         alpha: u8,
     ) -> egui::Rect {
-        let alpha = self.text_alpha(alpha);
-        let colour = if matches!(text, "Settings" | "End") {
+        self.paint_row_text(ui, map, position, text, size, width, alpha, true)
+    }
+    fn paint_row_text(
+        &mut self,
+        ui: &egui::Ui,
+        map: MenuMap,
+        position: [f32; 2],
+        text: &str,
+        size: f32,
+        width: f32,
+        alpha: u8,
+        enabled: bool,
+    ) -> egui::Rect {
+        let alpha = self.text_alpha(if enabled { alpha } else { 105 });
+        let colour = if map.startup {
+            if enabled {
+                egui::Color32::BLACK
+            } else {
+                egui::Color32::from_gray(94)
+            }
+        } else if matches!(text, "Settings" | "End") {
             egui::Color32::from_rgba_unmultiplied(39, 23, 13, alpha)
         } else {
             egui::Color32::from_rgba_unmultiplied(59, 43, 33, alpha)
         };
+        let at = map.point(position[0], position[1]);
+        let height = map.height(size);
+        let width = map.width(width);
         if let Some(artwork) = self.artwork.as_mut().filter(|art| !art.host_latin()) {
-            artwork.bitmap_text(ui.ctx()).paint(
+            return artwork.bitmap_text(ui.ctx()).paint(
                 ui.painter(),
-                map.point(position[0], position[1]),
+                at,
                 text,
-                map.height(size),
-                map.width(width),
+                height,
+                width,
                 colour,
-            )
-        } else {
-            crate::settings_draw::fallback_text(
-                ui.painter(),
-                map.point(position[0], position[1]),
-                text,
-                map.height(size),
-                map.width(width),
-                colour,
-            )
+            );
         }
+        let bounds = crate::settings_draw::fallback_text(
+            ui.painter(),
+            at,
+            text,
+            height,
+            width,
+            colour,
+            map.startup,
+        );
+        if map.startup && !enabled && bounds.width() > 0.0 {
+            // Follow the displayed text, including any ellipsis, so the line
+            // stops before the gap between a label and its value.
+            ui.painter().line_segment(
+                [bounds.left_center(), bounds.right_center()],
+                egui::Stroke::new(map.height(1.0).max(1.0), colour),
+            );
+        }
+        bounds
     }
     fn measure(
         &mut self,
@@ -1436,8 +1481,11 @@ impl NativeSettings {
         count: usize,
         alpha: u8,
     ) {
-        let alpha = self.text_alpha(alpha);
-        let colour = egui::Color32::from_rgba_unmultiplied(59, 43, 33, alpha);
+        let colour = if map.startup {
+            egui::Color32::BLACK
+        } else {
+            egui::Color32::from_rgba_unmultiplied(59, 43, 33, self.text_alpha(alpha))
+        };
         if let Some(artwork) = self.artwork.as_mut().filter(|art| !art.host_latin()) {
             artwork.bitmap_text(ui.ctx()).lines(
                 ui.painter(),
@@ -1457,6 +1505,7 @@ impl NativeSettings {
                 map.width(width),
                 count,
                 colour,
+                map.startup,
             );
         }
     }
@@ -1567,6 +1616,7 @@ impl NativeSettings {
         );
         let map = MenuMap {
             rect: egui::Rect::from_center_size(available.center(), size),
+            startup: session.caller() == SettingsCaller::Startup,
         };
         // The page may be larger than the menu's frame (Fit to window); the
         // layout stays in the frame, the art and the fades cover the page.
@@ -2226,6 +2276,7 @@ impl NativeSettings {
                 height,
                 width,
                 colour(alpha),
+                false,
             );
         };
         // Speaker Settings over the room shows its title at the room's own
@@ -2299,6 +2350,7 @@ impl NativeSettings {
                 map.width(440.0 * squeeze),
                 screens::COMMENT_LINES,
                 colour(245.0),
+                false,
             );
         }
         if !option
@@ -2333,27 +2385,31 @@ impl NativeSettings {
             } else {
                 screens::TOP_ROW_Y + slot as f32 * screens::TOP_PITCH
             };
-            let alpha = if row.dim { 105 } else { 245 };
             let size = if option { 27.0 } else { 31.0 };
             let row_x = screens::ROW_X + window.row_shift;
-            self.paint(
+            let label = self.paint_row_text(
                 ui,
                 map,
                 [row_x, top],
                 row.text.english().trim(),
                 size,
                 165.0 - window.row_shift,
-                alpha,
+                245,
+                !row.dim,
             );
+            if self.current().focus == Focus::Row(self.current().first_row + slot) {
+                map.startup_cursor(ui, label);
+            }
             if let Some(value) = &row.value {
-                self.paint(
+                self.paint_row_text(
                     ui,
                     map,
                     [row_x + window.value_offset, top],
                     value,
                     size,
                     150.0,
-                    alpha,
+                    245,
+                    !row.dim,
                 );
             }
             if option && window.markers.get(slot).is_some_and(|alpha| *alpha > 0) {
@@ -2368,7 +2424,10 @@ impl NativeSettings {
         }
         if window.end {
             let end = words::text("menu.end");
-            self.paint(ui, map, screens::END_AT, &end, 31.0, 105.0, 245);
+            let label = self.paint(ui, map, screens::END_AT, &end, 31.0, 105.0, 245);
+            if self.current().focus == Focus::End {
+                map.startup_cursor(ui, label);
+            }
         }
         if let Some(comment) = &window.comment {
             let text = comment.english().replace('\n', " ");
@@ -2520,13 +2579,7 @@ impl NativeSettings {
             let local = index - page.first_row;
             let top = row_top(&page.page, local);
             let focused = page.focus == Focus::Row(index);
-            let alpha = if !row.enabled {
-                105
-            } else if focused {
-                255
-            } else {
-                215
-            };
+            let alpha = if focused { 255 } else { 215 };
             // A pad button the game's font has a glyph for is shown as it.
             let glyph = match &row.action {
                 RowAction::Binding(binding) => match binding.target {
@@ -2537,7 +2590,7 @@ impl NativeSettings {
                 },
                 _ => None,
             };
-            let text_alpha = self.text_alpha(alpha);
+            let text_alpha = self.text_alpha(if row.enabled { alpha } else { 105 });
             let drawn = glyph.is_some_and(|word| {
                 self.artwork
                     .as_mut()
@@ -2553,7 +2606,7 @@ impl NativeSettings {
                     })
             });
             if !drawn {
-                self.paint(
+                let label = self.paint_row_text(
                     ui,
                     map,
                     [208.0, top],
@@ -2561,7 +2614,11 @@ impl NativeSettings {
                     if bindings { 26.0 } else { 32.0 },
                     if bindings { 195.0 } else { 237.0 },
                     alpha,
+                    row.enabled,
                 );
+                if focused {
+                    map.startup_cursor(ui, label);
+                }
             }
             let response = ui.interact(
                 map.rect(201.0, top + 3.0, 424.0, 29.0),
@@ -2602,22 +2659,19 @@ impl NativeSettings {
                                 ),
                             );
                         }
-                        self.paint(
+                        self.paint_row_text(
                             ui,
                             map,
                             [x, top + 2.0],
                             value,
                             24.0,
                             if column == 0 { 105.0 } else { 103.0 },
-                            if editable {
-                                if active || (focused && self.binding_column == column) {
-                                    255
-                                } else {
-                                    215
-                                }
+                            if active || (focused && self.binding_column == column) {
+                                255
                             } else {
-                                105
+                                215
                             },
+                            editable,
                         );
 
                         let cell = ui.interact(
@@ -2632,15 +2686,32 @@ impl NativeSettings {
                         }
                     }
                 } else {
-                    self.paint(ui, map, [461.0, top], &row.value, 30.0, 151.0, alpha);
+                    self.paint_row_text(
+                        ui,
+                        map,
+                        [461.0, top],
+                        &row.value,
+                        30.0,
+                        151.0,
+                        alpha,
+                        row.enabled,
+                    );
                     if armed && !controls.blocks_close() && response.clicked() {
                         self.current_mut().focus = Focus::Row(index);
                         activation = Some((index, 1, true));
                     }
                 }
             } else {
-                let value_bounds =
-                    self.paint(ui, map, [461.0, top], &row.value, 30.0, 151.0, alpha);
+                let value_bounds = self.paint_row_text(
+                    ui,
+                    map,
+                    [461.0, top],
+                    &row.value,
+                    30.0,
+                    151.0,
+                    alpha,
+                    row.enabled,
+                );
                 if focused
                     && row.enabled
                     && matches!(
@@ -3234,7 +3305,7 @@ impl NativeSettings {
         let mut choice = None;
         for (index, label) in labels.iter().enumerate() {
             let top = 235.0 + index as f32 * 30.0;
-            self.paint(
+            let bounds = self.paint(
                 ui,
                 map,
                 [208.0, top],
@@ -3243,6 +3314,9 @@ impl NativeSettings {
                 363.0,
                 if index == self.modal_focus { 255 } else { 180 },
             );
+            if index == self.modal_focus {
+                map.startup_cursor(ui, bounds);
+            }
             let response = ui.interact(
                 map.rect(195.0, top + 2.0, 380.0, 29.0),
                 ui.id().with(("settings-dialog", kind, index)),
@@ -3325,12 +3399,15 @@ impl NativeSettings {
 mod tests {
     use super::*;
     fn session() -> SettingsSession {
+        session_for(SettingsCaller::Startup)
+    }
+    fn session_for(caller: SettingsCaller) -> SettingsSession {
         crate::settings_service::SettingsService::from_settings(
             crate::game_settings::GameSettings::default(),
             crate::config::AppSettings::default(),
             crate::settings_service::SettingsOverrides::default(),
         )
-        .begin_session(crate::settings_service::SettingsCaller::Startup)
+        .begin_session(caller)
     }
     /// Change Game is in the Game category only while a game is loaded
     /// (opened from the startup screen there is nothing to change from), and
@@ -3815,7 +3892,9 @@ mod tests {
                 .shapes
                 .iter()
                 .find_map(|shape| match &shape.shape {
-                    egui::epaint::Shape::Text(text) if text.galley.job.text == label => {
+                    egui::epaint::Shape::Text(text)
+                        if text.override_text_color.is_none() && text.galley.job.text == label =>
+                    {
                         Some(text.galley.rect.translate(text.pos.to_vec2()).center())
                     }
                     _ => None,
@@ -3877,6 +3956,48 @@ mod tests {
             self.settle();
         }
     }
+    #[test]
+    fn startup_outlines_text_and_crosses_out_only_disabled_options() {
+        let mut harness = UiHarness::new();
+        harness.open_option(OptionId::TextFont);
+        let original = harness.position("Original");
+        let enhanced = harness.position("Enhanced");
+        let crossed = |output: &egui::FullOutput, centre: egui::Pos2| {
+            output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::epaint::Shape::LineSegment { points, .. }
+                    if points[0].x < centre.x && points[1].x > centre.x
+                        && (points[0].y - centre.y).abs() < 1.0)
+            })
+        };
+        let (_, startup) = harness.frame(Vec::new());
+        assert!(crossed(&startup, enhanced));
+        assert!(!crossed(&startup, original));
+        let inks = |output: &egui::FullOutput, label: &str| {
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::epaint::Shape::Text(text) if text.galley.job.text == label => {
+                        Some(text.override_text_color.unwrap_or(text.fallback_color))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let enabled = inks(&startup, "Original");
+        assert!(enabled.contains(&egui::Color32::WHITE));
+        assert_eq!(enabled.last(), Some(&egui::Color32::BLACK));
+        assert_eq!(
+            inks(&startup, "Enhanced").last(),
+            Some(&egui::Color32::from_gray(94))
+        );
+
+        harness.session = session_for(SettingsCaller::Camp);
+        let (_, camp) = harness.frame(Vec::new());
+        assert!(!crossed(&camp, enhanced));
+        assert_eq!(inks(&camp, "Original").len(), 1);
+    }
+
     fn close_intents(actions: &[NativeSettingsAction]) -> Vec<CloseIntent> {
         actions
             .iter()
