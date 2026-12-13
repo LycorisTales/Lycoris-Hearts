@@ -204,6 +204,8 @@ fn displayed_map_constructs_runs_once_and_releases_particles_on_transition() -> 
         calls: usize,
     }
     impl EventAssets for Assets {
+        crate::common::background::empty_controller_fixture!();
+
         fn map_particle_pack(&mut self, map: u32) -> io::Result<Option<Arc<MapParticlePack>>> {
             self.calls += 1;
             Ok((map == 6).then(|| Arc::clone(&self.pack)))
@@ -445,6 +447,8 @@ fn a_map_transition_renumbers_the_actor_trees_that_survive_it() -> io::Result<()
     use std::sync::Arc;
     struct Assets(Arc<MapParticlePack>);
     impl EventAssets for Assets {
+        crate::common::background::empty_controller_fixture!();
+
         fn map_particle_pack(&mut self, map: u32) -> io::Result<Option<Arc<MapParticlePack>>> {
             Ok((map == 6).then(|| Arc::clone(&self.0)))
         }
@@ -524,15 +528,13 @@ fn a_map_transition_renumbers_the_actor_trees_that_survive_it() -> io::Result<()
     Ok(())
 }
 
-/// The map displayed and held in slot 0 (loaded raw, so no attached-map
-/// stage asks this fixture for RBAD metadata). A map particle tree lives
-/// only while a slot holds its map.
+/// A displayed map with its primary tree attached.
 fn show_map(world: &mut lycoris_engine::world::World, map: u32) {
     use lycoris_engine::background::{BackgroundSlot, BackgroundSlots};
     world.map.displayed = Some(map);
     world.map.slots = BackgroundSlots::from_slots(std::array::from_fn(|index| BackgroundSlot {
         map: if index == 0 { map as u16 } else { 0 },
-        status: if index == 0 { 4 } else { 0 },
+        status: if index == 0 { 0x40 } else { 0 },
         flags: 0,
         resource: (index == 0).then_some(lycoris_engine::world::MapResource {
             map,
@@ -550,6 +552,8 @@ fn a_deleted_map_slot_takes_its_particles_with_it() -> io::Result<()> {
     use std::sync::Arc;
     struct Assets(Arc<MapParticlePack>);
     impl EventAssets for Assets {
+        crate::common::background::empty_controller_fixture!();
+
         fn map_particle_pack(&mut self, map: u32) -> io::Result<Option<Arc<MapParticlePack>>> {
             Ok((map == 6).then(|| Arc::clone(&self.0)))
         }

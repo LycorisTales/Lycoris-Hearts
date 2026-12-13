@@ -1591,19 +1591,23 @@ impl World {
                 slot.status != 0 && slot.resource.is_some_and(|resource| resource.map == *map)
             })
         });
+        (displayed, self.staged_map_trees(displayed))
+    }
+
+    fn staged_map_trees(&self, primary: Option<u32>) -> Vec<u32> {
         let mut staged: Vec<u32> = Vec::new();
         for slot in self.map.slots.slots().iter().skip(1) {
             if slot.status & 0x40 == 0 {
                 continue;
             }
             if let Some(resource) = slot.resource
-                && Some(resource.map) != displayed
+                && Some(resource.map) != primary
                 && !staged.contains(&resource.map)
             {
                 staged.push(resource.map);
             }
         }
-        (displayed, staged)
+        staged
     }
 
     /// The slot resources whose trees [`Self::held_map_trees`] names, in its
@@ -1640,26 +1644,24 @@ impl World {
             .find_map(holding)
     }
 
-    /// The map trees' particle engines. Tree creation registers every engine
-    /// with the system task manager whatever slot the tree attaches to; a
-    /// staged slot only adds the no-render flag. So a tree
-    /// in slots 1..3 (status 0x40) simulates hidden from its attach, and the
-    /// displayed map keeps that simulation when the slot is swapped in.
+    /// Slot 0 starts its emitters at attachment, before the packing file
+    /// finishes loading. Secondary slots carry the no-render bit.
     pub(super) fn map_particles_stage(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
-        let (displayed, staged) = self.held_map_trees();
+        let primary = self.slot0_tree_map();
+        let staged = self.staged_map_trees(primary);
         // A deleted staged tree takes its engines with it.
         let mut index = 0;
         while index < self.staged_particle_owners.len() {
             let map = self.staged_particle_owners[index].0;
-            if staged.contains(&map) || Some(map) == displayed {
+            if staged.contains(&map) || Some(map) == primary {
                 index += 1;
                 continue;
             }
             let (_, owner) = self.staged_particle_owners.remove(index);
             self.retire_map_tree_emitters(&owner.emitters)?;
         }
-        if displayed != self.particle_observed_map {
-            self.change_displayed_particle_tree(assets, displayed, &staged)?;
+        if primary != self.particle_observed_map {
+            self.change_primary_particle_tree(assets, primary, &staged)?;
         }
         for map in staged {
             if self
@@ -1709,14 +1711,14 @@ impl World {
         }
     }
 
-    fn change_displayed_particle_tree(
+    fn change_primary_particle_tree(
         &mut self,
         assets: &mut dyn EventAssets,
-        displayed: Option<u32>,
+        primary: Option<u32>,
         staged: &[u32],
     ) -> io::Result<()> {
         // A tree that was staged already runs: swap it in.
-        let adopted = displayed.and_then(|map| {
+        let adopted = primary.and_then(|map| {
             self.staged_particle_owners
                 .iter()
                 .position(|(held, _)| *held == map)
@@ -1726,9 +1728,9 @@ impl World {
         let pack = if adopted.is_some() {
             None
         } else {
-            self.resolve_map_particle_pack(assets, displayed)?
+            self.resolve_map_particle_pack(assets, primary)?
         };
-        // The previous displayed tree keeps running if its slot stays attached.
+        // Retain the previous primary tree if it moved to a secondary slot.
         if let Some(owner) = self.map_particle_owner.take() {
             if staged.contains(&owner.pack.map) {
                 self.staged_particle_owners.push((owner.pack.map, owner));
@@ -1739,7 +1741,7 @@ impl World {
         if let Some(index) = adopted {
             let (_, owner) = self.staged_particle_owners.remove(index);
             self.map_particle_owner = Some(owner);
-            self.particle_observed_map = displayed;
+            self.particle_observed_map = primary;
             return Ok(());
         }
         if let Some(pack) = pack {
@@ -1762,7 +1764,7 @@ impl World {
                 self.map_particle_owner = Some(owner);
             }
         }
-        self.particle_observed_map = displayed;
+        self.particle_observed_map = primary;
         Ok(())
     }
 

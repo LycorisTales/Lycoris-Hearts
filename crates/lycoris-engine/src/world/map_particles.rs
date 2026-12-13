@@ -232,14 +232,27 @@ impl World {
                 })
             })
             .collect();
+        // Emitters start at attachment. Apply animation values only once
+        // the map has finished setup.
+        let settled = self.map.animation.settled && self.map.displayed == Some(owner.pack.map);
+        let (frame, day, objects, root) = if settled {
+            (
+                self.map.animation.evaluated_frame(),
+                Some(self.map.background_phase()?),
+                self.map.object_animation.frames.as_slice(),
+                self.map.root_position_before_animation(),
+            )
+        } else {
+            (None, None, &[][..], None)
+        };
         let frames = assets.sample_map_particles_with_camera(
             &owner.pack,
-            self.map.animation.evaluated_frame(),
-            Some(self.map.background_phase()?),
-            &self.map.object_animation.frames,
+            frame,
+            day,
+            objects,
             &mut owner.locals,
             &mut owner.euler,
-            self.map.root_position_before_animation(),
+            root,
             camera,
             &active,
         )?;
@@ -385,7 +398,7 @@ impl World {
                 .and_then(|emitter| emitter.engine)
                 .is_some_and(|engine| engine.gated)
         });
-        let inputs = if gated {
+        let inputs = if gated && self.map.animation.settled && self.map.displayed == Some(map) {
             self.visibility_inputs(assets, map)?
         } else {
             crate::background::VisibilityInputs::default()

@@ -287,6 +287,151 @@ fn no_tree_leaves_only_the_no_render_bit() -> io::Result<()> {
     Ok(())
 }
 
+#[derive(Default)]
+struct MapAssets {
+    installs: usize,
+    samples: Vec<(Option<f32>, bool)>,
+}
+
+impl EventAssets for MapAssets {
+    crate::world::background_global::empty_controller_fixture!();
+
+    fn packing_file_size(&mut self, _: u16) -> io::Result<Option<u64>> {
+        Ok(Some(8))
+    }
+
+    fn map_particle_pack(
+        &mut self,
+        map: u32,
+    ) -> io::Result<Option<std::sync::Arc<crate::world::MapParticlePack>>> {
+        assert_eq!(map, MAP);
+        self.installs += 1;
+        let mut entry = tree_entry(1)?;
+        entry.parameters.rate = 30.;
+        entry.parameters.rate_percent = 100.;
+        entry.parameters.life_param = 100.;
+        Ok(Some(std::sync::Arc::new(pack(vec![entry]))))
+    }
+
+    fn sample_map_particles_with_camera(
+        &mut self,
+        _: &crate::world::MapParticlePack,
+        frame: Option<f32>,
+        day: Option<f32>,
+        _: &[crate::world::map_object_animation::Frame],
+        _: &mut Vec<lycoris_formats::ssf::TransformChannels>,
+        _: &mut [f32; 3],
+        _: Option<crate::world::background_vibration::RootPosition>,
+        _: Option<crate::particles::frame::CameraFrame>,
+        _: &[bool],
+    ) -> io::Result<Vec<ParticleFrame>> {
+        self.samples.push((frame, day.is_some()));
+        Ok(Vec::new())
+    }
+}
+
+fn particle_world(slot: usize) -> World {
+    use crate::background::{BackgroundSlot, BackgroundSlots};
+    let mut world = World::new(lycoris_core::GameBuild::Debug, Default::default());
+    world.map.slots = BackgroundSlots::from_slots(std::array::from_fn(|i| BackgroundSlot {
+        map: if i == slot { MAP as u16 } else { 0 },
+        status: if i == slot { 4 } else { 0 },
+        flags: 0,
+        resource: (i == slot).then_some(crate::world::MapResource {
+            map: MAP,
+            serial: 1,
+            disk: None,
+        }),
+    }));
+    world
+}
+
+fn step_particles(world: &mut World, assets: &mut MapAssets) -> io::Result<()> {
+    world.map_particles_stage(assets)?;
+    world.map_particle_frames(assets)?;
+    world.particles_stage(1., None);
+    Ok(())
+}
+
+#[test]
+fn primary_tree_runs_through_the_packing_wait_and_keeps_its_pool_on_setting_map() -> io::Result<()>
+{
+    use crate::world::{MapTransition, map_change};
+    let mut world = particle_world(0);
+    let mut assets = MapAssets::default();
+    // A picture can still name a map whose replacement is only raw data.
+    world.map.displayed = Some(MAP);
+    step_particles(&mut world, &mut assets)?;
+    assert_eq!(assets.installs, 0);
+    assert!(world.particles.emitters.is_empty());
+
+    // Keep an explicit packing request pending until the test completes it.
+    world.packing_files.load(1, MAP as u16, Some(8), true);
+    world.map.displayed = Some(MAP + 1);
+    world.map.transition = Some(MapTransition {
+        from_slot: 1,
+        to_slot: 0,
+        map: MAP,
+        started_tick: 0,
+        fade_frames: 0,
+        state: 6,
+        flags: 0,
+        script_file_wait_remaining: 0,
+        saved_model_fast: false,
+    });
+    for _ in 0..5 {
+        map_change::process(&mut world, &mut assets)?;
+        assert_eq!(world.map.transition.unwrap().state, 7);
+        assert_eq!(world.map.displayed, Some(MAP + 1));
+        world.map.animation.run(1.);
+        step_particles(&mut world, &mut assets)?;
+    }
+    assert_eq!(assets.samples, [(None, false); 5]);
+    assert_eq!(world.map.animation.frame, 0.);
+    assert_eq!(world.particles.live_elements(), 2);
+    assert_eq!(world.particles.emitters[0].accumulator, 0.5);
+    let age = world.particles.emitters[0].age;
+
+    let (row, _, _, generation) = world.packing_files.pending().next().unwrap();
+    world
+        .packing_files
+        .complete(row, generation, vec![0; 8].into())?;
+    map_change::process(&mut world, &mut assets)?;
+    assert_eq!(world.map.displayed, Some(MAP));
+    world.map.animation.run(1.);
+    step_particles(&mut world, &mut assets)?;
+    assert_eq!(assets.samples.last(), Some(&(Some(0.), true)));
+    assert_eq!(assets.installs, 1);
+    assert_eq!(world.particles.emitters.len(), 1);
+    assert!(world.particles.emitters[0].age > age);
+    assert_eq!(world.particles.live_elements(), 3);
+    Ok(())
+}
+
+#[test]
+fn staged_tree_starts_emitting_on_primary_attachment_and_retires_on_detach() -> io::Result<()> {
+    let mut assets = MapAssets::default();
+    let mut world = particle_world(1);
+    assert!(world.map.slots.attach_main(1));
+    step_particles(&mut world, &mut assets)?;
+    assert_eq!(world.particles.emitters[0].age, 0.);
+    assert_eq!(world.staged_particle_owners.len(), 1);
+    assert!(world.map.slots.swap_bg_data(1, true));
+    step_particles(&mut world, &mut assets)?;
+    assert!(world.staged_particle_owners.is_empty());
+    assert_eq!(
+        world.particles.emitters[0].age,
+        crate::particles::step::FRAME_DT
+    );
+    assert_eq!(assets.installs, 1);
+    world.map.displayed = Some(MAP);
+    assert!(world.map.slots.swap_bg_data(1, false));
+    step_particles(&mut world, &mut assets)?;
+    assert!(world.particles.emitters.is_empty());
+    assert!(world.map_particle_owner.is_none());
+    Ok(())
+}
+
 #[test]
 fn a_staged_tree_draws_no_random_while_staged() -> io::Result<()> {
     struct Assets;
