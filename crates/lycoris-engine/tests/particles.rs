@@ -148,6 +148,46 @@ fn one_record_sequence(duration_ticks: f32) -> Vec<SpriteRecord> {
 const DT: f32 = f32::from_bits(0x3c88_8889);
 
 #[test]
+fn fractional_emission_rounds_each_update_before_spending_credit() -> io::Result<()> {
+    // All values here are nonnegative. Compute each operation in higher
+    // precision and take the largest single-precision value no greater than it.
+    fn round_down(value: f64) -> f32 {
+        let nearest = value as f32;
+        if f64::from(nearest) > value {
+            nearest.next_down()
+        } else {
+            nearest
+        }
+    }
+
+    let mut world = ParticleWorld::new(1, 2);
+    let dt = 0.1_f32;
+    let rates = [1.0_f32, 2.25];
+    for rate in rates {
+        let params = point_emitter().float(off::RATE, rate).decode()?;
+        world.add_emitter(params, Vec::new(), LoopMode::Restart)?;
+    }
+    let increments = rates.map(|rate| round_down(f64::from(rate) * f64::from(dt)));
+    let mut credit = [0.0_f32; 2];
+    let mut age = 0.0_f32;
+    for tick in 1..=4096 {
+        world.tick(dt);
+        age = round_down(f64::from(age) + f64::from(dt));
+        for (i, emitter) in world.emitters.iter().enumerate() {
+            let sum = round_down(f64::from(credit[i]) + f64::from(increments[i]));
+            credit[i] = sum.fract();
+            assert_eq!(emitter.age, age, "age at update {tick}");
+            assert_eq!(emitter.accumulator, credit[i], "credit at update {tick}");
+        }
+        // Ten rounded additions of 0.1 fall just short of the first birth.
+        if tick == 10 || tick == 11 {
+            assert_eq!(world.engines[0].pool.live(), tick - 10);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_full_normal_launch_pool_draws_only_its_volume_and_replays_the_same_state() -> io::Result<()> {
     use lycoris_engine::particles::{ParticleTreeEmitter, math::IDENTITY};
     let parameters = point_emitter()

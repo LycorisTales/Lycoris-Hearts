@@ -9,6 +9,7 @@ pub mod spawn;
 pub mod step;
 pub mod tree;
 
+use crate::camera_runtime::r5900 as fp;
 use crate::commands::request::EngineRequest;
 use lycoris_formats::fisp::{LoopMode, SpriteRecord};
 use parameters::{EmitterParameters, Life};
@@ -947,17 +948,28 @@ impl ParticleWorld {
         let percent = emitter.parameters.rate_percent;
         let scale = if percent < 100.0 {
             let draw = random.knuth_modulo(10_000) as f32;
-            let span = math::HUNDREDTH * (100.0 - percent);
-            (1.0e-4f32 * (span * draw)) + math::HUNDREDTH * percent
+            let span = fp::mul(math::HUNDREDTH, fp::sub(100.0, percent));
+            fp::add(
+                fp::mul(1.0e-4, fp::mul(span, draw)),
+                fp::mul(math::HUNDREDTH, percent),
+            )
         } else {
             1.0
         };
-        emitter.accumulator += emitter.parameters.rate * dt * scale;
+        // Rounding determines which update earns a whole particle and
+        // when spawning consumes the next random value.
+        let credit = fp::mul(emitter.parameters.rate, dt);
+        let credit = if percent < 100.0 {
+            fp::mul(credit, scale)
+        } else {
+            credit
+        };
+        emitter.accumulator = fp::add(emitter.accumulator, credit);
         if emitter.accumulator < 1.0 {
             return 0;
         }
         let count = emitter.accumulator as i32;
-        emitter.accumulator -= count as f32;
+        emitter.accumulator = fp::sub(emitter.accumulator, fp::cvt_s_w(count));
         count.max(0) as u32
     }
 
@@ -1012,7 +1024,7 @@ impl ParticleWorld {
                 // returns (or is deleted) before the hold test and the rate
                 // clock, so the update that crosses its life span neither draws
                 // Random(10000) nor emits.
-                emitter.age += elapsed;
+                emitter.age = fp::add(emitter.age, elapsed);
                 if emitter.parameters.emitter_life_enabled
                     && emitter.age >= emitter.parameters.emitter_life[0]
                 {
