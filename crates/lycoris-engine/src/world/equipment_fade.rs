@@ -237,7 +237,7 @@ impl World {
         assets: &mut dyn EventAssets,
         interpreter: Option<&mut crate::interpreter::Interpreter>,
         id: ActorId,
-        seconds: f32,
+        sync: f32,
     ) -> io::Result<bool> {
         let Some(life) = self.equipment_fades.life.get(id) else {
             return Ok(false);
@@ -249,7 +249,9 @@ impl World {
             let held = match condition.kind {
                 0 => Some(false),
                 1 => {
-                    let remaining = f32::from_bits(condition.value) - seconds;
+                    // USA CVariousTrigger::Checking (0x2F3748): life timers
+                    // use the same gfSyncCount as script waits, in frames.
+                    let remaining = f32::from_bits(condition.value) - sync;
                     self.equipment_fades.life.get_mut(id).unwrap().conditions[index].value =
                         remaining.to_bits();
                     // `c.le.s`, so NaN does not count as settled.

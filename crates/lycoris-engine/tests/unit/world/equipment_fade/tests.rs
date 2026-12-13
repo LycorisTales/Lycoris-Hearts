@@ -41,7 +41,7 @@ fn life_source_command_replaces_flags_and_all_conditions_then_polls_timers() -> 
             triggers: vec![
                 LifeTriggerEntry {
                     bit: 0,
-                    trigger: LifeTrigger::Timer { seconds: 0.5 },
+                    trigger: LifeTrigger::Timer { frames: 0.5 },
                 },
                 LifeTriggerEntry {
                     bit: 3,
@@ -207,12 +207,7 @@ fn qualified_named_attach_then_delete_fade_obeys_life_before_rate_order() -> io:
         }
         for expected in [1., 0.5, 0., 0.] {
             assert!(
-                !world.character_life_run_timed(
-                    &mut source,
-                    Some(&mut interpreter),
-                    id,
-                    1. / 60.
-                )?,
+                !world.character_life_run_timed(&mut source, Some(&mut interpreter), id, 1.)?,
                 "life polls before this Run's ramp update"
             );
             super::super::auto_rate_colour::run(world.actors.get_mut(id).unwrap(), 1., 0)?;
@@ -222,12 +217,7 @@ fn qualified_named_attach_then_delete_fade_obeys_life_before_rate_order() -> io:
             world.actors.get(id).is_some(),
             "final ramp sample cannot delete early"
         );
-        assert!(world.character_life_run_timed(
-            &mut source,
-            Some(&mut interpreter),
-            id,
-            1. / 60.
-        )?);
+        assert!(world.character_life_run_timed(&mut source, Some(&mut interpreter), id, 1.)?);
         assert!(world.actors.get(id).is_none());
         outcomes.push(world.seeded_digest("qualified fade completion".into()));
     }
@@ -266,7 +256,7 @@ fn qualified_negative_and_nan_duration_preserve_float_branches() -> io::Result<(
     assert_eq!(named_alpha(&world, id, 1), 1.);
     world.equipment_fade_prepare(id)?;
     world.equipment_fade_append_delete(id)?;
-    assert!(!world.character_life_run_timed(&mut source, Some(&mut interpreter), id, 1. / 60.)?);
+    assert!(!world.character_life_run_timed(&mut source, Some(&mut interpreter), id, 1.)?);
     super::super::auto_rate_colour::run(world.actors.get_mut(id).unwrap(), 1., 0)?;
     assert_eq!(named_alpha(&world, id, 1), 1.);
     assert!(
@@ -278,6 +268,6 @@ fn qualified_negative_and_nan_duration_preserve_float_branches() -> io::Result<(
             .named_transparency_is_working(),
         "0<NaN end is false"
     );
-    assert!(world.character_life_run_timed(&mut source, Some(&mut interpreter), id, 1. / 60.)?);
+    assert!(world.character_life_run_timed(&mut source, Some(&mut interpreter), id, 1.)?);
     Ok(())
 }

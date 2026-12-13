@@ -3382,7 +3382,7 @@ pub fn command_35(
                     triggers.push(LifeTriggerEntry {
                         bit,
                         trigger: LifeTrigger::Timer {
-                            seconds: value as f32,
+                            frames: value as f32,
                         },
                     });
                 }

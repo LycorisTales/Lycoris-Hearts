@@ -107,7 +107,7 @@ impl World {
         &mut self,
         assets: &mut dyn EventAssets,
         mut interpreter: Option<&mut crate::interpreter::Interpreter>,
-        seconds: f32,
+        sync: f32,
     ) -> io::Result<()> {
         self.actors.begin_manager_run()?;
         let result = (|| {
@@ -137,7 +137,7 @@ impl World {
                         assets,
                         interpreter.as_deref_mut(),
                         id,
-                        seconds,
+                        sync,
                     )? {
                         if self.actors.get(id).is_some() {
                             return Err(io::Error::new(

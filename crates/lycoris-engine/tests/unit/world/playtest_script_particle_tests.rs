@@ -133,12 +133,12 @@ fn life(world: &mut World, id: ActorId, timer: Option<f32>, all: bool) -> io::Re
         flags: 0x80,
         value: target,
     }];
-    if let Some(seconds) = timer {
+    if let Some(frames) = timer {
         state.conditions.push(LifeCondition {
             kind: 1,
             subkind: 0,
             flags: 0,
-            value: seconds.to_bits(),
+            value: frames.to_bits(),
         });
     }
     Ok(())
@@ -149,6 +149,57 @@ fn scripts() -> Interpreter {
         crate::flags::EventFlags::from_words([0; 256]),
         crate::rng::EngineRandom::from_seed(17),
     )
+}
+
+#[test]
+fn script_life_timer_retires_actor_and_emitters_in_sync_frames() -> io::Result<()> {
+    use crate::animation_driver::{AnimationStage, ENGINE_STAGES};
+    use crate::commands::{DecodedCommand, request::RequestOrigin};
+
+    // Both the full character walk and the separate Move stage poll life.
+    for stages in [&ENGINE_STAGES[..], &[AnimationStage::Move][..]] {
+        let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+        let mut source = Source {
+            pack: Some(live_pack()?),
+            refusal: false,
+            asks: 0,
+        };
+        let id = actor(&mut world, 0)?;
+        world.attach_actor_model_handler_with_scripts(&mut source, None, id, false)?;
+        // This synthetic model has no Option controller.
+        world.actors.get_mut(id).unwrap().option_qualified = true;
+        let mut interpreter = scripts();
+        let command = DecodedCommand {
+            offset: 0,
+            header: 0x8001_0335,
+            opcode: 0x35,
+            argument: 1,
+            operand_count: 3,
+            keep_going: true,
+            operands: vec![world.actors.get(id).unwrap().number, 1, 90],
+        };
+        let origin = RequestOrigin {
+            tick: 0,
+            slot: 0,
+            mode: 1,
+            script: 0,
+        };
+        let mutation = world.decode_actor_mutation(&command, None).unwrap();
+        world.apply_mutation_with_scripts(&mut source, origin, 0x35, mutation, &mut interpreter)?;
+
+        for sync in std::iter::repeat_n(1.0, 89).chain([0.5]) {
+            world.run_actor_stages(&mut source, sync, Some(&mut interpreter), stages, false)?;
+        }
+        let life = world.equipment_fades.life.get(id).unwrap();
+        assert_eq!(f32::from_bits(life.conditions[0].value), 0.5);
+        assert_eq!(world.actor_particle_owners[0].actor, id);
+        world.run_actor_stages(&mut source, 0.5, Some(&mut interpreter), stages, false)?;
+        assert!(world.actors.get(id).is_none());
+        assert!(world.equipment_fades.life.get(id).is_none());
+        assert!(world.actor_particle_owners.is_empty());
+        assert!(world.particles.engines.is_empty());
+    }
+    Ok(())
 }
 
 #[test]
@@ -295,7 +346,7 @@ fn particle_life_uses_previous_draw_count_and_restores_active_state_until_deleti
                 &mut source,
                 Some(&mut interpreter),
                 id,
-                DT
+                1.
             )?);
             world.particles.tick(0.0);
             assert_eq!(
@@ -307,7 +358,7 @@ fn particle_life_uses_previous_draw_count_and_restores_active_state_until_deleti
                 particle_pending(&mut world, &mut source, variant),
                 Some(false)
             );
-            assert!(world.character_life_run_timed(&mut source, Some(&mut interpreter), id, DT)?);
+            assert!(world.character_life_run_timed(&mut source, Some(&mut interpreter), id, 1.)?);
             assert!(world.actors.get(id).is_none());
             assert!(world.actor_particle_owners.is_empty());
             assert!(world.particle_owners.is_empty());
@@ -389,7 +440,7 @@ fn live_pool_positions_colour_rng_and_deletion_repeat_after_checkpoint_restore()
                     world.particles.random().counts(),
                     world.seeded_digest("live-particle-step".into()),
                 ));
-                if world.character_life_run_timed(&mut source, Some(&mut interpreter), id, DT)? {
+                if world.character_life_run_timed(&mut source, Some(&mut interpreter), id, 1.)? {
                     assert_eq!(pending, Some(false));
                     assert!(world.particles.emitters.is_empty());
                     assert!(world.particles.engines.is_empty());

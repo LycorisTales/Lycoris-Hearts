@@ -106,7 +106,8 @@ pub enum AutoRateAction {
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum LifeTrigger {
     Timer {
-        seconds: f32,
+        #[serde(alias = "seconds")]
+        frames: f32,
     },
 
     While {

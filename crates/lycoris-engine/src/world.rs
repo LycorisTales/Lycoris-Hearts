@@ -6778,7 +6778,7 @@ impl World {
                         self.equipment_loadcheck_stage_timed(
                             assets,
                             interpreter.as_deref_mut(),
-                            sync / 60.,
+                            sync,
                         )?;
                         let Self { actors, .. } = self;
 
@@ -6974,12 +6974,7 @@ impl World {
                     // character run needs the full run check to pass.
                     continue;
                 }
-                if self.character_life_run_timed(
-                    assets,
-                    interpreter.as_deref_mut(),
-                    id,
-                    sync / 60.,
-                )? {
+                if self.character_life_run_timed(assets, interpreter.as_deref_mut(), id, sync)? {
                     if self.actors.get(id).is_some() {
                         return Err(io::Error::new(
                             io::ErrorKind::Unsupported,

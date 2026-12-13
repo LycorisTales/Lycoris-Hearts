@@ -40,11 +40,11 @@ impl LifeState {
         self.conditions.clear();
         self.conditions
             .extend(request.triggers.iter().map(|entry| match entry.trigger {
-                LifeTrigger::Timer { seconds } => LifeCondition {
+                LifeTrigger::Timer { frames } => LifeCondition {
                     kind: 1,
                     subkind: 0,
                     flags: 0,
-                    value: seconds.to_bits(),
+                    value: frames.to_bits(),
                 },
                 LifeTrigger::While {
                     character: (number, variant),

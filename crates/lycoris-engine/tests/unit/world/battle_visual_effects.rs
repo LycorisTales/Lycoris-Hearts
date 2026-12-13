@@ -377,12 +377,7 @@ fn full_volty_aura_owns_prepared_actor_cooldown_fade_and_destructor() -> io::Res
             .collect::<Vec<_>>(),
         [(6, 1), (6, 0x80), (6, 0x10)]
     );
-    assert!(!world.character_life_run_timed(
-        &mut assets,
-        Some(&mut interpreter),
-        effect,
-        1. / 60.
-    )?);
+    assert!(!world.character_life_run_timed(&mut assets, Some(&mut interpreter), effect, 1.)?);
     world.actors.get_mut(effect).unwrap().auto_rate.run(20.0);
     // AutoRate publishes the prior clock's value before advancing it, and
     // keeps its source end-margin before retiring the ramp.
