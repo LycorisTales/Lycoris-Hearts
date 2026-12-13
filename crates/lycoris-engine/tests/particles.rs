@@ -996,6 +996,57 @@ fn a_callback_life_element_never_dies_of_its_life_and_reports_nothing() -> io::R
     Ok(())
 }
 
+#[test]
+fn connected_pool_takes_bounded_substeps_and_emits_only_once() -> io::Result<()> {
+    for (frames, steps) in [(0.5, 1), (2., 2), (3.5, 3), (6., 4)] {
+        let mut world = ParticleWorld::new(1, 2);
+        let p = point_emitter().byte(off::CONNECTION, 3).decode()?;
+        world.add_emitter(p, vec![], LoopMode::Restart)?;
+        world.emit_now(0, 1, None);
+        let slot = world.live(0).next().unwrap();
+        world.engines[0].pool.velocity[slot][0] = 60.;
+        let emitted = world
+            .tick(frames * DT)
+            .events
+            .iter()
+            .filter(|e| matches!(e, ParticleEvent::Born { .. }))
+            .count();
+        assert_eq!(emitted, frames as usize);
+        assert_eq!(world.engines[0].pool.position[slot][0], steps as f32);
+        assert_eq!(world.engines[0].drawn_count, 3 * (emitted as u32 + 1));
+    }
+    Ok(())
+}
+
+#[test]
+fn stopped_emitter_waits_for_last_draw_or_deadline_and_preserves_a_shared_pool() -> io::Result<()> {
+    for shared in [false, true] {
+        let mut world = ParticleWorld::new(1, 2);
+        let params = point_emitter()
+            .byte(off::CONNECTION, 1)
+            .byte(off::EMITTER_LIFE_ENABLE, 1)
+            .float(off::EMITTER_LIFE, DT * 2.)
+            .float(off::EMITTER_LIFE + 4, 0.05)
+            .decode()?;
+        world.add_emitter(params, vec![], LoopMode::Restart)?;
+        if shared {
+            let mut other = point_emitter().float(off::RATE, 0.).decode()?;
+            other.together = true;
+            let id = world.add_emitter(other, vec![], LoopMode::Restart)?;
+            world.attach(id, 0)?;
+        }
+        world.tick(DT);
+        world.tick(DT);
+        assert!(world.emitters[0].alive);
+        assert_eq!(world.live_elements(), 1);
+        world.tick(DT);
+        assert!(!world.emitters[0].alive);
+        assert_eq!(world.emit_now(0, 1, None), 0);
+        assert_eq!(world.live_elements(), usize::from(shared));
+    }
+    Ok(())
+}
+
 /// The emitter's Run advances the age, then returns (or deletes the emitter)
 /// once it reaches its life, before the rate clock's Random(10000). The Run
 /// that crosses the life draws nothing and emits nothing.

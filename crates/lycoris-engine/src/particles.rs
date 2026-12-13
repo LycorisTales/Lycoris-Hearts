@@ -1096,7 +1096,20 @@ impl ParticleWorld {
                 if emitter.parameters.emitter_life_enabled
                     && emitter.age >= emitter.parameters.emitter_life[0]
                 {
-                    emitter.alive = false;
+                    // After the stop time no new rate draw is made. Until
+                    // the hard deadline, wait for the previous draw to empty.
+                    let engine = &mut self.engines[emitter.engine];
+                    if emitter.age >= emitter.parameters.emitter_life[1] || engine.drawn_count == 0
+                    {
+                        emitter.alive = false;
+                        // Keep stable owner indices until the enclosing tree is
+                        // released. Only the last emitter retires the pool.
+                        if engine.emitters.iter().all(|&id| !self.emitters[id].alive) {
+                            engine.pool.clear();
+                            engine.drawn_count = 0;
+                            engine.clip_out.processed = 0;
+                        }
+                    }
                     0
                 } else {
                     emitter.sample_motion(sync);
@@ -1117,7 +1130,7 @@ impl ParticleWorld {
             } else {
                 0.0
             };
-            self.run_engine(engine, elapsed, random);
+            self.run_engine(engine, elapsed, sync, random);
         }
         self.report.draws = random.take_counts();
     }
@@ -1337,6 +1350,9 @@ impl ParticleWorld {
         let Some(emitter) = self.emitters.get(index) else {
             return;
         };
+        if !emitter.alive {
+            return;
+        }
         let settings = emitter.parameters.motion;
         let history = emitter.motion;
         if let Some(history) = history {
@@ -1461,19 +1477,46 @@ impl ParticleWorld {
         &mut self,
         index: usize,
         dt: f32,
+        sync: f32,
         random: &mut ParticleRandom<&mut crate::rng::EngineRandom>,
     ) {
-        if dt == 0.0 {
+        if dt == 0.0 || sync == 0.0 {
             return;
         }
         // The empty sphere, then the clip-out freeze.
         if !self.engines[index].clip_out.admits_run(dt) {
             return;
         }
+        // Advance connected trails in fixed steps. Emit and cull once,
+        // then count visible particles on the last step.
+        let engine = &self.engines[index];
+        let connected = engine
+            .emitters
+            .first()
+            .and_then(|&id| self.emitters.get(id))
+            .is_some_and(|owner| owner.parameters.connection >= 2);
+        let (passes, elapsed) = if connected {
+            (
+                (sync as i32).clamp(1, 4),
+                if dt > 0. { step::FRAME_DT } else { dt },
+            )
+        } else {
+            (1, dt)
+        };
+        let elapsed = fp::mul(elapsed, engine.speed_rate);
+        for pass in 1..=passes {
+            self.run_engine_step(index, elapsed, pass == passes, random);
+        }
+    }
+
+    fn run_engine_step(
+        &mut self,
+        index: usize,
+        dt: f32,
+        final_pass: bool,
+        random: &mut ParticleRandom<&mut crate::rng::EngineRandom>,
+    ) {
         self.engines[index].drawn_count = 0;
-
-        let dt = fp::mul(dt, self.engines[index].speed_rate);
-
         let (life, life_param, has_colour, loop_mode) = {
             let engine = &self.engines[index];
             (
@@ -1582,7 +1625,9 @@ impl ParticleWorld {
         dead.clear();
         self.live_scratch = live;
         self.dead_scratch = dead;
-        self.engines[index].clip_out.finish_run(&bounds);
+        if final_pass {
+            self.engines[index].clip_out.finish_run(&bounds);
+        }
     }
 
     fn inherit_emit(
