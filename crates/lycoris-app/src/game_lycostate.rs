@@ -55,6 +55,8 @@ struct RestoringState {
     digest: String,
 }
 
+type CheckedState = (LycoState, PlayRequest, lycoris_core::GameBuild);
+
 /// How long a finished save or load (or its error) stays on screen.
 const STATE_RESULT_HOLD: Duration = Duration::from_secs(6);
 const PAUSE_HINT: &str = "Paused · Use the Pause action to resume";
@@ -78,7 +80,8 @@ pub(super) struct StateIo {
     save_media: Option<FrozenMedia>,
     picker: Option<source_picker::SourcePicker>,
     saving: bool,
-    read: Option<Receiver<Result<(LycoState, PlayRequest, lycoris_core::GameBuild), String>>>,
+    read: Option<Receiver<Result<CheckedState, String>>>,
+    after_settings: Option<Box<CheckedState>>,
     write: Option<Receiver<Result<PathBuf, String>>>,
     restoring: Option<RestoringState>,
     restoring_title_picture: bool,
@@ -112,6 +115,7 @@ impl StateIo {
             picker: None,
             saving: false,
             read: None,
+            after_settings: None,
             write: None,
             restoring: None,
             restoring_title_picture: false,
@@ -195,8 +199,7 @@ impl Game {
     }
     pub(super) fn begin_state_save(&mut self) {
         self.stop_motor_output(false);
-        if self.state_io.busy || self.state_io.automatic_active() || self.settings_session.is_some()
-        {
+        if self.state_io.busy || self.state_io.automatic_active() {
             return;
         }
         let Some(runtime) = &self.runtime else {
@@ -222,8 +225,7 @@ impl Game {
     }
     pub(super) fn begin_state_load(&mut self) {
         self.stop_motor_output(true);
-        if self.state_io.busy || self.state_io.automatic_active() || self.settings_session.is_some()
-        {
+        if self.state_io.busy || self.state_io.automatic_active() {
             return;
         }
         self.state_io.was_paused = self.state_io.manual_pause;
@@ -291,6 +293,7 @@ impl Game {
         }
         if !self.state_io.busy
             && !self.state_io.automatic_active()
+            && self.settings_session.is_none()
             && self.field_mode
             && let Some((_, tick)) = &self.state_io.automatic
             && self
@@ -393,12 +396,31 @@ impl Game {
         {
             self.state_io.read = None;
             match result {
-                Ok((state, request, build)) => {
-                    if let Err(error) = self.install_saved_state(state, request, build) {
-                        self.finish_state_io(format!("Could not load state: {error}"));
+                Ok(checked) => {
+                    // Keep the menu on cancellation or a bad file. Once the
+                    // state checks out, finish the old Camp request against
+                    // its own runtime before replacing that runtime.
+                    if self.settings_session.is_some() {
+                        self.handle_settings_action(
+                            crate::native_settings::NativeSettingsAction::Close(
+                                crate::settings_service::CloseIntent::Back,
+                            ),
+                        );
                     }
+                    self.state_io.after_settings = Some(Box::new(checked));
                 }
                 Err(error) => self.finish_state_io(format!("Could not load state: {error}")),
+            }
+        }
+        if self.settings_finishing.is_none()
+            && self.settings_completion.is_none()
+            && let Some(checked) = self.state_io.after_settings.take()
+        {
+            let (state, request, build) = *checked;
+            if self.settings_session.is_some() {
+                self.finish_state_io("Could not close Settings to load the state.".into());
+            } else if let Err(error) = self.install_saved_state(state, request, build) {
+                self.finish_state_io(format!("Could not load state: {error}"));
             }
         }
         self.poll_restored_state();
@@ -605,6 +627,8 @@ impl Game {
                 .import_battle_in_media(window.surface.render_state(), media.battle_in.as_ref())?;
         }
         self.stop_motor_output(true);
+        self.completed_camp_settings = None;
+        self.camp_settings_request = None;
         self.runtime.take();
         self.publish_playtest_boundary();
         if let Some(window) = &self.window {

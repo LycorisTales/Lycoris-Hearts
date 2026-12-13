@@ -762,6 +762,7 @@ struct Game {
     settings_alternate_audio: Option<crate::audio_language::ValidatedAudioSource>,
     settings_audio_validation: Option<settings_host::AudioSourceValidation>,
     settings_audio: Option<crate::settings_audio::SettingsAudio>,
+    settings_audio_paused: bool,
     settings_audio_next_tick: Instant,
     settings_finishing: Option<crate::settings_service::SettingsOutcome>,
     settings_return_probe: Option<Instant>,
@@ -1141,6 +1142,7 @@ impl Game {
             settings_alternate_audio: None,
             settings_audio_validation: None,
             settings_audio: None,
+            settings_audio_paused: false,
             settings_audio_next_tick: Instant::now(),
             settings_finishing: None,
             settings_return_probe: None,
@@ -3568,7 +3570,10 @@ impl Game {
                 / state.window.scale_factor() as f32;
             input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, points));
         }
-        if self.settings_session.is_some() && !self.settings_pad.is_empty() {
+        if self.settings_session.is_some()
+            && !self.state_io.paused()
+            && !self.settings_pad.is_empty()
+        {
             let sample = self
                 .settings_pad
                 .iter()
@@ -3881,6 +3886,7 @@ impl Game {
                         settings_actions = self.native_settings.show(ui, session, &mut self.controls_editor,
                             &self.devices, crate::native_settings::NativeSettingsContext {
                                 art: settings_texture,
+                                paused: self.state_io.paused(),
                                 art_extent: [
                                     menu_frame[0] as f32 / menu_canvas[0] as f32,
                                     menu_frame[1] as f32 / menu_canvas[1] as f32,
@@ -4275,7 +4281,7 @@ impl Game {
             self.boot = BootController::default();
             self.next_tick = Instant::now();
         }
-        if self.settings_session.is_some() {
+        if self.settings_session.is_some() && !self.state_io.paused() {
             self.settings_tick = self.settings_tick.saturating_add(1);
         }
         if remember_changed {
@@ -4722,6 +4728,7 @@ impl ApplicationHandler for Game {
                     let key = format!("{code:?}");
                     let mapped_navigation = if self.settings_session.is_some()
                         && self.focused
+                        && !self.state_io.paused()
                         && !self.controls_editor.capturing()
                         && !self.controls_editor.waiting_for_release()
                         && self.input_release_gate.allows()
@@ -4776,20 +4783,8 @@ impl ApplicationHandler for Game {
                                     ),
                                 );
                             }
-                        } else if !event.repeat
-                            && self.focused
-                            && !self.settings_session.is_some()
-                            && let Some(action) =
-                                apple_shortcut(cfg!(target_os = "macos"), self.modifiers, code)
-                        {
-                            self.perform_application_action(action);
-                        } else if !event.repeat && self.focused && !self.settings_session.is_some()
-                        {
-                            let resolved =
-                                self.settings.resolve_keyboard(self.input_context, &[key]);
-                            for action in resolved.applications {
-                                self.perform_application_action(action);
-                            }
+                        } else if !event.repeat && self.focused {
+                            self.keyboard_shortcuts(code, key);
                         }
                     } else {
                         self.held_keys.retain(|k| k != &key);
@@ -5358,6 +5353,7 @@ impl Game {
                     && !self.controls_editor.capturing()
                     && !self.controls_editor.waiting_for_release()
                     && self.input_release_gate.allows_movement()
+                    && !self.state_io.paused()
                 {
                     let input = session.draft.game.resolve_controller(
                         InputContext::Menus,
@@ -5469,7 +5465,7 @@ impl Game {
                     }
                 }
             }
-            if pad_focus && !self.settings_session.is_some() && self.input_release_gate.allows() {
+            if pad_focus && self.input_release_gate.allows() {
                 let pressed = controller_input
                     .applications
                     .iter()
@@ -6186,7 +6182,47 @@ impl Game {
         }
         self.touch_overlay.output()
     }
+    fn keyboard_shortcuts(&mut self, code: KeyCode, key: String) {
+        if let Some(action) = apple_shortcut(cfg!(target_os = "macos"), self.modifiers, code) {
+            self.perform_application_action(action);
+            return;
+        }
+        let resolved = self.settings.resolve_keyboard(self.input_context, &[key]);
+        for action in resolved.applications {
+            self.perform_application_action(action);
+        }
+    }
+
+    fn shortcut_allowed(&self, action: ApplicationAction) -> bool {
+        let Some(session) = &self.settings_session else {
+            return true;
+        };
+        // Binding capture owns its key, including function keys. Don't
+        // start a second dialog or interrupt a settings handoff.
+        if self.controls_editor.blocks_close()
+            || self.settings_picker.is_some()
+            || self.settings_finishing.is_some()
+            || self.settings_completion.is_some()
+        {
+            return false;
+        }
+        let in_game = session.caller() != crate::settings_service::SettingsCaller::Startup;
+        match action {
+            ApplicationAction::Fullscreen => true,
+            ApplicationAction::Pause => in_game || self.state_io.paused(),
+            ApplicationAction::SaveState | ApplicationAction::LoadState => {
+                in_game
+                    && self.settings_audio_validation.is_none()
+                    && self.settings_picture_refresh.is_none()
+            }
+            _ => false,
+        }
+    }
+
     fn perform_application_action(&mut self, action: ApplicationAction) {
+        if !self.shortcut_allowed(action) {
+            return;
+        }
         match action {
             // In a game Settings is Camp → Config only: events choose their
             // framing from the aspect when they set a shot up, so a switch
@@ -6221,6 +6257,10 @@ impl Game {
                 if let Some(service) = &mut self.settings_service {
                     service.set_session_fullscreen(self.settings.fullscreen);
                 }
+                if let Some(session) = &mut self.settings_session {
+                    session.follow_fullscreen_shortcut(self.settings.fullscreen);
+                }
+                self.ui_redraw_pending = true;
             }
         }
     }

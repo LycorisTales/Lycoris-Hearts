@@ -54,6 +54,7 @@ pub(crate) enum NativeSettingsAction {
 
 /// Availability comes from the host. An unavailable choice never claims a working effect.
 pub(crate) struct NativeSettingsContext<'a> {
+    pub paused: bool,
     pub art: Option<egui::TextureId>,
     /// How far the art's page extends the menu's own frame, across and down
     /// (1 unless Fit to window shows more than the frame): the art is
@@ -88,6 +89,7 @@ impl Default for NativeSettingsContext<'_> {
     fn default() -> Self {
         Self {
             art: None,
+            paused: false,
             art_extent: [1.0; 2],
             source: None,
             upscaled_disk: None,
@@ -1665,9 +1667,12 @@ impl NativeSettings {
                 self.paint_host_words(ui, map, &window);
             }
         }
-        let recovery_armed = self.arm_input(ui);
+        if context.paused {
+            self.input_armed = false;
+        }
+        let recovery_armed = !context.paused && self.arm_input(ui);
         let armed = recovery_armed && !self.opening_active() && self.closing_fade.is_none();
-        let mut input = if self.closing_fade.is_some() {
+        let mut input = if context.paused || self.closing_fade.is_some() {
             MenuInput::default()
         } else {
             MenuInput::read(ui, armed)
@@ -1724,6 +1729,7 @@ impl NativeSettings {
         // on-screen pad hides in Settings: deeper pages show Back where the
         // top page shows End, in the same ink, and a tap on it goes back.
         if crate::touch_overlay::TOUCH_CONTROLS
+            && !context.paused
             && !self.nested.is_empty()
             && self.closing_fade.is_none()
         {
@@ -3860,6 +3866,7 @@ mod tests {
         menu: NativeSettings,
         session: SettingsSession,
         controls: ControlsEditor,
+        paused: bool,
     }
     impl UiHarness {
         fn new() -> Self {
@@ -3870,6 +3877,7 @@ mod tests {
                 menu,
                 session: session(),
                 controls: ControlsEditor::new(),
+                paused: false,
             };
             harness.settle();
             harness
@@ -3895,7 +3903,10 @@ mod tests {
                             &mut self.session,
                             &mut self.controls,
                             &[],
-                            NativeSettingsContext::default(),
+                            NativeSettingsContext {
+                                paused: self.paused,
+                                ..Default::default()
+                            },
                         );
                     });
                 },
@@ -3977,6 +3988,23 @@ mod tests {
             self.settle();
         }
     }
+    #[test]
+    fn paused_settings_ignore_navigation_and_back_until_resumed() {
+        let mut harness = UiHarness::new();
+        harness.session = session_for(SettingsCaller::Camp);
+        harness.paused = true;
+        let focus = harness.menu.current().focus;
+        harness.key(egui::Key::ArrowDown);
+        harness.key(egui::Key::Enter);
+        assert!(harness.key(egui::Key::Escape).is_empty());
+        assert_eq!(harness.menu.current().page, Page::Top);
+        assert_eq!(harness.menu.current().focus, focus);
+        harness.paused = false;
+        harness.settle();
+        harness.key(egui::Key::ArrowDown);
+        assert_ne!(harness.menu.current().focus, focus);
+    }
+
     #[test]
     fn startup_outlines_text_and_crosses_out_only_disabled_options() {
         let mut harness = UiHarness::new();

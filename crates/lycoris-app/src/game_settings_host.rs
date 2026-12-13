@@ -611,6 +611,7 @@ impl Game {
             session.error = service.status.clone();
         }
         self.settings_session = Some(session);
+        self.settings_audio_paused = false;
         self.settings_return_verified = false;
         // Transfer before modal Pause can pause the kept title audio.
         let title_audio = (caller == SettingsCaller::NewGame)
@@ -1259,7 +1260,22 @@ impl Game {
                 );
             }
         }
-        if self.settings_session.is_some() {
+        // The game beneath Settings is already paused. F6 and state dialogs
+        // pause the menu itself, but a checked load needs its exit fade.
+        let pause_menu = self.state_io.paused()
+            && self.settings_finishing.is_none()
+            && self.settings_completion.is_none();
+        if self.settings_session.is_some() && self.settings_audio_paused != pause_menu {
+            if let Some(audio) = &self.settings_audio
+                && let Err(error) = audio.set_paused(pause_menu)
+                && let Some(session) = &mut self.settings_session
+            {
+                session.error = format!("Settings audio: {error}");
+            }
+            self.settings_audio_paused = pause_menu;
+            self.settings_audio_next_tick = now + Duration::from_nanos(16_666_667);
+        }
+        if self.settings_session.is_some() && !pause_menu {
             self.refresh_settings_output_status();
             // A stall longer than a few ticks (switching the text font
             // rebuilds every glyph) is dropped, not caught up. The audio
@@ -2023,6 +2039,81 @@ mod tests {
         output.textures_delta.clear();
         assert!(!game.native_settings.close_ready());
         game.native_settings.acknowledge_painted();
+    }
+
+    #[test]
+    fn camp_shortcuts_pause_only_the_menu_and_preserve_fullscreen_across_edits() {
+        let mut game = isolated_game();
+        game.open_settings(SettingsCaller::Camp);
+        assert!(game.paused);
+        game.keyboard_shortcuts(KeyCode::F6, "F6".into());
+        game.poll_settings();
+        assert!(game.state_io.paused() && game.settings_audio_paused);
+        game.keyboard_shortcuts(KeyCode::F6, "F6".into());
+        game.poll_settings();
+        assert!(!game.state_io.paused() && !game.settings_audio_paused);
+        assert!(game.paused, "the world stays stopped under Settings");
+
+        if crate::game_settings::WINDOW_MODE_SETTING {
+            let before = game.settings.fullscreen;
+            game.keyboard_shortcuts(KeyCode::F11, "F11".into());
+            assert_ne!(game.settings.fullscreen, before);
+            let session = game.settings_session.as_mut().unwrap();
+            assert_eq!(session.draft.game.fullscreen, !before);
+            assert!(!session.dirty());
+            session.draft.app.audio.mute = !session.draft.app.audio.mute;
+            game.handle_settings_action(NativeSettingsAction::Edited(SettingId::AudioMute));
+            assert_ne!(game.settings.fullscreen, before);
+            game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::Back));
+            complete_close_after_surface_paint(&mut game);
+            assert_ne!(game.settings.fullscreen, before);
+            assert_eq!(
+                game.settings_service
+                    .as_ref()
+                    .unwrap()
+                    .persisted()
+                    .game
+                    .fullscreen,
+                before
+            );
+        }
+    }
+
+    #[test]
+    fn state_shortcuts_reach_camp_but_binding_capture_owns_the_keys() {
+        let mut game = isolated_game();
+        game.open_settings(SettingsCaller::Camp);
+        for (key, action) in [
+            ("F5", ApplicationAction::SaveState),
+            ("F9", ApplicationAction::LoadState),
+        ] {
+            assert_eq!(
+                game.settings
+                    .resolve_keyboard(InputContext::Menus, &[key.into()])
+                    .applications,
+                [action]
+            );
+            assert!(game.shortcut_allowed(action));
+        }
+        game.keyboard_shortcuts(KeyCode::F5, "F5".into());
+        assert_eq!(
+            game.state_io.message.as_deref(),
+            Some("No running game to save yet.")
+        );
+        assert!(game.settings_session.is_some());
+        game.controls_editor.begin_capture(
+            crate::game_settings::BindingEditTarget::Advanced("pause".into()),
+            crate::game_settings::BindingSource::Keyboard,
+            false,
+        );
+        for action in [
+            ApplicationAction::Pause,
+            ApplicationAction::Fullscreen,
+            ApplicationAction::SaveState,
+            ApplicationAction::LoadState,
+        ] {
+            assert!(!game.shortcut_allowed(action));
+        }
     }
 
     #[test]

@@ -443,6 +443,14 @@ pub(crate) struct SettingsSession {
 }
 
 impl SettingsSession {
+    /// Like F11 outside Settings, this is a session override. An unrelated
+    /// edit must neither undo the shortcut nor save it as a preference.
+    pub fn follow_fullscreen_shortcut(&mut self, fullscreen: bool) {
+        self.draft.game.fullscreen = fullscreen;
+        self.baseline.game.fullscreen = fullscreen;
+        self.opened_effective.game.fullscreen = fullscreen;
+    }
+
     pub fn bind_native_vibration(&mut self, enabled: bool) {
         self.native_vibration_opened = Some(enabled);
         self.draft.game.vibration = enabled;

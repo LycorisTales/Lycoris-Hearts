@@ -14,6 +14,36 @@ fn directory() -> PathBuf {
 }
 
 #[test]
+fn rejected_state_load_preserves_the_open_menu_and_its_draft() {
+    let args = Args::try_parse_from(["LycorisTales", "--smoke-frames", "1"]).unwrap();
+    let mut game = Game::with_settings(
+        args,
+        SettingsService::from_settings(
+            GameSettings::default(),
+            config::AppSettings::default(),
+            SettingsOverrides::default(),
+        ),
+    );
+    game.open_settings(crate::settings_service::SettingsCaller::Camp);
+    let session = game.settings_session.as_mut().unwrap();
+    session.draft.app.audio.mute = !session.draft.app.audio.mute;
+    let draft = session.draft.clone();
+    let (tx, rx) = mpsc::channel();
+    game.state_io.busy = true;
+    game.state_io.read = Some(rx);
+    game.poll_settings();
+    assert!(game.settings_audio_paused);
+    tx.send(Err("invalid file".into())).unwrap();
+    game.poll_state_io();
+    game.poll_settings();
+    assert!(!game.state_io.busy());
+    assert!(!game.settings_audio_paused);
+    assert!(game.paused);
+    assert!(game.settings_finishing.is_none());
+    assert_eq!(game.settings_session.as_ref().unwrap().draft, draft);
+}
+
+#[test]
 fn automatic_capture_holds_media_without_requesting_manual_pause() {
     let mut io = StateIo::new(None, false, None);
     io.busy = true;

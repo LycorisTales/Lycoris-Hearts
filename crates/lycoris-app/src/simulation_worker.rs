@@ -1698,7 +1698,21 @@ impl Worker {
             .transpose()
     }
 
-    fn update_bgm_host_activity(&self) -> io::Result<()> {
+    fn update_bgm_host_activity(&mut self) -> io::Result<()> {
+        // Camp normally keeps producing music while the game is stopped.
+        // Stop that clock while the menu's audio endpoint is paused too.
+        let menu_paused = self.settings_music_retained
+            && self
+                .audio
+                .control
+                .as_ref()
+                .is_some_and(|audio| audio.bgm_delivery_paused());
+        if self.settings_music_retained && !menu_paused && self.bgm_frozen_for_host && !self.halted
+        {
+            // A manual snapshot freezes the music source. The menu resumes
+            // its hold without a Play command or another game tick.
+            self.resume_bgm_host()?;
+        }
         // An Event Skip's Runs take their own music clock credits, as an
         // unpaced span's do; the host driver must not credit beside them.
         let running = self.playing
@@ -1707,6 +1721,7 @@ impl Worker {
             && !self.halted
             && !self.bgm_frozen_for_host;
         let held = !self.halted
+            && !menu_paused
             && !self.bgm_frozen_for_host
             && !self.event_skipping
             && (self.settings_pending()
