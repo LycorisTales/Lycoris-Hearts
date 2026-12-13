@@ -71,9 +71,11 @@ impl CampItemsParent {
     }
 }
 
-fn message_alpha(alpha: u8, sync: f32) -> u8 {
+pub(super) fn message_alpha(alpha: u8, sync: f32) -> u8 {
     let direction = (128 - i32::from(alpha)).signum();
-    let step = (9.0 * sync.max(0.0) * direction as f32).round_ties_even() as i32;
+    // Round each multiplication before truncating to an integer.
+    use crate::camera_runtime::r5900::mul;
+    let step = mul(mul(9.0, sync.max(0.0)), direction as f32) as i32;
     i32::from(alpha).saturating_add(step).clamp(0, 128) as u8
 }
 

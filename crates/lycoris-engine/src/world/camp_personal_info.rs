@@ -84,8 +84,7 @@ impl PersonalInfoWindow {
             // The fade waits for the nine-frame PAF 274 entry, then adds
             // 9 * sync, rounded, per Run.
             if self.entry_clock() >= 9.0 {
-                self.alpha =
-                    (u32::from(self.alpha) + (9.0 * sync).round_ties_even() as u32).min(128) as u8;
+                self.alpha = super::camp_items_parent::message_alpha(self.alpha, sync);
             }
         }
     }

@@ -190,3 +190,30 @@ fn a_voice_stopped_while_it_is_read_never_plays() {
         assert!(state.advance_voice().is_none());
     }
 }
+
+#[test]
+fn lip_keys_follow_scene_frames_without_stretching_the_audio_body() -> io::Result<()> {
+    let mut state = AudioState::default();
+    state.voice = VoiceChannelState {
+        alias: Some(1),
+        ticks: 60,
+        load_ticks: 2,
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        state.advance_voice_with_sync(0.5);
+    }
+    assert_eq!(state.voice.lip_position(), 0.);
+    for _ in 0..20 {
+        state.advance_voice_with_sync(0.5);
+    }
+    assert_eq!(state.voice.lip_position(), 10.);
+    assert_eq!(state.voice.body_position(), 20);
+    let lip = VoiceLipEnvelope::new(vec![0, 19, 30].into(), vec![1, 0, 0].into())?;
+    assert_eq!(lip.value_at(state.voice.lip_position(), 6.), 1);
+    for _ in 0..40 {
+        state.advance_voice_with_sync(0.5);
+    }
+    assert!(!state.voice.playing());
+    Ok(())
+}

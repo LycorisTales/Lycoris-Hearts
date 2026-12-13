@@ -25,8 +25,8 @@ fn window_direction_repeat_uses_the_twelve_three_timing() {
     assert_eq!(state.window_direction_edges(bit::DOWN, 0), bit::DOWN);
     assert_eq!(state.window_direction_edges(0, 0), 0);
     assert_eq!(state.window_repeat_held, 0);
-    assert_eq!(state.window_repeat_delay, 0);
-    assert_eq!(state.window_repeat_interval, 3);
+    assert_eq!(state.window_held_frames_bits, 0);
+    assert_eq!(f32::from_bits(state.window_repeat_debt_bits), 3.);
 }
 
 #[test]
@@ -76,4 +76,24 @@ fn a_new_button_press_drops_the_directions_for_that_run() {
         window_input_from_words(0, bit::UP | bit::DOWN, None),
         Some(WindowInput::Up)
     );
+}
+
+#[test]
+fn held_repeat_uses_fractional_time_and_carries_negative_debt() {
+    for (speed, expected) in [
+        (0x3f26_6667, vec![0, 20, 26, 32, 37]),
+        (0x3f59_999a, vec![0, 16, 21, 26, 30, 35]),
+    ] {
+        let mut pad = PadState::default();
+        let ticks: Vec<_> = (0..=37)
+            .filter(|&t| {
+                pad.window_repeat_with_sync(
+                    bit::DOWN,
+                    if t == 0 { bit::DOWN } else { 0 },
+                    f32::from_bits(speed),
+                ) != 0
+            })
+            .collect();
+        assert_eq!(ticks, expected);
+    }
 }

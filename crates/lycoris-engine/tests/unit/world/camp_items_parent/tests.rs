@@ -71,3 +71,10 @@ fn footer_waits_for_source_handles_then_fades_only_message_objects() {
         "content identity is checkpointed"
     );
 }
+
+#[test]
+fn message_alpha_truncates_fractional_steps() {
+    assert_eq!(message_alpha(10, 0.65), 15);
+    assert_eq!(message_alpha(10, 0.85), 17);
+    assert_eq!(message_alpha(125, 1.), 128);
+}

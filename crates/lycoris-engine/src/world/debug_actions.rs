@@ -490,7 +490,7 @@ impl World {
         }
         camera.last_menu_ready = menu_ready;
         let pressed = if pad.connected { pad.pressed } else { 0 };
-        let pulse = camera.repeat.window_repeat_edges(held, pressed);
+        let pulse = camera.repeat.window_repeat_with_sync(held, pressed, sync);
         if camera.lens_mode {
             debug_lens_controls(camera, pad, held, pulse, sync);
             if pulse & pad::CIRCLE != 0 {

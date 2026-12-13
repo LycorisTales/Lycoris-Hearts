@@ -14401,7 +14401,7 @@ impl World {
     /// its read ends. That read is over, so the voice's row takes no second
     /// one.
     fn advance_page_voice(&mut self) {
-        if let Some(request) = self.audio.advance_voice() {
+        if let Some(request) = self.audio.advance_voice_with_sync(self.frame_sync()) {
             self.push_audio_request_read(request, 0);
         }
     }
@@ -19173,7 +19173,7 @@ impl crate::face::FaceVoice for FaceVoiceChannel {
         };
 
         // The lip clock starts with the body, once the clip's read has ended.
-        let position = self.state.body_position() as f32;
+        let position = self.state.lip_position();
         lip.value_at(position, 6.0) != 0
     }
 }

@@ -707,6 +707,8 @@ pub struct VoiceChannelState {
     /// The last Run [`Self::playing`] was asked and answered yes, so a hold is
     /// counted once per Run however many dwell records ask.
     pub counted_tick: Option<u64>,
+    /// Lip animation time in frames. Audio completion counts output updates.
+    pub lip_frames_bits: Option<u32>,
 }
 
 impl VoiceChannelState {
@@ -745,7 +747,22 @@ impl VoiceChannelState {
     pub fn audible(&self) -> bool {
         !self.loading() && self.alias.is_some() && self.body_position() < self.ticks
     }
-    /// Runs into the body; zero while the clip is still being read.
+    /// Older saves use the elapsed playback position for lip sync.
+    #[must_use]
+    pub fn lip_position(&self) -> f32 {
+        self.lip_frames_bits
+            .map_or_else(|| self.body_position() as f32, f32::from_bits)
+    }
+
+    fn advance_playback(&mut self, sync: f32) {
+        if self.audible() {
+            let frame = crate::camera_runtime::r5900::add(self.lip_position(), sync);
+            self.lip_frames_bits = Some(frame.to_bits());
+        }
+        self.elapsed = self.elapsed.saturating_add(1);
+    }
+
+    /// Output runs since the clip finished loading.
     #[must_use]
     pub fn body_position(&self) -> u64 {
         self.elapsed.saturating_sub(self.load_ticks)
@@ -792,7 +809,8 @@ impl VoiceLipEnvelope {
         if self.keys.len() < 2 || !position.is_finite() || !lead.is_finite() {
             return 0;
         }
-        let t = (position + lead + 3.0) as i32;
+        use crate::camera_runtime::r5900::add;
+        let t = add(add(position, lead), 3.0) as i32;
         for index in 1..self.keys.len() {
             if i32::from(self.keys[index]) >= t {
                 return self.values[index - 1];
@@ -1227,6 +1245,10 @@ impl AudioState {
             word(value as u32);
             word((value >> 32) as u32);
         }
+        if self.voice.audible() && self.voice.lip_position() != self.voice.body_position() as f32 {
+            word(0x4c49_5046);
+            word(self.voice.lip_position().to_bits());
+        }
         self.spatial.fold_digest(word);
         if let Some(observation) = self.title_sound_observation {
             word(0x5453_4f42);
@@ -1306,16 +1328,20 @@ impl AudioState {
     /// whether it is still sounding. Returns the voice's play request on the
     /// Run its read ends, for the caller to publish.
     pub fn advance_voice(&mut self) -> Option<AudioRequestKind> {
+        self.advance_voice_with_sync(1.)
+    }
+
+    pub(super) fn advance_voice_with_sync(&mut self, sync: f32) -> Option<AudioRequestKind> {
         // The second lane runs on the same Run clock as the first, so the two
         // clips are compared on one timebase. It is idle unless the
         // dual-language mode armed it.
         if self.voice_secondary.playing() {
-            self.voice_secondary.elapsed = self.voice_secondary.elapsed.saturating_add(1);
+            self.voice_secondary.advance_playback(sync);
         }
         if !self.voice.playing() {
             return None;
         }
-        self.voice.elapsed = self.voice.elapsed.saturating_add(1);
+        self.voice.advance_playback(sync);
         if !self.voice.playing() {
             self.voices_completed = self.voices_completed.saturating_add(1);
         }
@@ -1707,6 +1733,7 @@ impl crate::message::talk::VoiceSink for VoiceChannel<'_> {
                 pending: None,
                 elapsed: 0,
                 counted_tick: None,
+                lip_frames_bits: Some(0),
             },
             None => VoiceChannelState::default(),
         };
@@ -1735,6 +1762,7 @@ impl crate::message::talk::VoiceSink for VoiceChannel<'_> {
             pending,
             elapsed: 0,
             counted_tick: None,
+            lip_frames_bits: Some(0),
         };
         true
     }

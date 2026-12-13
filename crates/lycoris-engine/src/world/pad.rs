@@ -100,12 +100,9 @@ pub struct PadState {
     pub last_decisions: u16,
 
     pub window_repeat_held: u16,
-    /// Initial repeat delay. It starts at 12 and fires on the following held
-    /// sample, thirteen samples after the initial edge.
-    pub window_repeat_delay: u8,
-    /// Subsequent interval. It starts at 3 after a repeat and fires on the
-    /// sample after 3 -> 2 -> 1 -> 0, every four held samples.
-    pub window_repeat_interval: u8,
+    /// Float bits for the held duration and the time until the next repeat.
+    pub window_held_frames_bits: u32,
+    pub window_repeat_debt_bits: u32,
     /// The left-stick directions the last pad read ORed into the held word:
     /// zero while the stick-as-d-pad byte was clear. They are part of the
     /// previous-held word the next new-press test reads.
@@ -122,24 +119,28 @@ impl PadState {
     }
 
     pub fn window_repeat_edges(&mut self, held: u16, pressed: u16) -> u16 {
-        const INITIAL_DELAY: u8 = 12;
-        const REPEAT_INTERVAL: u8 = 3;
+        self.window_repeat_with_sync(held, pressed, 1.)
+    }
+
+    pub fn window_repeat_with_sync(&mut self, held: u16, pressed: u16, sync: f32) -> u16 {
+        use crate::camera_runtime::r5900 as fp;
         if held == 0 || held != self.window_repeat_held {
             self.window_repeat_held = held;
-            self.window_repeat_delay = if held == 0 { 0 } else { INITIAL_DELAY };
-            // Only the delay resets; the repeat phase survives a release or
-            // changed held mask until its next countdown.
+            // Releasing the button resets only the initial delay.
+            self.window_held_frames_bits = 0;
             return pressed;
         }
-        if self.window_repeat_delay != 0 {
-            self.window_repeat_delay -= 1;
+        let elapsed = f32::from_bits(self.window_held_frames_bits);
+        if elapsed < 12.0 {
+            self.window_held_frames_bits = fp::add(elapsed, sync).to_bits();
             return pressed;
         }
-        if self.window_repeat_interval != 0 {
-            self.window_repeat_interval -= 1;
+        let debt = f32::from_bits(self.window_repeat_debt_bits);
+        if debt > 0.0 {
+            self.window_repeat_debt_bits = fp::sub(debt, sync).to_bits();
             return pressed;
         }
-        self.window_repeat_interval = REPEAT_INTERVAL;
+        self.window_repeat_debt_bits = fp::add(debt, 3.0).to_bits();
         held | pressed
     }
 
@@ -151,21 +152,21 @@ impl PadState {
 
     pub fn reset_window_repeat(&mut self) {
         self.window_repeat_held = 0;
-        self.window_repeat_delay = 0;
-        self.window_repeat_interval = 0;
+        self.window_held_frames_bits = 0;
+        self.window_repeat_debt_bits = 0;
     }
 
     #[must_use]
     pub fn window_repeat_pristine(&self) -> bool {
         self.window_repeat_held == 0
-            && self.window_repeat_delay == 0
-            && self.window_repeat_interval == 0
+            && self.window_held_frames_bits == 0
+            && self.window_repeat_debt_bits == 0
     }
 
     pub fn fold_window_repeat_digest(&self, word: &mut dyn FnMut(u32)) {
         word(u32::from(self.window_repeat_held));
-        word(u32::from(self.window_repeat_delay));
-        word(u32::from(self.window_repeat_interval));
+        word(self.window_held_frames_bits);
+        word(self.window_repeat_debt_bits);
     }
 
     pub fn observe(&mut self, test: &PadTest) {

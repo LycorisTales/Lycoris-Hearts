@@ -6259,6 +6259,8 @@ impl PlaybackSession {
                     // scene sample still occurs while gameplay is suspended.
                     self.interpreter.refresh_scene_random();
 
+                    // Input uses the previous update's frame clock.
+                    let pad_sync = self.world.frame_sync();
                     sync = self.world.latch_frame_sync();
                     self.world.battle.presentation.set_sync(sync)?;
 
@@ -6441,9 +6443,7 @@ impl PlaybackSession {
                         // replay's original confirm held after child return.
                         self.world.pad.held = 0;
                         self.world.pad.edge = 0;
-                        self.world.pad.window_repeat_held = 0;
-                        self.world.pad.window_repeat_delay = 0;
-                        self.world.pad.window_repeat_interval = 0;
+                        self.world.pad.reset_window_repeat();
                     }
                     if let Some(boundary) = &boundary {
                         for event in &boundary.save_load_events {
@@ -6506,10 +6506,11 @@ impl PlaybackSession {
                         let pressed = pad.pressed | (directions & !previous_directions);
                         self.world.pad.held |= pad.held | directions;
                         self.world.pad.edge |= pressed;
-                        let window_repeat = self
-                            .world
-                            .pad
-                            .window_repeat_edges(pad.held | directions, pressed);
+                        let window_repeat = self.world.pad.window_repeat_with_sync(
+                            pad.held | directions,
+                            pressed,
+                            pad_sync,
+                        );
                         self.world
                             .messages
                             .windows
