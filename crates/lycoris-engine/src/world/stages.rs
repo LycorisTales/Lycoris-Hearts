@@ -1869,10 +1869,7 @@ impl World {
     ) {
         self.actor_particle_frames();
         let (births, deaths, drops, draws) = {
-            let report = match random {
-                Some(random) => self.particles.tick_with_random(sync / 60.0, random),
-                None => self.particles.tick(sync / 60.0),
-            };
+            let report = self.particles.tick_frames(sync, random);
             let mut births = 0u64;
             let mut deaths = 0u64;
             let mut drops = 0u64;

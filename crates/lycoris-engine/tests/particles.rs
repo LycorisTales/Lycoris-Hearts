@@ -148,6 +148,47 @@ fn one_record_sequence(duration_ticks: f32) -> Vec<SpriteRecord> {
 const DT: f32 = f32::from_bits(0x3c88_8889);
 
 #[test]
+fn moving_emitter_spreads_a_batch_and_inherits_velocity_in_world_space() -> io::Result<()> {
+    use lycoris_engine::particles::math::IDENTITY;
+    let params = point_emitter()
+        .float(off::RATE, 0.)
+        .byte(off::MOTION_OFFSET_ENABLE, 1)
+        .float(off::MOTION_OFFSET, 0.5)
+        .byte(off::VELOCITY_INHERIT_ENABLE, 1)
+        .float(off::VELOCITY_INHERIT, 0.25)
+        .byte(off::SPREAD_BIRTHS, 1)
+        .decode()?;
+    let mut world = ParticleWorld::new(1, 2);
+    let id = world.add_emitter(params, vec![], LoopMode::Restart)?;
+    let mut emitter = IDENTITY;
+    let mut engine = IDENTITY;
+    engine[3][0] = 100.;
+    emitter[3][0] = 110.;
+    world.set_live_frame(id, emitter, Some(engine));
+    world.tick(DT);
+    world.emit_now(id, 1, None);
+    let first = world.live(0).next().unwrap();
+    assert_eq!(world.engines[0].pool.position[first][0], 10.);
+    assert_eq!(world.engines[0].pool.velocity[first][0], 0.);
+    let saved = world.clone();
+    for _ in 0..2 {
+        world = saved.clone();
+        emitter[3][0] = 118.;
+        world.set_live_frame(id, emitter, Some(engine));
+        world.tick(DT * 2.);
+        assert_eq!(world.emit_now(id, 4, None), 4);
+        let mut positions = Vec::new();
+        for slot in world.live(0).filter(|&s| s != first) {
+            positions.push(world.engines[0].pool.position[slot][0]);
+            assert_eq!(world.engines[0].pool.velocity[slot][0], 60.);
+        }
+        positions.sort_by(f32::total_cmp);
+        assert_eq!(positions, [14., 16., 18., 20.]);
+    }
+    Ok(())
+}
+
+#[test]
 fn texture_countdown_crosses_zero_on_each_fifth_update() -> io::Result<()> {
     let mut world = ParticleWorld::new(1, 2);
     let params = point_emitter().float(off::RATE, 0.).decode()?;

@@ -63,6 +63,12 @@ pub mod offsets {
 
     pub const REPEAT_FLAG_BITS: [usize; 4] = [0x83, 0x84, 0x85, 0x86];
 
+    pub const MOTION_OFFSET_ENABLE: usize = 0x87;
+    pub const SPREAD_BIRTHS: usize = 0x88;
+    pub const MOTION_OFFSET: usize = 0x8c;
+    pub const VELOCITY_INHERIT: usize = 0x138;
+    pub const VELOCITY_INHERIT_ENABLE: usize = 0x13d;
+
     pub const REPEAT_CYCLE: usize = 0x90;
 
     pub const REPEAT_SPEED_RATE: usize = 0x94;
@@ -543,6 +549,14 @@ pub struct FilterSprite {
     pub uv_offset: [f32; 2],
 }
 
+/// Read enable flags separately because disabled coefficients can be nonzero.
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct EmitterMotion {
+    pub offset: f32,
+    pub spread: bool,
+    pub velocity: f32,
+}
+
 /// One decoded particle record.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EmitterParameters {
@@ -626,6 +640,8 @@ pub struct EmitterParameters {
     /// Renderer 5's terms; see [`FilterSprite`].
     #[serde(default)]
     pub filter: FilterSprite,
+    #[serde(default)]
+    pub motion: EmitterMotion,
 }
 
 fn f32_at(reader: Reader<'_>, at: usize) -> io::Result<f32> {
@@ -865,7 +881,19 @@ pub fn decode(
             }
         }
     }
+    let enabled_scale = |flag, scale| {
+        if byte_at(reader, flag)? != 0 {
+            f32_at(reader, scale)
+        } else {
+            Ok(0.0)
+        }
+    };
     Ok(Some(EmitterParameters {
+        motion: EmitterMotion {
+            offset: enabled_scale(offsets::MOTION_OFFSET_ENABLE, offsets::MOTION_OFFSET)?,
+            spread: byte_at(reader, offsets::SPREAD_BIRTHS)? != 0,
+            velocity: enabled_scale(offsets::VELOCITY_INHERIT_ENABLE, offsets::VELOCITY_INHERIT)?,
+        },
         partner_node: reader
             .u32(offsets::PARTNER_NODE)
             .map_err(|error| invalid(error.to_string()))? as i32,

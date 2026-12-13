@@ -5,6 +5,7 @@ use super::parameters::{
 use super::pool::DropReason;
 use super::random::ParticleRandom;
 use super::{Diagnostic, Matrix, MeshVolume, MeshVolumeRecord, Vector};
+use crate::camera_runtime::r5900 as fp;
 
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct BirthFrame {
@@ -579,6 +580,16 @@ pub struct Overrides {
     pub acceleration: Option<Vector>,
 
     pub colour: Option<Vector>,
+    /// World-space additions, after the emitter transform and before the
+    /// inverse transform of the engine that owns the pool.
+    pub motion: Option<BirthMotion>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BirthMotion {
+    pub offset: [f32; 3],
+    pub spread: [f32; 3],
+    pub velocity: [f32; 3],
 }
 
 const COLOUR_INHERIT_SCALE: f32 = f32::from_bits(0x3b80_8081);
@@ -625,7 +636,7 @@ pub fn begin_with_mesh(
     };
     let point = [local[0], local[1], local[2], 1.0];
 
-    let placed = match overrides.position {
+    let mut placed = match overrides.position {
         // An explicit origin turns the point by the emitter's own rotation
         // (a copy of its world matrix), whatever the volume.
         Some(offset) => {
@@ -639,6 +650,14 @@ pub fn begin_with_mesh(
         }
         None => math::transform(point, &frame.emission(parameters)),
     };
+    if let Some(motion) = &overrides.motion {
+        for (lane, coordinate) in placed[..3].iter_mut().enumerate() {
+            *coordinate = fp::add(
+                fp::add(*coordinate, motion.offset[lane]),
+                motion.spread[lane],
+            );
+        }
+    }
     let world = math::transform(placed, &frame.engine_inverse);
     SpawnOutcome::Ready {
         local,
@@ -838,17 +857,18 @@ pub fn finish_with_normal(
         random,
     );
     let scale_speed = scale_pair(parameters.scale_speed_mode, parameters.scale_speed, random);
-    let basis = math::IDENTITY;
-    let _ = basis;
     let emission = frame.emission(parameters);
+    let mut velocity = math::rotate(local_velocity, &emission);
+    if let Some(motion) = &overrides.motion {
+        for (value, extra) in velocity.iter_mut().zip(motion.velocity) {
+            *value = fp::add(*value, extra);
+        }
+    }
     Spawned {
         position,
         orbit,
         colour,
-        velocity: math::rotate(
-            math::rotate(local_velocity, &emission),
-            &frame.engine_inverse,
-        ),
+        velocity: math::rotate(velocity, &frame.engine_inverse),
         acceleration: math::rotate(
             math::rotate(local_acceleration, &emission),
             &frame.engine_inverse,

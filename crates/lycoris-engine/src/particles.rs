@@ -185,6 +185,43 @@ pub struct Emitter {
     pub alive: bool,
     /// Draw counts this emitter consumed on the last tick.
     pub last_draws: DrawCounts,
+    #[serde(default)]
+    motion: Option<MotionHistory>,
+}
+
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+struct MotionHistory {
+    position: [f32; 3],
+    backwards: [f32; 3],
+    velocity: [f32; 3],
+}
+
+impl Emitter {
+    fn sample_motion(&mut self, sync: f32) {
+        if self.parameters.motion == parameters::EmitterMotion::default() {
+            return;
+        }
+        let [x, y, z, _] = self.frame.emitter[3];
+        let position = [x, y, z];
+        let Some(history) = &mut self.motion else {
+            self.motion = Some(MotionHistory {
+                position,
+                ..Default::default()
+            });
+            return;
+        };
+        // Use the frame clock for motion even when the seconds clock is paused.
+        let scale = if sync > 0.0 {
+            fp::mul(60., fp::div(1., sync))
+        } else {
+            0.
+        };
+        for (i, &now) in position.iter().enumerate() {
+            history.backwards[i] = fp::sub(history.position[i], now);
+            history.velocity[i] = fp::mul(scale, -history.backwards[i]);
+        }
+        history.position = position;
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -893,6 +930,7 @@ impl ParticleWorld {
             frame: BirthFrame::default(),
             alive: true,
             last_draws: DrawCounts::default(),
+            motion: None,
         });
         Ok(index)
     }
@@ -912,6 +950,7 @@ impl ParticleWorld {
             .ok_or_else(|| invalid(format!("no emitter {emitter} to attach")))?;
         target.engine = engine;
         target.accumulator = 0.0;
+        target.motion = None;
 
         if let Some(engine) = self.engines.get_mut(engine)
             && !engine.emitters.contains(&emitter)
@@ -985,13 +1024,42 @@ impl ParticleWorld {
         dt: f32,
         knuth: &mut crate::rng::EngineRandom,
     ) -> &TickReport {
+        self.tick_timed(dt, dt / step::FRAME_DT, knuth)
+    }
+
+    pub(crate) fn tick_frames(
+        &mut self,
+        sync: f32,
+        knuth: Option<&mut crate::rng::EngineRandom>,
+    ) -> &TickReport {
+        let dt = fp::mul(step::FRAME_DT, sync);
+        if let Some(knuth) = knuth {
+            return self.tick_timed(dt, sync, knuth);
+        }
+        let mut rng = self.random.take_standalone();
+        self.tick_timed(dt, sync, &mut rng);
+        self.random.restore_standalone(rng);
+        &self.report
+    }
+
+    fn tick_timed(
+        &mut self,
+        dt: f32,
+        sync: f32,
+        knuth: &mut crate::rng::EngineRandom,
+    ) -> &TickReport {
         let mut random = self.random.borrowed(knuth);
-        self.tick_inner(dt, &mut random);
+        self.tick_inner(dt, sync, &mut random);
         self.random.finish_borrow(random);
         &self.report
     }
 
-    fn tick_inner(&mut self, dt: f32, random: &mut ParticleRandom<&mut crate::rng::EngineRandom>) {
+    fn tick_inner(
+        &mut self,
+        dt: f32,
+        sync: f32,
+        random: &mut ParticleRandom<&mut crate::rng::EngineRandom>,
+    ) {
         self.report.events.clear();
         self.report.draws = DrawCounts::default();
         let _ = random.take_counts();
@@ -1030,17 +1098,16 @@ impl ParticleWorld {
                 {
                     emitter.alive = false;
                     0
-                } else if held {
-                    0
                 } else {
-                    Self::rate_clock(emitter, elapsed, random)
+                    emitter.sample_motion(sync);
+                    if held {
+                        0
+                    } else {
+                        Self::rate_clock(emitter, elapsed, random)
+                    }
                 }
             };
-            for _ in 0..count {
-                self.spawn_one(index, random);
-            }
-            let engine = self.emitters[index].engine;
-            let _ = engine;
+            self.spawn_batch(index, count, spawn::Overrides::default(), random);
             self.emitters[index].last_draws = random.counts();
         }
 
@@ -1096,9 +1163,7 @@ impl ParticleWorld {
             .iter()
             .filter(|event| matches!(event, ParticleEvent::Born { .. }))
             .count();
-        for _ in 0..count {
-            self.spawn_one(emitter, random);
-        }
+        self.spawn_batch(emitter, count, spawn::Overrides::default(), random);
         let after = self
             .report
             .events
@@ -1259,12 +1324,41 @@ impl ParticleWorld {
         }
     }
 
-    fn spawn_one(
+    fn spawn_batch(
         &mut self,
         index: usize,
+        count: u32,
+        mut overrides: spawn::Overrides,
         random: &mut ParticleRandom<&mut crate::rng::EngineRandom>,
     ) {
-        self.spawn_one_with(index, &spawn::Overrides::default(), random);
+        if count == 0 {
+            return;
+        }
+        let Some(emitter) = self.emitters.get(index) else {
+            return;
+        };
+        let settings = emitter.parameters.motion;
+        let history = emitter.motion;
+        if let Some(history) = history {
+            overrides.motion = Some(spawn::BirthMotion {
+                offset: history
+                    .velocity
+                    .map(|v| fp::mul(settings.offset, fp::mul(v, step::FRAME_DT))),
+                velocity: history.velocity.map(|v| fp::mul(v, settings.velocity)),
+                spread: [0.; 3],
+            });
+        }
+        for ordinal in 0..count {
+            // The denominator is the requested count even when the pool fills.
+            if settings.spread
+                && let (Some(history), Some(motion)) = (history, &mut overrides.motion)
+            {
+                motion.spread = history
+                    .backwards
+                    .map(|d| fp::div(fp::mul(d, ordinal as f32), count as f32));
+            }
+            self.spawn_one_with(index, &overrides, random);
+        }
     }
 
     fn spawn_one_with(
@@ -1527,11 +1621,10 @@ impl ParticleWorld {
                 velocity,
                 acceleration,
                 colour,
+                motion: None,
             }
         };
-        for _ in 0..binding.count {
-            self.spawn_one_with(binding.emitter, &overrides, random);
-        }
+        self.spawn_batch(binding.emitter, u32::from(binding.count), overrides, random);
     }
 
     /// Live particles of one engine, ascending by slot: the order both the

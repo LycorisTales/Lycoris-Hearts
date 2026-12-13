@@ -235,6 +235,7 @@ fn synthetic_rig() -> io::Result<DynamicsRig> {
 /// draw no random words, so the published counts reflect only the colour block.
 fn synthetic_emitter() -> EmitterParameters {
     EmitterParameters {
+        motion: Default::default(),
         orbit: Default::default(),
         mesh_normal_push: 0.0,
         partner_node: -1,
