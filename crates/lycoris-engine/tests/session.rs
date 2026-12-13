@@ -183,6 +183,23 @@ fn audio_survives_a_picture_history_refusal() -> io::Result<()> {
 }
 
 #[test]
+fn speed_write_and_immediate_fade_share_the_current_frame_delta() -> io::Result<()> {
+    // A fade advances on creation and again during the normal fade phase.
+    // The two advances must total two frames, even after writing half speed.
+    let mut words = vec![0, 0, common::header(0x1d, 1, 0, true), 0.5f32.to_bits()];
+    words.extend(command(0x67, 0, &[0x0013_0002]));
+    words.extend(command(0x0f, 0, &[]));
+    words.extend(command(0x00, 0, &[]));
+    let mut session = session(evd(&words))?;
+    let first = session.run()?;
+    assert_eq!(session.history().peek(first.tick).unwrap().sync, 1.0);
+    assert_eq!(session.world().fade.get(0).unwrap().working(), 3);
+    let next = session.run()?;
+    assert_eq!(session.history().peek(next.tick).unwrap().sync, 0.5);
+    Ok(())
+}
+
+#[test]
 fn the_game_speed_multiplier_reaches_the_published_sync() -> io::Result<()> {
     let mut words = vec![0, 0];
     words.extend(command(0x1d, 0, &[0.5f32.to_bits()]));

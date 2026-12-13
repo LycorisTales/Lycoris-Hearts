@@ -626,7 +626,7 @@ impl World {
         self.audio.spatial.pose = matrix_pose(&matrix.unwrap_or(crate::dynamics::IDENTITY));
         // Only a one-frame capture counts down.
         if !capture.indefinite {
-            let sync = self.game_speed * self.policy.frame_scale;
+            let sync = self.frame_sync();
             capture.life = (f32::from_bits(capture.life) - sync).to_bits();
         }
         self.audio.spatial.capture = Some(capture);

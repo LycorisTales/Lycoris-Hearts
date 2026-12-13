@@ -5,7 +5,7 @@ use lycoris_formats::fisp::{LoopMode, SpriteRecord};
 
 pub const COLOUR_CEILING: f32 = f32::from_bits(0x437f_0000);
 
-pub const FRAME_DT: f32 = f32::from_bits(0x3c88_8889);
+pub use crate::timing::SECONDS_PER_FRAME as FRAME_DT;
 
 // Use the same duration at spawn and on subsequent frames. Round the
 // product before adding the remainder from the previous frame.

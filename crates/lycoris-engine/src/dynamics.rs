@@ -2327,7 +2327,7 @@ impl Rig {
             }
             self.command_serial = tick.command_serial;
         }
-        let dt = tick.sync / 60.0;
+        let dt = crate::timing::seconds(tick.sync);
         for index in 0..self.managers.len() {
             let state = self.managers[index];
             let blend = if state.timer != 0.0 {

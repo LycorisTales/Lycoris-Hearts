@@ -1,5 +1,13 @@
 use std::time::{Duration, Instant};
 
+pub const SECONDS_PER_FRAME: f32 = f32::from_bits(0x3c88_8889);
+
+/// Multiply the latched frame count by the stored single-precision reciprocal of 60.
+#[inline]
+pub(crate) fn seconds(sync: f32) -> f32 {
+    crate::camera_runtime::r5900::mul(SECONDS_PER_FRAME, sync)
+}
+
 pub const CPU_PROXY: &str =
     "exclusive wall time on the dedicated simulation thread; not thread CPU time";
 

@@ -3389,7 +3389,7 @@ impl World {
                 // capture consumes the frame sync count on this sample,
                 // including the one-frame snap form; indefinite capture has
                 // its no-decrement bit and therefore no timer here.
-                let sync = self.game_speed * self.policy.frame_scale;
+                let sync = self.frame_sync();
                 if let Some(entry) = self.actors.get_mut(id)
                     && let Some(remaining) = entry.rotate.duration.as_mut()
                 {

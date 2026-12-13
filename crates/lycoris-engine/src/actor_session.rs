@@ -524,7 +524,7 @@ impl ActorSession {
         self.world
             .prepare_pending_model_reads(self.assets.as_mut())?;
 
-        let sync = self.world.game_speed * self.world.policy.frame_scale;
+        let sync = self.world.latch_frame_sync();
         self.world.advance_world_clock(sync);
         self.tick = self.tick.saturating_add(1);
         let tick = self.tick;

@@ -2192,7 +2192,10 @@ impl CharacterMove {
             output[1] = ee_finite(ee::neg(ee::sub(rise, fall)));
             if params.field_08 != params.field_0c {
                 if params.attribute & (1 << 30) == 0 {
-                    params.field_08 += input.sync_count / 60.0;
+                    params.field_08 = crate::camera_runtime::r5900::add_register(
+                        params.field_08,
+                        crate::timing::seconds(input.sync_count),
+                    );
                 }
                 running = true;
             }
@@ -2220,7 +2223,7 @@ impl CharacterMove {
                         }
                         params.field_1c = vertical * params.field_24;
                         params.field_20 *= params.field_24;
-                        params.field_08 = input.sync_count / 60.0;
+                        params.field_08 = crate::timing::seconds(input.sync_count);
                         if params.field_1c < 50.0 {
                             self.state = move_state::IDLE;
                             self.throw = None;

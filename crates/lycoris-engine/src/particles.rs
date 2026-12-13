@@ -1032,7 +1032,7 @@ impl ParticleWorld {
         sync: f32,
         knuth: Option<&mut crate::rng::EngineRandom>,
     ) -> &TickReport {
-        let dt = fp::mul(step::FRAME_DT, sync);
+        let dt = crate::timing::seconds(sync);
         if let Some(knuth) = knuth {
             return self.tick_timed(dt, sync, knuth);
         }

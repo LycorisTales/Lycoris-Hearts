@@ -529,7 +529,7 @@ impl PlaybackSession {
                 active: self.interpreter.active_slots(),
                 ..RunReport::default()
             };
-            let sync = self.world.game_speed * self.world.policy.frame_scale;
+            let sync = self.world.frame_sync();
             let snapshot = self.publish(sync, &report, None)?;
             self.history.append(snapshot).map_err(|error| {
                 io::Error::other(format!("restored picture publication refused: {error:?}"))

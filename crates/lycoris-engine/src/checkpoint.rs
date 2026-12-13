@@ -199,6 +199,8 @@ pub struct WorldState {
     /// The Dynamics and Particles counters, so a restored world does not
     /// double-count a replayed tick.
     pub subsystems: crate::world::SubsystemStats,
+    #[serde(default)]
+    pub latched_sync: Option<f32>,
 }
 
 impl WorldState {
@@ -296,6 +298,7 @@ impl WorldState {
             background_query: world.background_query.clone(),
             hero_door_hit: world.hero_door_hit.clone(),
             game_speed: world.game_speed,
+            latched_sync: world.latched_sync,
             event_file: world.event_file,
             event_file_ready_tick: world.event_file_ready_tick,
             script_files: world.script_files,
@@ -434,6 +437,7 @@ impl WorldState {
         world.background_query.clone_from(&self.background_query);
         world.hero_door_hit.clone_from(&self.hero_door_hit);
         world.game_speed = self.game_speed;
+        world.latched_sync = self.latched_sync;
         world.event_file = self.event_file;
         world.event_file_ready_tick = self.event_file_ready_tick;
         world.script_files = self.script_files;

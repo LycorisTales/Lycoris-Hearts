@@ -4301,7 +4301,7 @@ impl PlaybackSession {
 
         for run in 1..=ENTRY_FIELD_SETUP_RUN_LIMIT {
             interpreter.refresh_scene_random();
-            let sync = world.game_speed * world.policy.frame_scale;
+            let sync = world.latch_frame_sync();
             world.advance_world_clock_gated(sync, &interpreter.flags);
             world.set_tick(interpreter.tick().saturating_add(1));
             world.run_movie_boundary(sync, MovieInput::default(), None);
@@ -6245,7 +6245,7 @@ impl PlaybackSession {
                     // scene sample still occurs while gameplay is suspended.
                     self.interpreter.refresh_scene_random();
 
-                    sync = self.world.game_speed * self.world.policy.frame_scale;
+                    sync = self.world.latch_frame_sync();
                     self.world.battle.presentation.set_sync(sync)?;
 
                     self.world

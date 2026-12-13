@@ -176,7 +176,7 @@ impl AutoFocus {
         terms: Option<(f32, f32)>,
         sync: f32,
     ) -> Option<f32> {
-        use r5900::{add, div, mul, sub};
+        use r5900::{add, mul, sub};
         if !self.enabled {
             return None;
         }
@@ -227,7 +227,7 @@ impl AutoFocus {
             }
         }
         // c += 60 * (v * frame time), stopping on the target.
-        let dt = div(sync, 60.0);
+        let dt = crate::timing::seconds(sync);
         let moved = add(current, mul(60.0, mul(self.velocity, dt)));
         self.current = moved;
         let arrived = if current <= target {

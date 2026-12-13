@@ -3487,6 +3487,9 @@ pub struct World {
     pub(crate) hero_door_hit: hero_door_hit::HeroDoorHit,
 
     pub game_speed: f32,
+    // Sample speed once per update. Changes from scripts or animation
+    // markers take effect on the next update.
+    pub(crate) latched_sync: Option<f32>,
     /// Event Skip is running: scenes play with their waits finished at once.
     pub event_skip: bool,
     /// Runs left before Event Skip again plays character waits to their end.
@@ -3914,6 +3917,7 @@ impl World {
             background_query: fall_ground::BackgroundQueryState::default(),
             hero_door_hit: hero_door_hit::HeroDoorHit::default(),
             game_speed: 1.0,
+            latched_sync: None,
             event_skip: false,
             event_skip_backoff: 0,
             event_skip_music: Vec::new(),
@@ -5518,6 +5522,18 @@ impl World {
     pub fn tick(&self) -> u64 {
         self.tick
     }
+    pub(crate) fn latch_frame_sync(&mut self) -> f32 {
+        let sync = crate::camera_runtime::r5900::mul(self.game_speed, self.policy.frame_scale);
+        self.latched_sync = Some(sync);
+        sync
+    }
+
+    pub(crate) fn frame_sync(&self) -> f32 {
+        self.latched_sync.unwrap_or_else(|| {
+            crate::camera_runtime::r5900::mul(self.game_speed, self.policy.frame_scale)
+        })
+    }
+
     pub fn set_tick(&mut self, tick: u64) {
         if tick != self.tick {
             self.pad.begin_run();
@@ -5877,7 +5893,7 @@ impl World {
                     }
                     let skip = self.map_wave_skip(assets, pack);
                     let display = &mut self.map.object_display;
-                    display.run_waves(sync / 60.0, random, &skip);
+                    display.run_waves(crate::timing::seconds(sync), random, &skip);
                 }
                 Some(id) => {
                     let Some(actor) = self.actors.get(id) else {
@@ -5893,7 +5909,7 @@ impl World {
                     if let Some(actor) = self.actors.get_mut(id)
                         && let Some(waves) = actor.waves.as_mut()
                     {
-                        waves.run(sync / 60.0, random, &skip);
+                        waves.run(crate::timing::seconds(sync), random, &skip);
                     }
                 }
             }
@@ -9885,7 +9901,7 @@ impl World {
                 self.fade.replace(0, effect)?;
                 // Setting a fade runs every fade once at once, so the frame
                 // that starts it already shows its first step.
-                self.run_fade_with_random(self.game_speed * self.policy.frame_scale, random)
+                self.run_fade_with_random(self.frame_sync(), random)
             }
             FadeRequest::Dissolve {
                 start,
@@ -9903,7 +9919,7 @@ impl World {
                     flags,
                     value,
                 )?);
-                self.run_fade_with_random(self.game_speed * self.policy.frame_scale, random)
+                self.run_fade_with_random(self.frame_sync(), random)
             }
             FadeRequest::BattleIn { duration, flags } => {
                 let random = random.ok_or_else(|| {
@@ -15514,7 +15530,7 @@ impl World {
     // -----------------------------------------------------------------------
 
     pub(crate) fn move_tick_input(&self, id: ActorId) -> crate::movement::TickInput {
-        let sync = self.game_speed * self.policy.frame_scale;
+        let sync = self.frame_sync();
         let Some(actor) = self.actors.get(id) else {
             return crate::movement::TickInput {
                 sync_count: sync,
@@ -17873,7 +17889,7 @@ impl ScriptHost for WorldHost<'_> {
     }
 
     fn sync(&self) -> f32 {
-        self.world.game_speed * self.world.policy.frame_scale
+        self.world.frame_sync()
     }
 
     fn game_clock(&self) -> i32 {
