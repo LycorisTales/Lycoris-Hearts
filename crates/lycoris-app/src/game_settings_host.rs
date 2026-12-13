@@ -659,7 +659,6 @@ impl Game {
         }
         self.controls_editor = ControlsEditor::new();
         self.controls_editor.observe_keys(&self.held_keys);
-        self.controls_editor.require_release();
         self.settings_tick = 0;
         self.settings_close_intent = CloseIntent::End;
         self.editor_events.clear();
@@ -670,8 +669,9 @@ impl Game {
             0,
         );
         self.editor_held = 0;
+        self.editor_repeat = Default::default();
         self.settings_scripted_held = 0;
-        self.input_release_gate.block();
+        self.input_release_gate.enter_settings();
         self.keyboard = 0;
         self.pad = Ps2PadState::default();
         self.pad_delivery = PadDelivery::default();
@@ -1992,9 +1992,15 @@ mod tests {
         game.poll_settings();
         assert!(game.settings_session.is_some());
         assert!(!game.native_settings.close_ready());
+        paint_settings(game);
+        game.poll_settings();
+    }
+
+    fn paint_settings(game: &mut Game) {
         let ctx = game.ctx.clone();
         let mut output = ctx.run_ui(
             egui::RawInput {
+                events: std::mem::take(&mut game.editor_events),
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
                     egui::vec2(960.0, 540.0),
@@ -2017,7 +2023,47 @@ mod tests {
         output.textures_delta.clear();
         assert!(!game.native_settings.close_ready());
         game.native_settings.acknowledge_painted();
-        game.poll_settings();
+    }
+
+    #[test]
+    fn held_stick_moves_and_repeats_after_camp_entry_without_releasing_confirm_into_the_menu() {
+        use lycoris_engine::pad::{CROSS, DOWN};
+        let mut game = isolated_game();
+        game.open_settings(SettingsCaller::Camp);
+        assert!(!game.controls_editor.waiting_for_release());
+        let stick = [0.0, 1.0];
+        let axes = [0.0, 1.0, 0.0, 0.0];
+        game.input_release_gate.observe(0, CROSS, axes);
+        assert!(game.input_release_gate.allows_movement());
+        assert_eq!(game.input_release_gate.filter_controller_held(CROSS), 0);
+        paint_settings(&mut game);
+        assert_eq!(game.native_settings.controller_navigation(DOWN, stick).0, 0);
+        game.native_settings.advance_ui(15.0);
+        paint_settings(&mut game);
+        paint_settings(&mut game);
+        let (held, _) = game.native_settings.controller_navigation(0, stick);
+        assert_eq!(held, DOWN);
+        let start = Instant::now();
+        append_navigation_events(&mut game.editor_events, 0, held);
+        game.editor_repeat.run(&mut game.editor_events, held, start);
+        paint_settings(&mut game);
+        assert!(
+            game.ctx
+                .input(|input| input.key_pressed(egui::Key::ArrowDown))
+        );
+        game.editor_repeat.run(
+            &mut game.editor_events,
+            held,
+            start + NavigationRepeat::DELAY,
+        );
+        paint_settings(&mut game);
+        assert!(
+            game.ctx
+                .input(|input| input.key_pressed(egui::Key::ArrowDown))
+        );
+        game.input_release_gate.observe(0, 0, axes);
+        assert!(game.input_release_gate.allows(), "stick still down");
+        assert_eq!(game.input_release_gate.filter_controller_held(CROSS), CROSS);
     }
 
     #[test]

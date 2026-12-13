@@ -5355,6 +5355,9 @@ impl Game {
                 let mut stick = [0.0; 2];
                 if raw.connected
                     && let Some(session) = &self.settings_session
+                    && !self.controls_editor.capturing()
+                    && !self.controls_editor.waiting_for_release()
+                    && self.input_release_gate.allows_movement()
                 {
                     let input = session.draft.game.resolve_controller(
                         InputContext::Menus,
@@ -5362,32 +5365,10 @@ impl Game {
                         &raw.axes,
                         &raw.hats,
                     );
-                    held = input.held;
-                    // The speaker room walks Flau with the left stick, so it
-                    // stays apart from the directional buttons there.
-                    if self.native_settings.room_shown() {
-                        stick = [input.sticks[0], input.sticks[1]];
-                    } else {
-                        if input.sticks[1] < -0.55 {
-                            held |= 16;
-                        }
-                        if input.sticks[1] > 0.55 {
-                            held |= 64;
-                        }
-                        if input.sticks[0] < -0.55 {
-                            held |= 128;
-                        }
-                        if input.sticks[0] > 0.55 {
-                            held |= 32;
-                        }
-                    }
-                    if self.controls_editor.capturing()
-                        || self.controls_editor.waiting_for_release()
-                        || !self.input_release_gate.allows()
-                    {
-                        held = 0;
-                        stick = [0.0; 2];
-                    }
+                    (held, stick) = self.native_settings.controller_navigation(
+                        self.input_release_gate.filter_controller_held(input.held),
+                        [input.sticks[0], input.sticks[1]],
+                    );
                 }
                 settings_host::append_navigation_events(
                     &mut self.editor_events,

@@ -880,6 +880,12 @@ impl InputReleaseGate {
         self.blocked = true;
         self.require_movement_release = true;
     }
+    /// Settings accepts a held direction once the page opens, but the
+    /// button that selected Config must not immediately select a row.
+    pub fn enter_settings(&mut self) {
+        self.blocked = true;
+        self.require_movement_release = false;
+    }
     pub fn context_changed(&mut self, previous: u16, current: u16) {
         self.remapped_keyboard |= current & !previous;
     }

@@ -391,6 +391,27 @@ impl NativeSettings {
     pub(crate) fn room_shown(&self) -> bool {
         self.current().page == Page::Option(OptionId::Speakers) && self.room_places().is_some()
     }
+
+    /// Send the first directional edge when the page can consume it. Sending
+    /// it during the fade would leave the UI waiting for that key to come up.
+    pub(crate) fn controller_navigation(&self, mut held: u16, stick: [f32; 2]) -> (u16, [f32; 2]) {
+        use lycoris_engine::pad::{DOWN, LEFT, RIGHT, UP};
+        if !self.input_armed || self.opening_active() || self.closing_fade.is_some() {
+            return (held & !(UP | DOWN | LEFT | RIGHT), [0.0; 2]);
+        }
+        // In the speaker room the left stick walks Flau independently.
+        if self.room_shown() {
+            return (held, stick);
+        }
+        for (axis, negative, positive) in [(stick[0], LEFT, RIGHT), (stick[1], UP, DOWN)] {
+            if axis < -0.55 {
+                held |= negative;
+            } else if axis > 0.55 {
+                held |= positive;
+            }
+        }
+        (held, [0.0; 2])
+    }
     /// The source's row objects, or USA's without artwork.
     fn layout(&self) -> screens::MenuLayout {
         self.artwork
@@ -4422,7 +4443,7 @@ impl NativeSettings {
             let was_ready = fade.ready();
             fade.acknowledge_painted();
             if !was_ready && fade.ready() {
-                // Inputs held during entry must be released before normal navigation.
+                // Arm on a clean frame before sending held pad directions.
                 self.input_armed = false;
             }
         }
