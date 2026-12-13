@@ -24,10 +24,8 @@ pub enum RunStage {
     /// Sync, script, background, camera, message and fade: the script,
     /// control-flow and world-integration work. Plan budget 2.0 ms/Run.
     ///
-    /// It is not contiguous in [`crate::session::RUN_ORDER`] — the camera,
-    /// message and fade phases run *after* the characters — and it does not
-    /// need to be: the stage's figure is the sum of its phases' exclusive
-    /// intervals, which is what an exclusive per-stage budget asks for.
+    /// The camera and background run between the two actor passes.
+    /// This total sums the exclusive intervals.
     ScriptWorld,
 
     AnimationDynamics,

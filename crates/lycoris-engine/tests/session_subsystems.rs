@@ -568,15 +568,42 @@ fn a_checkpoint_round_trip_restores_the_camera_message_head_look_and_movement_st
 // ---------------------------------------------------------------------------
 
 #[test]
-fn the_camera_runs_after_the_characters_and_the_message_after_both() -> io::Result<()> {
+fn camera_capture_follows_the_position_before_the_current_movement_step() -> io::Result<()> {
+    let actor = selector(1061, 0);
+    let mut words = vec![0, 0];
+    words.extend(create(1061, 0));
+    words.extend(command(0x55, 1, &[2, (-1.0_f32).to_bits(), actor, 0, 0, 0]));
+    words.extend(command(0x28, 9, &[actor, 0, 1000, 1000]));
+    words.extend(command(0x2a, 1, &[actor, 0]));
+    words.extend(command(0x03, 0, &[1, 10.0_f32.to_bits()]));
+    let mut session = session_with(evd(&words), TestAssets::default())?;
+    session.advance(3)?;
+    for _ in 0..3 {
+        let world = session.world();
+        let id = world.actors.find(1061, 0).unwrap();
+        let before = world.actors.get(id).unwrap().placement.position.z;
+        let frames = world.camera_system.stats.frames;
+        session.run()?;
+        let world = session.world();
+        assert_eq!(world.camera_system.stats.frames, frames + 1);
+        assert_eq!(world.camera_system.system.capture().position_10[2], before);
+        assert!(world.actors.get(id).unwrap().placement.position.z > before);
+    }
+    Ok(())
+}
+
+#[test]
+fn camera_samples_animation_before_background_and_actor_movement() -> io::Result<()> {
     let index_of = |phase: RunPhase| RUN_ORDER.iter().position(|entry| *entry == phase);
     let script = index_of(RunPhase::Script);
     let actors = index_of(RunPhase::Actors);
     let camera = index_of(RunPhase::Camera);
     let message = index_of(RunPhase::Message);
     let publication = index_of(RunPhase::Publication);
-    assert!(script < actors, "scripts run before the characters");
-    assert!(actors < camera, "the capture reads the posed characters");
+    let animation = index_of(RunPhase::ActorAnimation);
+    let background = index_of(RunPhase::Background);
+    assert!(script < animation && animation < camera);
+    assert!(camera < background && background < actors);
     assert!(actors < message, "the message runs after the characters");
     assert!(camera < message);
     assert!(

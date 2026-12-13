@@ -6430,6 +6430,36 @@ impl World {
         )
     }
 
+    pub(crate) fn run_actor_animation(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+        interpreter: &mut crate::interpreter::Interpreter,
+    ) -> io::Result<()> {
+        self.run_actor_stages(
+            assets,
+            sync,
+            Some(interpreter),
+            &crate::animation_driver::ENGINE_STAGES[..1],
+            true,
+        )
+    }
+
+    pub(crate) fn run_actor_managers(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+        interpreter: &mut crate::interpreter::Interpreter,
+    ) -> io::Result<()> {
+        self.run_actor_stages(
+            assets,
+            sync,
+            Some(interpreter),
+            &crate::animation_driver::ENGINE_STAGES[1..],
+            false,
+        )
+    }
+
     /// Shared stage bodies. The debug stand-position callback runs the
     /// animation process before the function run, then the character manager
     /// after it.
@@ -10746,12 +10776,19 @@ impl World {
         &mut self,
         assets: &mut dyn EventAssets,
         map: Option<u32>,
+        before_background: bool,
     ) -> Option<crate::camera_runtime::AnimationObjects> {
         let clock = &self.map.animation;
         if !clock.settled || clock.halt != 0 {
             return None;
         }
-        let frame = clock.evaluated_frame()?;
+        // The view precedes the background value pass, but projection uses
+        // the same SAF sample that the background is about to evaluate.
+        let frame = if before_background {
+            clock.frame
+        } else {
+            clock.evaluated_frame()?
+        };
         let map = map?;
         let camera = if self.camera_system.scene_camera_active {
             self.camera_system.selected_camera
@@ -11086,6 +11123,25 @@ impl World {
     }
 
     pub fn run_camera(&mut self, assets: &mut dyn EventAssets, sync: f32) -> io::Result<()> {
+        self.advance_camera(assets, sync, false)?;
+        self.finish_camera_tasks(assets, sync);
+        Ok(())
+    }
+
+    pub(crate) fn process_scene_camera(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+    ) -> io::Result<()> {
+        self.advance_camera(assets, sync, true)
+    }
+
+    fn advance_camera(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+        before_background: bool,
+    ) -> io::Result<()> {
         // Only this Run's camera completes a talk start's camera side.
         let pending_camera_side = self.talk.pending_camera_side.take();
         // A later target selection changes the camera's target and look
@@ -11271,7 +11327,7 @@ impl World {
 
         let option = self.camera_system.display_option;
         let widescreen = option.widescreen();
-        let background = self.camera_background_objects(assets, map);
+        let background = self.camera_background_objects(assets, map, before_background);
         let mut input = self
             .camera_system
             .tick_input_for_option(sync, option, capture, rail, animation);
@@ -11405,12 +11461,6 @@ impl World {
         // The character-position camera mode 5 zeroed the active camera's look
         // object and parent this Run.
         self.camera_system.settle_character_position();
-        self.refresh_camera_look(assets);
-        // The camera manager's LOD group tasks, before the picture is drawn.
-        self.run_lod_groups(assets);
-        // The camera manager creates and switches auto focus on its two flags;
-        // auto focus refocuses from a Z readback, here an engine depth query.
-        self.run_auto_focus(assets, sync);
         if let Some(name) = background_target_parent {
             self.camera_system.target_parent_node = Some(name);
         }
@@ -11453,8 +11503,16 @@ impl World {
         for diagnostic in diagnostics {
             self.note_camera(diagnostic, 0x51);
         }
-        self.camera_fade_stage(sync);
         Ok(())
+    }
+
+    // Late camera consumers need the updated background and actor transforms.
+    // They never advance the camera or its capture timers a second time.
+    pub(crate) fn finish_camera_tasks(&mut self, assets: &mut dyn EventAssets, sync: f32) {
+        self.refresh_camera_look(assets);
+        self.run_lod_groups(assets);
+        self.run_auto_focus(assets, sync);
+        self.camera_fade_stage(sync);
     }
 
     fn camera_fade_stage(&mut self, _sync: f32) {

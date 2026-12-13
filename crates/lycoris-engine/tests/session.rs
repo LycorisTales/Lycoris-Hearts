@@ -73,9 +73,10 @@ fn the_run_order_is_explicit_and_publication_is_last() -> io::Result<()> {
             RunPhase::BattleScene,
             RunPhase::EquipmentEffects,
             RunPhase::Script,
+            RunPhase::ActorAnimation,
+            RunPhase::Camera,
             RunPhase::Background,
             RunPhase::Actors,
-            RunPhase::Camera,
             RunPhase::PrimitiveAnimation,
             RunPhase::Message,
             RunPhase::Fade,
@@ -95,7 +96,7 @@ fn the_run_order_is_explicit_and_publication_is_last() -> io::Result<()> {
             RunPhase::Publication,
         ]
     );
-    assert_eq!(RUN_ORDER.len(), 24);
+    assert_eq!(RUN_ORDER.len(), 25);
     Ok(())
 }
 

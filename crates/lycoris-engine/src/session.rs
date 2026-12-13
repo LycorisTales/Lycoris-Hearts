@@ -290,6 +290,8 @@ pub enum RunPhase {
     BattleVisualTail,
     /// Copy the dynamic presentation inputs into a `TickSnapshot`.
     Publication,
+    /// Main/sub animation and script markers, before camera capture.
+    ActorAnimation,
 }
 
 /// What ends or pauses an Event Skip.
@@ -310,11 +312,8 @@ impl RunPhase {
     ///
     /// The map is total: every phase belongs to exactly one stage, so
     /// [`crate::timing::RunTimer`] partitions the phase walk and no phase's
-    /// wall time is charged twice or dropped. The camera, message and fade
-    /// phases are control and world integration that happen to run *after* the
-    /// characters, so they join [`RunStage::ScriptWorld`] even though the stage
-    /// is then not contiguous in [`RUN_ORDER`]; an exclusive budget is a sum of
-    /// intervals, not a span.
+    /// wall time is charged twice or dropped. Character animation and the
+    /// manager walk contribute separate intervals to AnimationDynamics.
     pub fn stage(self) -> RunStage {
         match self {
             Self::Sync
@@ -339,7 +338,7 @@ impl RunPhase {
             | Self::Modifiers
             | Self::CharaDisp
             | Self::BattleVisualTail => RunStage::ScriptWorld,
-            Self::Actors => RunStage::AnimationDynamics,
+            Self::ActorAnimation | Self::Actors => RunStage::AnimationDynamics,
             Self::Publication => RunStage::Publication,
         }
     }
@@ -366,14 +365,16 @@ impl RunPhase {
 }
 
 /// The Run order, walked by index.
-pub const RUN_ORDER: [RunPhase; 24] = [
+pub const RUN_ORDER: [RunPhase; 25] = [
     RunPhase::Sync,
     RunPhase::BattleScene,
     RunPhase::EquipmentEffects,
     RunPhase::Script,
+    // The camera samples the animated pose before character movement.
+    RunPhase::ActorAnimation,
+    RunPhase::Camera,
     RunPhase::Background,
     RunPhase::Actors,
-    RunPhase::Camera,
     RunPhase::PrimitiveAnimation,
     RunPhase::Message,
     RunPhase::Fade,
@@ -4346,15 +4347,17 @@ impl PlaybackSession {
             }
 
             world.map_script_running = true;
+            world.run_actor_animation(self.assets.as_mut(), sync, &mut interpreter)?;
+            world.process_scene_camera(self.assets.as_mut(), sync)?;
             world.run_background_with_scripts(
                 self.assets.as_mut(),
                 sync,
                 Some(&mut interpreter),
             )?;
             drain_entry_setup_starts(&mut interpreter, &mut world, self.assets.as_mut())?;
-            world.run_actors_with_scripts(self.assets.as_mut(), sync, Some(&mut interpreter))?;
+            world.run_actor_managers(self.assets.as_mut(), sync, &mut interpreter)?;
             drain_entry_setup_starts(&mut interpreter, &mut world, self.assets.as_mut())?;
-            world.run_camera(self.assets.as_mut(), sync)?;
+            world.finish_camera_tasks(self.assets.as_mut(), sync);
             world.script_sprites.run(sync)?;
             world.run_message_with_interpreter(self.assets.as_mut(), sync, &mut interpreter)?;
             world.run_battle_presentation_fade(sync, &mut interpreter.random)?;
@@ -5352,12 +5355,26 @@ impl PlaybackSession {
                     }
                 }
             }
-            RunPhase::Background => {
+            RunPhase::ActorAnimation => {
                 #[cfg(feature = "step2-debug")]
                 self.world.debug_menu_latch_field_step();
                 self.world
                     .run_time_transition_scripts(&mut self.interpreter, self.assets.as_mut())?;
 
+                self.world.battle.pad = self.field_pad;
+                self.world.run_actor_animation(
+                    self.assets.as_mut(),
+                    sync,
+                    &mut self.interpreter,
+                )?;
+            }
+            RunPhase::Camera => {
+                if !self.world.time_transition_camera_halted() {
+                    self.world
+                        .process_scene_camera(self.assets.as_mut(), sync)?;
+                }
+            }
+            RunPhase::Background => {
                 self.world.map_script_running = self.interpreter.script_running(
                     crate::world::map_change::MAP_SCRIPT_MODE,
                     crate::world::map_change::MAP_SCRIPT_NUMBER,
@@ -5395,7 +5412,6 @@ impl PlaybackSession {
                 self.drain_pending_script_starts()?;
             }
             RunPhase::Actors => {
-                self.world.battle.pad = self.field_pad;
                 {
                     let Self {
                         world,
@@ -5417,7 +5433,7 @@ impl PlaybackSession {
                     {
                         crate::person::run_selection(world, assets.as_mut(), interpreter)?;
                     }
-                    world.run_actors_with_scripts(assets.as_mut(), sync, Some(interpreter))?;
+                    world.run_actor_managers(assets.as_mut(), sync, interpreter)?;
                     // Event Skip plays a walk or an animation a script waits
                     // on to its end, and the length of an event script's
                     // timer, fade or camera move, without cloth or particles.
@@ -5664,11 +5680,9 @@ impl PlaybackSession {
                 // Collision's immediate map starts precede the game task's pad
                 // control.
                 self.drain_pending_script_starts()?;
-            }
-            RunPhase::Camera => {
                 let Self { world, assets, .. } = self;
                 if !world.time_transition_camera_halted() {
-                    world.run_camera(assets.as_mut(), sync)?;
+                    world.finish_camera_tasks(assets.as_mut(), sync);
                 }
                 #[cfg(feature = "step2-debug")]
                 world.publish_debug_camera_output(sync)?;
