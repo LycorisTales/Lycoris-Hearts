@@ -4299,13 +4299,7 @@ impl Game {
             }
         }
         if let Some(path) = recent_forget {
-            // Rows are built from `recent_games`, so the ✕'s path is absolute.
-            self.settings.recent_sources = self
-                .settings
-                .recent_games()
-                .into_iter()
-                .filter(|recent| recent != &path)
-                .collect();
+            self.settings.forget_recent_source(&path);
             self.persist_startup_preferences();
         }
         self.follow_change_game();

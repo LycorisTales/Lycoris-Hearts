@@ -1192,6 +1192,21 @@ fn recent_sources_keep_the_newest_once_each() {
     };
     assert!(old.recent_sources.is_empty());
 }
+#[test]
+fn forgetting_an_absolute_row_also_clears_a_relative_boot_path() -> io::Result<()> {
+    let path = Path::new("game_iso/game.iso");
+    let mut settings = GameSettings {
+        boot_source: Some(path.to_owned()),
+        recent_sources: vec![path.to_owned(), std::path::absolute(path)?],
+        ..GameSettings::default()
+    };
+    let row = settings.recent_games().remove(0);
+    settings.forget_recent_source(&row);
+    assert!(settings.recent_sources.is_empty());
+    assert!(settings.boot_source.is_none());
+    Ok(())
+}
+
 fn keyboard_both_ways(
     cache: &mut KeyboardResolution,
     settings: &GameSettings,

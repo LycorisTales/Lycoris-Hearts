@@ -880,20 +880,21 @@ fn recent_path(path: &Path) -> PathBuf {
     std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// `paths` in order without repeats; Windows paths compare case-blind.
+/// Compare absolute game paths case-insensitively on Windows.
+fn game_key(path: &Path) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(path.to_string_lossy().to_lowercase())
+    } else {
+        path.to_path_buf()
+    }
+}
+
+/// `paths` in order without repeats.
 fn distinct_games(paths: Vec<PathBuf>) -> Vec<PathBuf> {
-    let key = |path: &Path| {
-        let text = path.to_string_lossy();
-        if cfg!(windows) {
-            text.to_lowercase()
-        } else {
-            text.into_owned()
-        }
-    };
     let mut seen = std::collections::HashSet::new();
     paths
         .into_iter()
-        .filter(|path| seen.insert(key(path)))
+        .filter(|path| seen.insert(game_key(path)))
         .collect()
 }
 
@@ -1453,6 +1454,16 @@ impl GameSettings {
                 .map(|path| recent_path(path))
                 .collect(),
         )
+    }
+
+    /// Forget the disc without changing the Auto-Load preference for future games.
+    pub(crate) fn forget_recent_source(&mut self, path: &Path) {
+        let forgotten = game_key(&recent_path(path));
+        let matches = |source: &Path| game_key(&recent_path(source)) == forgotten;
+        self.recent_sources.retain(|recent| !matches(recent));
+        if self.boot_source.as_deref().is_some_and(matches) {
+            self.boot_source = None;
+        }
     }
 
     pub(crate) fn remembered_boot_source(&self) -> Option<&Path> {

@@ -1654,8 +1654,10 @@ fn default_capability(id: SettingId) -> SettingCapability {
         // The output moves to the chosen device at once
         // (MediaOutputClient::switch_device).
         SettingId::AudioOutput => SettingCapability::live(),
+        // The startup screen reads these from the live settings. Updating
+        // the remembered path never replaces a running game.
         SettingId::BootSource | SettingId::RememberGameSource | SettingId::RecentSources => {
-            SettingCapability::deferred("This preference affects future game boots.")
+            SettingCapability::live()
         }
         SettingId::AntiAliasing => SettingCapability::deferred(
             "The picture's sample count is fixed when the renderer starts; this applies the next time the game starts.",

@@ -115,6 +115,44 @@ fn source_fixture(profile: &Profile, name: &str) -> PathBuf {
     path
 }
 
+#[test]
+fn forgetting_a_recent_game_updates_startup_and_the_next_launch() {
+    let profile = Profile::new();
+    let first = source_fixture(&profile, "first.iso");
+    let last = source_fixture(&profile, "last.iso");
+    let mut service = profile.service();
+    let mut effects = Effects::new(&service);
+    let mut session = service.begin_session(SettingsCaller::Startup);
+    session.draft.game.note_recent_source(&first);
+    session.draft.game.note_recent_source(&last);
+    session.draft.game.boot_source = Some(last.clone());
+    service.save(&mut session, &mut effects).unwrap();
+    assert_eq!(
+        effects.state.game.recent_games(),
+        [last.clone(), first.clone()]
+    );
+
+    let mut session = service.begin_session(SettingsCaller::Startup);
+    session.draft.game.forget_recent_source(&first);
+    service.save(&mut session, &mut effects).unwrap();
+    assert_eq!(effects.state.game.recent_games(), [last.clone()]);
+    assert_eq!(
+        effects.state.game.remembered_boot_source(),
+        Some(last.as_path())
+    );
+
+    let mut session = service.begin_session(SettingsCaller::Startup);
+    session.draft.game.forget_recent_source(&last);
+    service.save(&mut session, &mut effects).unwrap();
+    let stored = profile.stored();
+    for game in [&effects.state.game, &service.effective().game, &stored.game] {
+        assert!(game.recent_games().is_empty());
+        assert!(game.remember_boot_source);
+        assert!(game.boot_source.is_none());
+    }
+    assert!(first.exists() && last.exists());
+}
+
 fn validated_fixture(
     path: &Path,
     build: lycoris_core::GameBuild,
