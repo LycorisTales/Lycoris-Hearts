@@ -987,11 +987,30 @@ fn a_dynamics_rig_integrates_inside_a_run_and_survives_a_replay() -> io::Result<
 
 #[test]
 fn an_actor_effect_tree_runs_from_its_own_package_and_survives_a_replay() -> io::Result<()> {
+    // At depth 100 the right edge is about 36. The live burst at x=110
+    // must not be published there. Use depth 500 for the draw checks.
+    let mut outside = session_with(
+        scene(&[]),
+        TestAssets {
+            actor_pack: Some(synthetic_actor_pack(synthetic_emitter())),
+            ..TestAssets::default()
+        },
+        (0x1234_5678, 99),
+    )?;
+    outside.advance(40)?;
+    let clipped = snapshot(&outside, 40)?;
+    assert!(clipped.particles.live > 0 && clipped.sprites.is_empty());
+    assert_eq!(clipped.particle_actors[0].bindings.len(), 1);
+
     let assets = TestAssets {
         actor_pack: Some(synthetic_actor_pack(synthetic_emitter())),
         ..TestAssets::default()
     };
-    let mut session = session_with(scene(&[]), assets, (0x1234_5678, 99))?;
+    let mut session = session_with(
+        scene(&place(1061, 0, [100., 0., 500.])),
+        assets,
+        (0x1234_5678, 99),
+    )?;
     session.advance(40)?;
 
     let world = session.world();
@@ -1019,7 +1038,7 @@ fn an_actor_effect_tree_runs_from_its_own_package_and_survives_a_replay() -> io:
     for element in &published.sprites {
         assert!(
             (element.position[0] - 110.0).abs() < 0.001
-                && (element.position[2] - 100.0).abs() < 0.001,
+                && (element.position[2] - 500.0).abs() < 0.001,
             "the emitter rides its node through the actor placement: {:?}",
             element.position
         );
@@ -1043,7 +1062,7 @@ fn an_actor_effect_tree_runs_from_its_own_package_and_survives_a_replay() -> io:
     let checkpoint = lycoris_engine::checkpoint::WorldState::capture(session.world());
     assert_eq!(checkpoint.actor_particle_owners.len(), 1);
     let fresh = session_with(
-        scene(&[]),
+        scene(&place(1061, 0, [100., 0., 500.])),
         TestAssets {
             actor_pack: Some(synthetic_actor_pack(synthetic_emitter())),
             ..TestAssets::default()
@@ -1106,6 +1125,24 @@ fn map_particles_publish_once_per_engine_and_replay_from_the_recording() -> io::
         materials: vec![None, None],
         diagnostics: Vec::new(),
     });
+    // The unshifted engine lies behind the near plane. Keep this as a
+    // negative control, then put both emitters in front of the camera.
+    let assets = TestAssets {
+        map_pack: Some(Arc::clone(&pack)),
+        ..TestAssets::default()
+    };
+    let mut outside = session_with(scene(&[]), assets, (73, 91))?;
+    outside.advance(40)?;
+    let clipped = snapshot(&outside, 37)?;
+    assert!(clipped.particles.live > 0 && clipped.sprites.is_empty());
+    assert_eq!(clipped.particle_map.as_ref().unwrap().bindings.len(), 1);
+    let mut visible = (*pack).clone();
+    for entry in &mut visible.tree {
+        entry.emitter_matrix[3][2] = 500.;
+        entry.engine_matrix[3][2] = 500.;
+        entry.engine_inverse[3][2] = -500.;
+    }
+    let pack = Arc::new(visible);
     let assets = TestAssets {
         map_pack: Some(Arc::clone(&pack)),
         ..TestAssets::default()

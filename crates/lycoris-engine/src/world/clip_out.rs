@@ -273,9 +273,8 @@ impl World {
             for node in nodes {
                 skipped.push(self.clip_out_mesh_hidden(assets, id, node as usize));
             }
-            // A character drawn through its own specified camera
-            // is tested against that camera, which the engine does not
-            // publish; it counts as in view.
+            // Forced holders cover the whole tree. Ordinary attachment
+            // assigns the sub-camera only to authored nodes.
             let actor = self.actors.get(id).unwrap();
             let slot = actor.specified_camera;
             let bound = slot.is_some()

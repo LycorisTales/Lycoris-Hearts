@@ -55,8 +55,6 @@ fn string_rig(owner: Option<u32>) -> io::Result<Rig> {
     Rig::new(vec![spec], skeleton, None)
 }
 
-/// A hidden owner's manager snaps each joint to its animated world position
-/// and keeps the velocity; a shown one carries the tip on its momentum.
 #[test]
 fn held_blend_uses_live_halt_then_promotes_the_pending_byte() -> io::Result<()> {
     let mut rig = string_rig(None)?;
@@ -72,6 +70,8 @@ fn held_blend_uses_live_halt_then_promotes_the_pending_byte() -> io::Result<()> 
     Ok(())
 }
 
+/// A hidden owner's manager snaps each joint to its animated world position
+/// and keeps the velocity; a shown one carries the tip on its momentum.
 #[test]
 fn a_hidden_owner_snaps_its_manager_and_keeps_the_velocity() -> io::Result<()> {
     let mut hidden = string_rig(Some(0))?;

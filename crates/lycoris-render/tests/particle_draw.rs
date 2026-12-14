@@ -636,6 +636,15 @@ fn an_unblended_point_engine_takes_the_default_bucket_and_writes_depth() -> io::
     assert_eq!(opaque.blend, BlendMode::Opaque);
     assert_eq!(opaque.bucket, 0);
     assert_eq!(opaque.zmsk, Some(false));
+    let sprites = [element(0, 0, [0., 0., 3., 1.], [0., 1., 1., 0.])];
+    let mut draws =
+        particle_draw::map_draws(&pack, &prepared, &[(0, 0)], &sprites, 0, &mut Vec::new())?;
+    draws[0].set_programmable_colour_rate([1., 1., 1., 0.5]);
+    assert_eq!((draws[0].bucket, draws[0].zmsk), (2, Some(true)));
+    // A new picture starts with the authored state after the fade clears.
+    let restored =
+        particle_draw::map_draws(&pack, &prepared, &[(0, 0)], &sprites, 0, &mut Vec::new())?;
+    assert_eq!((restored[0].bucket, restored[0].zmsk), (0, Some(false)));
     let blended = prepared.entries[2]
         .as_ref()
         .ok_or_else(|| io::Error::other("the additive point engine lost its draw"))?;

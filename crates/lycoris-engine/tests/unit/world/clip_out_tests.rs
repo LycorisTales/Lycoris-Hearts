@@ -121,7 +121,9 @@ impl EventAssets for OneMeshModel {
                     node: 1,
                     centre: [0.0; 3],
                     radius: 1.0,
-                    ..Default::default()
+                    flags: 0,
+                    facing_parent: None,
+                    camera_bound: false,
                 }],
             },
         )))
