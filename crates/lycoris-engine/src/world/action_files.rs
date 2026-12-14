@@ -222,6 +222,29 @@ impl World {
                 }
             }
         }
+        // Preserve the source link until the portrait owner has retired its tree.
+        if self.messages.bustup.live() != 0 {
+            let roots = self
+                .messages
+                .bustup
+                .slots()
+                .map(|slot| slot.and_then(|p| p.clone));
+            for root in roots.into_iter().flatten() {
+                if root == id
+                    || self
+                        .actors
+                        .get(root)
+                        .is_some_and(|a| a.clone_of == Some(id))
+                {
+                    self.messages.bustup.unregister_clone(root);
+                    self.delete_actor_with_scripts(assets, interpreter.as_deref_mut(), root, 1)?;
+                    self.talk.snapshot.bustup = self.messages.bustup.publish();
+                    if root == id {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
         self.release_tail_effects(id);
         self.release_ground_water_effect(assets, interpreter.as_deref_mut(), id)?;
 
@@ -361,6 +384,21 @@ impl World {
         }
 
         for target in self.actors.clone_deletion_order(id) {
+            // A release of the portrait root already owns its deletion.
+            if self
+                .messages
+                .bustup
+                .slots()
+                .iter()
+                .flatten()
+                .any(|p| p.clone == Some(target))
+            {
+                self.messages.bustup.unregister_clone(target);
+                while let Some(child) = self.actors.children_native(target).first().copied() {
+                    self.delete_actor_with_scripts(assets, interpreter.as_deref_mut(), child, 1)?;
+                }
+                self.talk.snapshot.bustup = self.messages.bustup.publish();
+            }
             self.stop_character_for_detach_with_scripts(
                 assets,
                 interpreter.as_deref_mut(),
@@ -401,6 +439,10 @@ impl World {
             // It must read the identity before the physical delete.
             self.chara_put_character_released(target);
             self.faces.detach_model(target);
+            if self.talk.participants.contains(&target) && self.talk.runtime.window_open() {
+                self.release_talk_window(assets);
+                self.talk_resources.close_window();
+            }
             self.actors.remove(target);
         }
         Ok(true)

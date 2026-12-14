@@ -751,6 +751,17 @@ impl BustupRuntime {
         }
     }
 
+    pub(crate) fn unregister_clone(&mut self, id: crate::actors::ActorId) {
+        for slot in &mut self.slots {
+            if slot.is_some_and(|portrait| portrait.clone == Some(id)) {
+                *slot = None;
+                self.deleted = self.deleted.saturating_add(1);
+            }
+        }
+        self.shadow_hides.retain(|&actor| actor != id);
+        self.set_positions.retain(|&actor| actor != id);
+    }
+
     fn retire(&mut self, index: usize) {
         if let Some(bustup) = self.slots.get(index).and_then(|slot| slot.as_ref())
             && let Some(clone) = bustup.clone

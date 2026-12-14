@@ -198,3 +198,24 @@ fn a_window_the_talk_starts_is_listed_at_once_and_runs_from_the_next_run() -> io
     assert_eq!(wipe(&world), Some(1.0));
     Ok(())
 }
+
+#[test]
+fn releasing_a_bound_speaker_closes_dialogue_but_a_different_variant_does_not() -> io::Result<()> {
+    let mut world = talking_world(7, &[], &WAIT_FOR_EVER)?;
+    let mut interpreter = crate::interpreter::Interpreter::new(
+        crate::flags::EventFlags::from_words([0; 256]),
+        crate::rng::EngineRandom::from_seed(1),
+    );
+    for variant in [0, 1] {
+        world.actors.create(7, variant, None, 0)?;
+        let id = world.actors.find(7, variant).unwrap();
+        world.actors.get_mut(id).unwrap().data_attached = true;
+    }
+    world.calc_cam_side();
+    for variant in [1, 0] {
+        let id = world.actors.find(7, variant).unwrap();
+        world.remove_actor_with_scripts(&mut Assets, Some(&mut interpreter), id)?;
+        assert_eq!(world.talk.runtime.window_open(), variant != 0);
+    }
+    Ok(())
+}

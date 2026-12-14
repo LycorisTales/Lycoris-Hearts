@@ -96,3 +96,29 @@ fn absent_character_leaves_the_bustup_slot_alone() -> io::Result<()> {
     assert_eq!(world.messages.bustup.live(), 1);
     Ok(())
 }
+
+#[test]
+fn detach_retires_portrait_before_losing_its_source() -> io::Result<()> {
+    for detach_clone in [false, true] {
+        let mut world = World::new(GameBuild::Debug, PlaybackPolicy::default());
+        let CreateOutcome::Created(source) = world.actors.create(7, 0, None, 0)? else {
+            panic!()
+        };
+        world.actors.get_mut(source).unwrap().data_attached = true;
+        let speaker = crate::message::SpeakerEntry {
+            character: 7,
+            variant: 0,
+        };
+        let clone = world.attach_bustup_clone(speaker, 0, 0, None).unwrap();
+        assert!(world.messages.bustup.create(0, speaker, 0, 0, Some(clone)));
+        world.detach_actor_model(if detach_clone { clone.actor } else { source })?;
+        assert_eq!(world.messages.bustup.live(), 0);
+        assert!(world.actors.get(clone.actor).is_none());
+        assert_eq!(
+            world.actors.get(source).unwrap().data_attached,
+            detach_clone
+        );
+        assert_eq!(world.actors.iter().count(), 1);
+    }
+    Ok(())
+}

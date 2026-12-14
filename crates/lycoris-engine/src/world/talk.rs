@@ -78,6 +78,8 @@ pub struct TalkState {
     /// `MessageEvent`'s 1-based speaker index resolves to a character without
     /// re-walking the stream.
     pub speakers: Vec<SpeakerEntry>,
+    #[serde(default)]
+    pub(crate) participants: Vec<crate::actors::ActorId>,
     /// A talk start's camera side, completed by the same Run's camera phase.
     pub pending_camera_side: Option<PendingCameraSide>,
 
@@ -107,6 +109,7 @@ impl Default for TalkState {
             attach_mode: AttachMode::None,
             origin_script: None,
             speakers: Vec::new(),
+            participants: Vec::new(),
             pending_camera_side: None,
             pad: PadInput::none(),
             stats: MessageStats::default(),
@@ -174,6 +177,7 @@ impl TalkState {
         self.packet_index = request.packet;
         self.stream_packet_index = request.packet;
         self.jump_stream = None;
+        self.participants.clear();
         self.speakers.clear();
         self.speakers.extend(packet.speakers.iter().copied());
 
@@ -612,6 +616,7 @@ impl TalkState {
     }
 
     pub fn release_resource(&mut self, tick: u64, voice: &mut dyn VoiceSink) {
+        self.participants.clear();
         self.runtime.rmf_exit(voice);
         self.packet_bytes = None;
         self.message_asset = None;

@@ -12926,6 +12926,11 @@ impl World {
             target[2] - camera_position[2],
         ];
         let speakers: Vec<crate::message::SpeakerEntry> = self.talk.speakers.clone();
+        self.talk.participants = speakers
+            .iter()
+            .filter_map(|entry| self.find_character(entry.character.into(), entry.variant.into()))
+            .filter(|&id| self.actors.get(id).is_some_and(|actor| actor.data_attached))
+            .collect();
         let worlds: Vec<Option<[f32; 3]>> = speakers
             .iter()
             .map(|entry| {
