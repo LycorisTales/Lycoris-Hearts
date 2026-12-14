@@ -44,6 +44,8 @@ pub struct EngineClipOut {
     pub radius: f32,
     /// Elements the last processed step walked.
     pub processed: u32,
+    /// Unpadded local bounds, retained when the pool is held.
+    pub local_bounds: Option<[[f32; 3]; 2]>,
     /// The pool's width, from emitter payload +0x20.
     pub width: f32,
     /// The texture radius. `None` until the owning tree's FISP element is
@@ -72,6 +74,7 @@ impl Default for EngineClipOut {
             centre: [0.0; 3],
             radius: EMPTY_RADIUS,
             processed: 0,
+            local_bounds: None,
             width: 0.0,
             texture_radius: None,
             // The creation default; particle creation always replaces it.
@@ -143,6 +146,7 @@ impl EngineClipOut {
         if bounds.count == 0 {
             return;
         }
+        self.local_bounds = Some([bounds.minimum, bounds.maximum]);
         let centre: [f32; 3] =
             std::array::from_fn(|axis| (bounds.minimum[axis] + bounds.maximum[axis]) * 0.5);
         let pad = SPLAT_PADDING + self.width;
@@ -176,7 +180,15 @@ impl EngineClipOut {
         matrix: &Matrix,
         planes: &FrustumPlanes,
     ) -> io::Result<SphereFrustumClass> {
-        planes.classify_sphere(self.world_centre(matrix), self.radius)
+        let class = planes.classify_sphere(self.world_centre(matrix), self.radius)?;
+        if class == SphereFrustumClass::NeedsClipping
+            && self.processed != 0
+            && let Some([low, high]) = self.local_bounds
+            && planes.excludes_box(&rows(matrix), low, high)
+        {
+            return Ok(SphereFrustumClass::Outside);
+        }
+        Ok(class)
     }
 
     /// The frustum test's facing gate, for an engine whose `flags` carry it

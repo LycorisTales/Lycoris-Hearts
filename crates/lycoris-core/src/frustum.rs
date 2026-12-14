@@ -30,6 +30,103 @@ impl FrustumPlanes {
         })
     }
 
+    /// A separating axis can be a face normal of either solid, or the
+    /// cross product of a box edge and a frustum edge. Only called for
+    /// sphere survivors which require clipping. Invalid inputs keep the
+    /// conservative sphere decision.
+    pub fn excludes_box(&self, world: &MatrixRows, low: [f32; 3], high: [f32; 3]) -> bool {
+        type V = [f32; 3];
+        fn dot(a: V, b: V) -> f32 {
+            a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+        }
+        fn cross(a: V, b: V) -> V {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        }
+        fn sub(a: V, b: V) -> V {
+            std::array::from_fn(|i| a[i] - b[i])
+        }
+        if (0..3).any(|i| low[i] > high[i]) {
+            return false;
+        }
+        let half: V = sub(high, low).map(|d| d * 0.5);
+        let local: V = std::array::from_fn(|i| low[i] + half[i]);
+        let centre: V = std::array::from_fn(|i| {
+            dot([world[i][0], world[i][1], world[i][2]], local) + world[i][3]
+        });
+        let edges: [V; 3] = std::array::from_fn(|i| std::array::from_fn(|j| world[j][i]));
+        let radius = |axis: V| {
+            (0..3)
+                .map(|i| dot(axis, edges[i]).abs() * half[i])
+                .sum::<f32>()
+        };
+        let mut inside = true;
+        for i in 0..6 {
+            let n = self.normals[i];
+            let dist = dot(n, sub(centre, self.points[i]));
+            let span = radius(n);
+            if dist < -span {
+                // Check the support point directly so cancellation between
+                // centre distance and extent does not reject a tangent.
+                let mut support = centre;
+                for (edge, h) in edges.iter().zip(half) {
+                    let step = h.copysign(dot(n, *edge));
+                    for i in 0..3 {
+                        support[i] += step * edge[i];
+                    }
+                }
+                if dot(n, sub(support, self.points[i])) < 0. {
+                    return true;
+                }
+            }
+            inside &= dist >= span;
+        }
+        if inside {
+            return false;
+        }
+        // Intersect consecutive side planes with near and far, relative
+        // to the box centre to keep projections small.
+        let mut corners = [[0.; 3]; 8];
+        for i in 0..4 {
+            let a = self.normals[i];
+            let b = self.normals[(i + 1) % 4];
+            let ray = cross(a, b);
+            let denom = dot(ray, self.normals[4]);
+            if denom == 0. || !denom.is_finite() {
+                return false;
+            }
+            let origin = sub(self.points[(i + 1) % 4], centre);
+            for end in 0..2 {
+                let t = dot(
+                    self.normals[4],
+                    sub(self.points[4 + end], self.points[(i + 1) % 4]),
+                ) / denom;
+                corners[i + end * 4] = std::array::from_fn(|k| origin[k] + ray[k] * t);
+            }
+        }
+        let separates = |axis: V| {
+            let r = radius(axis);
+            corners.iter().all(|&p| dot(axis, p) > r) || corners.iter().all(|&p| dot(axis, p) < -r)
+        };
+        for i in 0..3 {
+            if separates(cross(edges[(i + 1) % 3], edges[(i + 2) % 3])) {
+                return true;
+            }
+            for k in 0..4 {
+                if separates(cross(edges[i], sub(corners[k + 4], corners[k]))) {
+                    return true;
+                }
+                if k < 2 && separates(cross(edges[i], sub(self.points[k + 1], self.points[k]))) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Explicit current projection fields; ordered host
     /// f32 normalization is not a claim of bit-exact VU reciprocal square root.
     pub fn from_camera_fields(
@@ -169,6 +266,41 @@ pub fn classify_sphere_distances(
     } else {
         SphereFrustumClass::Inside
     })
+}
+
+#[cfg(test)]
+mod box_tests {
+    use super::*;
+    #[test]
+    fn box_rejection_requires_separation() {
+        let mut world = [
+            [1., 0., 0., 0.],
+            [0., 1., 0., 0.],
+            [0., 0., 1., 0.],
+            [0., 0., 0., 1.],
+        ];
+        let planes = FrustumPlanes::from_camera_fields(
+            &world,
+            [-1., -1., 1., 1.],
+            [1., 1., 10., 1.],
+            1.,
+            1.,
+        )
+        .unwrap();
+        world[2][3] = 4.;
+        for (x, rejected) in [(0., false), (6., false), (6.1, true)] {
+            world[0][3] = x;
+            assert_eq!(planes.excludes_box(&world, [-1.; 3], [1.; 3]), rejected);
+        }
+        // A diagonal rod beyond the top-right edge overlaps each face
+        // separately. Its narrow axis separates the two convex solids.
+        world[0] = [0.70710677, 0.70710677, 0., 6.];
+        world[1] = [-0.70710677, 0.70710677, 0., 6.];
+        assert!(planes.excludes_box(&world, [-4., -0.1, -0.1], [4., 0.1, 0.1]));
+        world[0][3] = 4.;
+        world[1][3] = 4.;
+        assert!(!planes.excludes_box(&world, [-4., -0.1, -0.1], [4., 0.1, 0.1]));
+    }
 }
 
 /// The largest column length of a node's world matrix: the factor a polygon
