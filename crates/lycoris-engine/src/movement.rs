@@ -528,8 +528,8 @@ impl CharacterRotate {
     pub fn run(&mut self, sync: f32) -> crate::placement::Posture {
         if let Some(ramp) = self.speed_ramp.as_mut() {
             let amount = (ramp.elapsed / ramp.frames).clamp(0.0, 1.0);
-            self.angular_speed = ramp.from + (ramp.to - ramp.from) * amount;
-            ramp.elapsed += sync;
+            self.angular_speed = crate::camera_runtime::linear_lane(ramp.from, ramp.to, amount);
+            ramp.elapsed = ee::add(ramp.elapsed, sync);
             if ramp.elapsed > ramp.frames {
                 self.speed_ramp = None;
             }
@@ -546,13 +546,13 @@ impl CharacterRotate {
             };
 
             let amount = if timed.controller == PostureController::Hermite {
-                linear_amount * linear_amount * (3.0 - 2.0 * linear_amount)
+                crate::camera_runtime::hermite_coefficients(linear_amount)[1]
             } else {
                 linear_amount
             };
             self.target_quaternion = crate::dynamics::fast_slerp(timed.from, timed.to, amount);
             self.target = quaternion_posture(self.target_quaternion);
-            timed.elapsed += sync;
+            timed.elapsed = ee::add(timed.elapsed, sync);
             if timed.elapsed <= timed.frames {
                 self.current_quaternion = self.target_quaternion;
                 self.current = self.target;
@@ -902,12 +902,12 @@ pub fn write_key_lanes(key: u32, value: [f32; 3], into: &mut [f32; 3]) {
     }
 }
 
-fn hermite_zero_tangent(from: f32, to: f32, s: f32) -> f32 {
-    let two_s = 2.0 * s;
-    let minus_one = s - 1.0;
-    let h0 = (minus_one * minus_one) * (1.0 + two_s);
-    let h1 = (s * s) * (3.0 - two_s);
-    h0 * from + h1 * to
+fn hermite_zero_tangent(from: f32, to: f32, s: f32, vector: bool) -> f32 {
+    crate::camera_runtime::hermite_lane(
+        crate::camera_runtime::hermite_coefficients(s),
+        [from, to, 0., 0.],
+        vector,
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -930,7 +930,7 @@ impl AutoRate {
             duration,
             time: 0.0,
             speed: 1.0,
-            end: RATE_END_MARGIN + duration,
+            end: ee::add(RATE_END_MARGIN, duration),
         }
     }
 
@@ -981,25 +981,20 @@ impl AutoRate {
         };
         let s = self.time / span;
         if self.hermite() {
-            hermite_zero_tangent(self.from, self.to, s)
+            hermite_zero_tangent(self.from, self.to, s, false)
         } else {
-            self.from + s * (self.to - self.from)
+            crate::camera_runtime::linear_lane(self.from, self.to, s)
         }
     }
 
     pub fn run(&mut self, sync_count: f32) -> bool {
-        if self.time < self.end {
-            if self.time >= 0.0 {
-                self.time += self.speed * sync_count;
-            }
-            return true;
-        }
-        if self.flags & RATE_KEY_LOOP != 0 {
-            // A looping record wraps its clock and runs on.
-            self.time %= self.end;
-            return true;
-        }
-        false
+        crate::camera_runtime::advance_rate(
+            &mut self.time,
+            self.end,
+            self.speed,
+            sync_count,
+            self.flags & RATE_KEY_LOOP != 0,
+        )
     }
 }
 
@@ -1039,7 +1034,7 @@ impl VectorRate {
             time: 0.0,
 
             speed,
-            end: RATE_END_MARGIN + duration,
+            end: ee::add(RATE_END_MARGIN, duration),
             key: 0,
         }
     }
@@ -1089,25 +1084,22 @@ impl VectorRate {
         };
         if self.key & RATE_KEY_HERMITE != 0 {
             return std::array::from_fn(|lane| {
-                hermite_zero_tangent(self.from[lane], self.to[lane], ratio)
+                hermite_zero_tangent(self.from[lane], self.to[lane], ratio, true)
             });
         }
-        std::array::from_fn(|lane| self.from[lane] + ratio * (self.to[lane] - self.from[lane]))
+        std::array::from_fn(|lane| {
+            crate::camera_runtime::linear_lane(self.from[lane], self.to[lane], ratio)
+        })
     }
 
     pub fn run(&mut self, sync_count: f32) -> bool {
-        if self.time < self.end {
-            if self.time >= 0.0 {
-                self.time += self.speed * sync_count;
-            }
-            return true;
-        }
-        if self.key & RATE_KEY_LOOP != 0 {
-            // A looping record wraps its clock and runs on.
-            self.time %= self.end;
-            return true;
-        }
-        false
+        crate::camera_runtime::advance_rate(
+            &mut self.time,
+            self.end,
+            self.speed,
+            sync_count,
+            self.key & RATE_KEY_LOOP != 0,
+        )
     }
 }
 
@@ -2546,7 +2538,7 @@ impl CharacterMove {
             self.position_rate = None;
             self.state = 0;
         } else {
-            self.stall += input.sync_count;
+            self.stall = ee::add(self.stall, input.sync_count);
         }
         TickOutcome {
             state: self.state,

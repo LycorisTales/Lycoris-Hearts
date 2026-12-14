@@ -51,21 +51,22 @@ pub fn camera_side_table(
         return Vec::new();
     }
 
-    let yaw = camera_look[2].atan2(camera_look[0]);
-    let mut theta = (CAMERA_SIDE_PHASE - yaw) % TWO_PI;
+    use crate::{fall_control::ee, world::fall_ground};
+    let yaw = fall_ground::atan2f(camera_look[2], camera_look[0]);
+    let mut theta = fall_ground::fmodf(ee::sub(CAMERA_SIDE_PHASE, yaw), TWO_PI);
     if theta < 0.0 {
-        theta += TWO_PI;
+        theta = ee::add(theta, TWO_PI);
     }
-    let (sin, cos) = (-theta).sin_cos();
+    let [cos, sin] = crate::particles::math::fast_sincos(-theta);
     let sides: Vec<f32> = speakers
         .iter()
         .map(|world| {
             let Some(world) = *world else {
                 return 0.0;
             };
-            let dx = world[0] - camera_position[0];
-            let dz = world[2] - camera_position[2];
-            dx.mul_add(cos, dz * sin)
+            let dx = ee::sub(world[0], camera_position[0]);
+            let dz = ee::sub(world[2], camera_position[2]);
+            ee::add(ee::mul(dx, cos), ee::mul(dz, sin))
         })
         .collect();
 
@@ -79,7 +80,7 @@ pub fn camera_side_table(
     }
     let min = sides.iter().copied().fold(f32::MAX, f32::min);
     let max = sides.iter().copied().fold(f32::MIN, f32::max);
-    let span = max - min;
+    let span = ee::sub(max, min);
     let mut table: Vec<i8> = sides
         .iter()
         .map(|side| {
@@ -90,11 +91,15 @@ pub fn camera_side_table(
                 return -CAMERA_SIDE_EXTREME;
             }
 
-            let shifted = if min < 0.0 { side - min } else { *side };
+            let shifted = if min < 0.0 {
+                ee::sub(*side, min)
+            } else {
+                *side
+            };
 
-            let scaled = 200.0 * shifted / span - 100.0;
+            let scaled = ee::sub(ee::div(ee::mul(200., shifted), span), 100.);
             #[allow(clippy::cast_possible_truncation)]
-            let byte = scaled as i32 as i8;
+            let byte = crate::camera_runtime::r5900::cvt_w_s(scaled) as i8;
             byte.wrapping_neg()
         })
         .collect();

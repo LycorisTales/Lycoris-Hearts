@@ -438,11 +438,23 @@ fn sample_hermite(points: [[f32; 3]; 4], tangents: [[f32; 3]; 4], time: f32) -> 
     } else {
         2
     };
-    let s = (time - times[key]) / (times[key + 1] - times[key]);
+    use crate::fall_control::ee;
+    let s = ee::div(
+        ee::sub(time, times[key]),
+        ee::sub(times[key + 1], times[key]),
+    );
     let c = crate::camera_runtime::hermite_coefficients(s);
     std::array::from_fn(|lane| {
-        ((c[0] * points[key][lane] + c[1] * points[key + 1][lane]) + c[2] * tangents[key][lane])
-            + c[3] * tangents[key + 1][lane]
+        crate::camera_runtime::hermite_lane(
+            c,
+            [
+                points[key][lane],
+                points[key + 1][lane],
+                tangents[key][lane],
+                tangents[key + 1][lane],
+            ],
+            true,
+        )
     })
 }
 fn subtract(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {

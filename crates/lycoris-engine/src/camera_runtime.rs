@@ -197,14 +197,48 @@ impl ControlPoint {
 
 #[must_use]
 pub fn hermite_coefficients(s: f32) -> [f32; 4] {
-    let two_s = 2.0 * s;
-    let minus_one = s - 1.0;
+    use crate::fall_control::ee::{add, mul, sub};
+    let twice = mul(2., s);
+    let inverse = sub(1., s);
+    let offset = sub(s, 1.);
+    let square = mul(s, s);
     [
-        (minus_one * minus_one) * (1.0 + two_s),
-        (s * s) * (3.0 - two_s),
-        ((1.0 - s) * (1.0 - s)) * s,
-        minus_one * (s * s),
+        mul(mul(offset, offset), add(1., twice)),
+        mul(square, sub(3., twice)),
+        mul(mul(inverse, inverse), s),
+        mul(offset, square),
     ]
+}
+
+pub(crate) fn hermite_lane(c: [f32; 4], values: [f32; 4], vector: bool) -> f32 {
+    use crate::{fall_control::ee, vu0};
+    let products: [f32; 4] = std::array::from_fn(|i| ee::mul(c[i], values[i]));
+    let [a, b, m0, m1] = products;
+    if vector {
+        vu0::add(vu0::add(vu0::add(a, b), m0), m1)
+    } else {
+        ee::add(ee::add(m0, ee::add(a, b)), m1)
+    }
+}
+
+pub(crate) fn linear_lane(start: f32, end: f32, t: f32) -> f32 {
+    use crate::fall_control::ee;
+    ee::add(start, ee::mul(ee::sub(end, start), t))
+}
+
+pub(crate) fn advance_rate(time: &mut f32, end: f32, speed: f32, sync: f32, looping: bool) -> bool {
+    use crate::fall_control::ee;
+    if *time < end {
+        if *time >= 0. {
+            *time = ee::add(*time, ee::mul(speed, sync));
+        }
+        true
+    } else if looping {
+        *time = crate::world::fall_ground::fmodf(*time, end);
+        true
+    } else {
+        false
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -266,21 +300,27 @@ impl Controller {
         }
         let start = self.points[index];
         let end = self.points[index + 1];
-        let span = end.frame - start.frame;
+        let span = r5900::sub(end.frame, start.frame);
         let span = if span == 0.0 { 1.0 } else { span };
-        let s = (t - start.frame) / span;
+        let s = r5900::div(r5900::sub(t, start.frame), span);
         let mut out = start.value;
         if self.linear {
             for (lane, slot) in out.iter_mut().enumerate().take(self.lanes) {
-                *slot = start.value[lane] + (end.value[lane] - start.value[lane]) * s;
+                *slot = linear_lane(start.value[lane], end.value[lane], s);
             }
         } else {
             let coefficients = hermite_coefficients(s);
             for (lane, slot) in out.iter_mut().enumerate().take(self.lanes) {
-                *slot = coefficients[0] * start.value[lane]
-                    + coefficients[1] * end.value[lane]
-                    + coefficients[2] * start.tangent_out[lane]
-                    + coefficients[3] * end.tangent_in[lane];
+                *slot = hermite_lane(
+                    coefficients,
+                    [
+                        start.value[lane],
+                        end.value[lane],
+                        start.tangent_out[lane],
+                        end.tangent_in[lane],
+                    ],
+                    self.lanes == 3,
+                );
             }
         }
         out
@@ -468,13 +508,7 @@ impl CameraRate {
     }
 
     pub fn run(&mut self, sync_count: f32) -> bool {
-        if self.time < self.end {
-            if self.time >= 0.0 {
-                self.time += self.speed * sync_count;
-            }
-            return true;
-        }
-        false
+        advance_rate(&mut self.time, self.end, self.speed, sync_count, false)
     }
 
     #[must_use]
@@ -544,7 +578,7 @@ impl FogColourAnim {
             ],
         )?;
 
-        let rate = CameraRate::new(controller, duration + AUTO_RATE_END_MARGIN);
+        let rate = CameraRate::new(controller, r5900::add(duration, AUTO_RATE_END_MARGIN));
         Ok(Self { flags, rate })
     }
 
@@ -1125,16 +1159,24 @@ impl Default for SceneObject {
     }
 }
 
+fn transform_lane(point: [f32; 3], row: [f32; 3], translation: f32) -> f32 {
+    use crate::vu0::{add, madd, mul};
+    let xy = madd(mul(point[0], row[0]), point[1], row[1]);
+    add(madd(xy, point[2], row[2]), translation)
+}
+
 impl SceneObject {
     #[must_use]
     pub fn world_position(&self) -> [f32; 3] {
         match self.basis {
             Some(basis) => std::array::from_fn(|row| {
-                ((self.pivot[0] * basis[row][0] + self.pivot[1] * basis[row][1])
-                    + self.pivot[2] * basis[row][2])
-                    + self.position[row]
+                transform_lane(
+                    [self.pivot[0], self.pivot[1], self.pivot[2]],
+                    basis[row],
+                    self.position[row],
+                )
             }),
-            None => std::array::from_fn(|row| self.position[row] + self.pivot[row]),
+            None => std::array::from_fn(|row| crate::vu0::add(self.position[row], self.pivot[row])),
         }
     }
 
@@ -1144,11 +1186,8 @@ impl SceneObject {
         let basis = self
             .basis
             .ok_or_else(|| unsupported("camera hierarchy parent has no rotation/scale basis"))?;
-        let world = std::array::from_fn(|row| {
-            ((position[0] * basis[row][0] + position[1] * basis[row][1])
-                + position[2] * basis[row][2])
-                + self.position[row]
-        });
+        let world =
+            std::array::from_fn(|row| transform_lane(position, basis[row], self.position[row]));
         if world.iter().all(|value| value.is_finite()) {
             Ok(world)
         } else {
@@ -3686,8 +3725,10 @@ impl CameraSystem {
                 ControlPoint::new(duration, offset),
             ],
         )?;
-        self.capture_offset_rate =
-            Some(CameraRate::new(controller, duration + AUTO_RATE_END_MARGIN));
+        self.capture_offset_rate = Some(CameraRate::new(
+            controller,
+            r5900::add(duration, AUTO_RATE_END_MARGIN),
+        ));
         self.capture.enable_position(true, true, true);
         self.capture.flags_04 = (self.capture.flags_04 & !0x40) | (u8::from(rotate) << 6);
         Ok(())

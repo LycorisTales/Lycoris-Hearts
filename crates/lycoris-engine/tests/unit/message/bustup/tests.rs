@@ -272,3 +272,10 @@ fn failed_creation_preserves_the_previous_occupant() {
     assert_eq!(runtime.search(who(7)).unwrap().1.clone, Some(clone.actor));
     assert!(runtime.take_retired().is_empty());
 }
+
+#[test]
+fn automatic_portrait_slot_preserves_projection_sign() {
+    let side = super::camera_side_table([0.; 3], [1., 0., 0.], &[Some([100., 0., 0.])]);
+    assert_eq!(side, [100]);
+    assert_eq!(super::slot_from_camera_side(side[0]), 1);
+}

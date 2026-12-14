@@ -223,3 +223,25 @@ fn screen_matrix_depth_lanes_match_the_dump_words() {
         [0x4b7b_cb4b, 0x4bb9_4b16]
     );
 }
+
+#[test]
+fn rate_uses_the_previous_time_and_rounds_each_update() -> std::io::Result<()> {
+    use crate::camera_runtime::{CameraRate, ControlPoint, Controller};
+    let mut a = ControlPoint::new(0., [100.; 3]);
+    let mut b = ControlPoint::new(30., [-22.; 3]);
+    a.tangent_out = [0.375; 3];
+    b.tangent_in = [4.25; 3];
+    let ctrl = Controller::new(false, 1, vec![a, b])?;
+    assert_eq!(ctrl.value(7.)[0].to_bits(), 0x42a6_1818);
+    for (duration, count) in [(10., 102), (600., 6002), (3600., 36029)] {
+        let mut cam = CameraRate::new(ctrl.clone(), super::r5900::add(duration, 0.1));
+        let mut position = crate::movement::VectorRate::set_param(duration, [0.; 3], [1.; 3], 1.);
+        for _ in 0..count {
+            assert!(cam.run(0.1));
+            assert!(position.run(0.1));
+        }
+        assert!(!cam.run(0.1));
+        assert!(!position.run(0.1));
+    }
+    Ok(())
+}
