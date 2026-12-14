@@ -6,26 +6,7 @@ impl World {
         let Some(actor) = self.actors.get(id) else {
             return false;
         };
-        // The loading check includes children carrying this person's packed
-        // owner identity. Equipment reads cannot be skipped at Exit2.
-        let pending = |entry: &crate::actors::Actor| {
-            entry.model_load != crate::actors::ModelLoadState::Idle
-                || entry
-                    .shared_model_load
-                    .is_some_and(|bits| bits & 0x3ff != 0)
-                || self
-                    .action_bindings
-                    .get(&entry.id)
-                    .is_some_and(|binding| binding.pending)
-        };
-        if pending(actor) {
-            return false;
-        }
-        let owner = (actor.number << 8) | (actor.packed & 255);
-        !(actor.number < 305
-            && self.actors.iter().any(|related| {
-                related.packed & 0x0fff_ff00 == owner & 0x0fff_ff00 && pending(related)
-            }))
+        !super::loading::character_loading(self, actor, 0x3ff)
     }
 
     fn battle_loader_weapon_class(&self, id: ActorId) -> io::Result<u8> {

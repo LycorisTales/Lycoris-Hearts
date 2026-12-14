@@ -297,27 +297,15 @@ impl World {
                     io::Error::other("field restart has no completed model-read readiness")
                 })?;
                 let busy = !model_idle
-                    || self
-                        .model_resources
-                        .models()
-                        .iter()
-                        .any(|node| node.file.status & 0xf != 0)
-                    // Animation loading tests raw read bits 0..1, unlike model
-                    // loading. Completed animation status 4 is ready; live
-                    // actors' 0x3fc attachment bits still hold the gate.
-                    || super::triggers::animations_loading(self)
-                    || self
-                        .actors
-                        .iter()
-                        .any(|actor| actor.model_load != crate::actors::ModelLoadState::Idle)
+                    || super::loading::models_loading(self)
+                    || super::loading::animations_loading(self)
                     || self
                         .map
                         .slots
                         .slots()
                         .iter()
                         .any(|slot| slot.status & 3 != 0)
-                    || self.battle.sources.textures.len()
-                        != self.battle.sources.ready_textures.len();
+                    || super::loading::textures_loading(self);
                 if !busy {
                     boot.stage = 4;
                 }

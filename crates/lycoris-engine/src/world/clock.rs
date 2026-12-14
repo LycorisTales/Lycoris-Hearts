@@ -1219,7 +1219,8 @@ impl super::World {
                 self.set_transition_sub_state(10);
             }
             10 => {
-                if self.map.transition.is_some()
+                if super::loading::characters_loading(self, 0x3ff)
+                    || self.map.transition.is_some()
                     || self
                         .map
                         .slots

@@ -239,3 +239,46 @@ fn global_storage_receipt_holds_new_requests_and_restores_pending_state() -> io:
     }
     Ok(())
 }
+
+#[test]
+fn linked_work_holds_each_character_wait_until_it_finishes() -> io::Result<()> {
+    let mut world = preview(0);
+    world.model_reads_idle = Some(true);
+    world.actors.create(7, 0, None, 1)?;
+    world.actors.create(317, 7 << 8, None, 1)?;
+    let child = world.actors.find(317, 0).unwrap();
+    for bits in [1, 4, 0x100] {
+        world.actors.get_mut(child).unwrap().shared_model_load = Some(bits);
+        let mut pending = record(0x98);
+        assert_eq!(check(&mut world, &mut pending), Some(true));
+        assert_eq!(pending.flags, 0x98);
+        world.actors.get_mut(child).unwrap().shared_model_load = Some(0);
+        assert_eq!(check(&mut world, &mut pending), Some(false));
+    }
+    Ok(())
+}
+
+#[test]
+fn time_change_waits_for_character_attachments() -> io::Result<()> {
+    use lycoris_engine::world::clock::TimeTransition;
+    let mut world = preview(0);
+    world.map.time_transition = Some(TimeTransition {
+        mode: 1,
+        target_hour: 0,
+        target_minute: 1,
+        step: 4,
+        sub_state: 10,
+        started_tick: 0,
+        applied_tick: None,
+        load_hold: 0,
+    });
+    world.actors.create(7, 0, None, 1)?;
+    let id = world.actors.find(7, 0).unwrap();
+    world.actors.get_mut(id).unwrap().shared_model_load = Some(4);
+    world.run_time_transition()?;
+    assert_eq!(world.map.time_transition.unwrap().sub_state, 10);
+    world.actors.get_mut(id).unwrap().shared_model_load = Some(0);
+    world.run_time_transition()?;
+    assert_eq!(world.map.time_transition.unwrap().sub_state, 12);
+    Ok(())
+}

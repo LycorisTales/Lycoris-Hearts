@@ -431,7 +431,7 @@ impl World {
     }
 
     pub(super) fn action_files_loading(&self) -> bool {
-        self.action_bindings.values().any(|binding| binding.pending)
+        super::loading::characters_loading(self, 2)
             || self
                 .character_files
                 .pending()

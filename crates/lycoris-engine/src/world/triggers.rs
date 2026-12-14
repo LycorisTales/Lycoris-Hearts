@@ -226,17 +226,7 @@ fn loading_mask(world: &mut World, record: &mut TriggerRecord) -> u16 {
                     .any(|actor| actor.model_load == crate::actors::ModelLoadState::Unowned);
             if !unknown {
                 owned_bits |= 1 << bit;
-                if world.model_reads_idle == Some(false)
-                    || world
-                        .model_resources
-                        .models()
-                        .iter()
-                        .any(|node| node.file.status & 0xf != 0)
-                    || world
-                        .actors
-                        .iter()
-                        .any(|actor| actor.model_load != crate::actors::ModelLoadState::Idle)
-                {
+                if super::loading::models_loading(world) {
                     residual |= 1 << bit;
                 }
                 continue;

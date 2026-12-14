@@ -501,9 +501,7 @@ impl World {
                         if matches!(call, Call::AttachData { .. })
                             && self.actors.iter().any(|actor| {
                                 actor.number == number
-                                    && actor
-                                        .shared_model_load
-                                        .is_some_and(|mask| mask & 0x3ff != 0)
+                                    && super::loading::character_loading(self, actor, 0x3ff)
                             })
                         {
                             return Ok(());

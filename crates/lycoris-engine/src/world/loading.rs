@@ -82,34 +82,63 @@ pub(super) fn sound_loading(world: &super::World) -> Option<bool> {
     loading.map(|loading| world.audio.sound_bank_loading() || loading)
 }
 
-/// The animation loading check queries the same character and data centre
-/// managers in field, battle and return scripts. File status 4 is raw-ready;
-/// only its low two read bits hold. Actor attachment remains a separate gate.
-pub(super) fn animations_loading(world: &super::World) -> bool {
+fn pending_bits(world: &super::World, actor: &crate::actors::Actor) -> u16 {
+    let mut bits = actor.shared_model_load.unwrap_or(0) & 0x3ff;
+    if actor.model_load != crate::actors::ModelLoadState::Idle {
+        bits |= 1;
+    }
+    if world
+        .action_bindings
+        .get(&actor.id)
+        .is_some_and(|b| b.pending)
+    {
+        bits |= 2;
+    }
+    bits
+}
+
+/// A person's equipment must finish all its work even for a narrower owner query.
+pub(super) fn character_loading(
+    world: &super::World,
+    actor: &crate::actors::Actor,
+    mask: u16,
+) -> bool {
+    pending_bits(world, actor) & mask != 0
+        || (actor.number < 305
+            && world.actors.iter().any(|child| {
+                child.packed & 0x0fff_ff00 == actor.number << 8 && pending_bits(world, child) != 0
+            }))
+}
+
+/// Walk pending children first so the idle path only scans the actor slots once.
+pub(super) fn characters_loading(world: &super::World, mask: u16) -> bool {
     world.actors.iter().any(|actor| {
-        if actor.shared_model_load.unwrap_or(0) & 0x03fc != 0 {
-            return true;
-        }
-        // Each equipment identity associated with an ordinary person is
-        // checked too, using the full 0x03FF mask. This is a packed-identity
-        // relation, not the attachment tree.
-        if actor.number < 0x131 {
-            let owner = (actor.number << 8) & 0x0fff_ff00;
-            return world.actors.iter().any(|equipment| {
-                equipment.packed & 0x0fff_ff00 == owner
-                    && (equipment.shared_model_load.unwrap_or(0) & 0x03ff != 0
-                        || world
-                            .action_bindings
-                            .get(&equipment.id)
-                            .is_some_and(|binding| binding.pending))
-            });
-        }
-        false
-    }) || world
-        .model_resources
-        .animations()
-        .iter()
-        .any(|node| node.file.status & 3 != 0)
+        let bits = pending_bits(world, actor);
+        let owner = (actor.packed & 0x0fff_ff00) >> 8;
+        bits & mask != 0
+            || (bits != 0
+                && (1..305).contains(&owner)
+                && world.actors.iter().any(|other| other.number == owner))
+    })
+}
+
+pub(super) fn models_loading(world: &super::World) -> bool {
+    world.model_reads_idle == Some(false)
+        || world
+            .model_resources
+            .models()
+            .iter()
+            .any(|node| node.file.status & 0xf != 0)
+        || characters_loading(world, 1)
+}
+
+pub(super) fn animations_loading(world: &super::World) -> bool {
+    characters_loading(world, 0x03fc)
+        || world
+            .model_resources
+            .animations()
+            .iter()
+            .any(|node| node.file.status & 3 != 0)
 }
 
 /// The loading subsystem for one mask index.

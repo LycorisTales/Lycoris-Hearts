@@ -2046,10 +2046,10 @@ impl World {
     ) -> io::Result<()> {
         let stage = self.battle.plugins[&id].loader_action_stage;
         if stage == 1
-            && !self
-                .action_bindings
-                .get(&id)
-                .is_some_and(|binding| binding.pending)
+            && self
+                .actors
+                .get(id)
+                .is_some_and(|actor| !super::loading::character_loading(self, actor, 2))
         {
             let Some(interpreter) = interpreter else {
                 return Ok(());

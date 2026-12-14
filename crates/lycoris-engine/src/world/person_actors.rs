@@ -437,25 +437,7 @@ impl World {
         // The load check masks to the model, action, and eight animation
         // owners. Action bindings store bit 1 separately from the shared
         // model/animation load-check word.
-        let pending = |actor: &crate::actors::Actor| {
-            actor
-                .shared_model_load
-                .is_some_and(|bits| bits & 0x3ff != 0)
-                || self
-                    .action_bindings
-                    .get(&actor.id)
-                    .is_some_and(|binding| binding.pending)
-        };
-        if pending(actor) {
-            return true;
-        }
-        // The character manager's load test also walks actors whose packed
-        // identity names this person as their owner.
-        let owner = (actor.number << 8) | (actor.packed & 255);
-        actor.number < 305
-            && self.actors.iter().any(|related| {
-                related.packed & 0x0fff_ff00 == owner & 0x0fff_ff00 && pending(related)
-            })
+        super::loading::character_loading(self, actor, 0x3ff)
     }
 
     pub(crate) fn run_person_actor_entry(
