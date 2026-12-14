@@ -33,6 +33,34 @@ fn owner(kind: WaveKind, mask: Vec<u32>, unmasked: bool) -> WaveOwner {
     }
 }
 
+#[test]
+fn disturbances_consume_random_even_without_elapsed_time() {
+    for kind in [WaveKind::Height, WaveKind::Normal] {
+        let mut mesh = owner(kind, vec![1f32.to_bits(); 25], true);
+        mesh.random_drop = true;
+        let mut state = WaveState::new(&mesh);
+        let mut draws = EngineRandom::from_seed(23);
+        let mut expected = draws.clone();
+        if kind == WaveKind::Normal {
+            state.run(&mesh, 0., &mut draws);
+            assert_eq!(draws.state(), expected.state());
+        }
+        let field = state.field.clone();
+        state.run(&mesh, 0., &mut draws);
+        expected.draw_modulo(mesh.width);
+        expected.draw_modulo(mesh.height);
+        if kind == WaveKind::Normal {
+            for _ in 0..3 {
+                expected.draw_float();
+            }
+        }
+        assert_eq!(draws.state(), expected.state());
+        if kind == WaveKind::Height {
+            assert_eq!(state.field, field);
+        }
+    }
+}
+
 /// A 160-byte FSS node record named `name`, with unit rotations and scales.
 fn record(parent: i32, category: u8, kind: u8, name: &[u8]) -> [u8; 160] {
     let mut bytes = [0; 160];
