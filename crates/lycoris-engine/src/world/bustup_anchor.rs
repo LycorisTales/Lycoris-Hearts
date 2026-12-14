@@ -87,7 +87,6 @@ impl World {
                     };
                     self.object_registration.register_actor(copy)?;
                     self.clone_tree_created(copy, Some(&mut *random));
-                    self.equipment_character_created(copy)?;
                     self.initialize_bustup_clone(copy, portrait.slot(), portrait.variant);
                     copies[id.index as usize] = Some(copy);
                     copy

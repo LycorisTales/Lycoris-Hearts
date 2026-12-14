@@ -150,6 +150,13 @@ fn active_portrait_follows_child_attachment_changes() -> io::Result<()> {
         .set_attachment_native(child, Some(attachment))?;
     world.sync_bustup_children(&mut random)?;
     let copy = world.actors.children_native(clone.actor)[0];
+    assert!(
+        world
+            .equipment_lists
+            .get(clone.actor.index as usize)
+            .is_none()
+    );
+    assert!(world.equipment_lists.get(copy.index as usize).is_none());
     assert_eq!(world.actors.get(copy).unwrap().clone_of, Some(child));
     world.sync_bustup_children(&mut random)?;
     assert_eq!(world.actors.children_native(clone.actor), vec![copy]);

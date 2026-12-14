@@ -445,6 +445,7 @@ impl World {
             // managers are inserted after equal priorities, and the person
             // manager is added a step before class 2.
             self.person_character_released(assets, interpreter.as_deref_mut(), target)?;
+            self.finish_released_field_effects(target, interpreter.as_deref_mut());
             // Field class 2's unsigned priority 0x80000000 follows equipment.
             // It must read the identity before the physical delete.
             self.chara_put_character_released(target);

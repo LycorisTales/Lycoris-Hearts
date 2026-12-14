@@ -277,3 +277,45 @@ fn source_command_delete_retires_clone_tail_without_double_releasing_shared_acti
     );
     Ok(())
 }
+
+#[test]
+fn release_finishes_only_the_exact_non_person_effect_owner() -> io::Result<()> {
+    use crate::world::special_effects::{
+        CharacterEffects, SpecialEffectCollection, SpecialEffectElement,
+    };
+    let mut world = World::new(GameBuild::Debug, Default::default());
+    let mut interpreter = empty_interpreter();
+    interpreter.flags.set(914, true);
+    let row = |character, variant| CharacterEffects {
+        character,
+        variant,
+        elements: vec![SpecialEffectElement {
+            id: 0x2077,
+            value: 0,
+            runtime: [0; 2],
+        }],
+    };
+    world.special_effects = Some(SpecialEffectCollection {
+        equipment_owned: true,
+        hunter_count: 1,
+        owners: vec![row(7, 0), row(1001, 0), row(1001, 0x10000)],
+        ..Default::default()
+    });
+    for (number, packed) in [(7, 0), (1001, 0x10000)] {
+        world.actors.create(number, packed, None, 0)?;
+        let id = world.actors.find(number, 0).unwrap();
+        world.remove_actor_with_scripts(&mut NoAssets, Some(&mut interpreter), id)?;
+    }
+    let effects = world.special_effects.as_ref().unwrap();
+    assert_eq!(
+        effects
+            .owners
+            .iter()
+            .map(|o| o.elements[0].id)
+            .collect::<Vec<_>>(),
+        [0x2077, 0x2077, 0]
+    );
+    assert_eq!(effects.hunter_count, 0);
+    assert!(!interpreter.flags.get(914));
+    Ok(())
+}

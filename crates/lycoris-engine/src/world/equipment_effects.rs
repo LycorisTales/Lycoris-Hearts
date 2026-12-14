@@ -697,32 +697,15 @@ impl SpecialEffectCollection {
             effect.id = 0;
             return Ok(());
         }
-        if id == 0x2077 {
-            // A positive remaining count leaves independent script
-            // flag writes alone. Only signed <=0 clears it and clamps count.
-            self.hunter_count = self.hunter_count.wrapping_sub(1);
-            if self.hunter_count <= 0 {
-                state.set_config_event_flag(914, false);
-                self.hunter_count = 0;
-            }
-        }
-        if id == 0x2079 {
-            // Only a signed count <=0 writes 0 to 0x378..0x379.
-            self.kick_count = self.kick_count.wrapping_sub(1);
-            if self.kick_count <= 0 {
-                state.set_config_event_flag(0x378, false);
-                state.set_config_event_flag(0x379, false);
-                self.kick_count = 0;
-            }
-        }
-        if id == 0x207e {
-            // Only a signed count <=0 clears 0x1CB.
-            self.avoid_count = self.avoid_count.wrapping_sub(1);
-            if self.avoid_count <= 0 {
-                state.set_config_event_flag(0x1cb, false);
-                self.avoid_count = 0;
-            }
-        }
+        finish_global_effect(
+            id,
+            &mut self.hunter_count,
+            &mut self.kick_count,
+            &mut self.avoid_count,
+            |flag| {
+                state.set_config_event_flag(flag, false);
+            },
+        );
         if matches!(id, 0x2023 | 0x2024 | 0xc023 | 0xc024) {
             finish_time_window(effect, state.people.get_mut(character));
         }
@@ -1405,3 +1388,72 @@ impl super::World {
 #[cfg(test)]
 #[path = "../../tests/unit/world/equipment_effects/tests.rs"]
 mod tests;
+
+fn finish_global_effect(
+    id: u32,
+    hunter: &mut i32,
+    kick: &mut i32,
+    avoid: &mut i32,
+    mut clear: impl FnMut(u32),
+) {
+    let (count, flags): (&mut i32, &[u32]) = match id {
+        0x2077 => (hunter, &[914]),
+        0x2079 => (kick, &[0x378, 0x379]),
+        0x207e => (avoid, &[0x1cb]),
+        _ => return,
+    };
+    *count = count.wrapping_sub(1);
+    if *count <= 0 {
+        *count = 0;
+        for &flag in flags {
+            clear(flag);
+        }
+    }
+}
+
+impl super::World {
+    pub(super) fn finish_released_field_effects(
+        &mut self,
+        id: crate::actors::ActorId,
+        mut scripts: Option<&mut crate::interpreter::Interpreter>,
+    ) {
+        let Some(actor) = self.actors.get(id) else {
+            return;
+        };
+        if actor.number < 1000 {
+            return;
+        }
+        let Some(manager) = &mut self.special_effects else {
+            return;
+        };
+        let Some(owner) = manager
+            .owners
+            .iter_mut()
+            .find(|row| row.character == actor.number && row.variant == actor.packed)
+        else {
+            return;
+        };
+        // These owners have no persistent person attributes. Global effect
+        // counters still need their finish callbacks before the next reuse.
+        for effect in &mut owner.elements {
+            if effect.id == 0 {
+                continue;
+            }
+            finish_global_effect(
+                effect.id,
+                &mut manager.hunter_count,
+                &mut manager.kick_count,
+                &mut manager.avoid_count,
+                |flag| {
+                    if let Some(seed) = &mut self.session_seed {
+                        seed.state.set_config_event_flag(flag, false);
+                    }
+                    if let Some(interpreter) = scripts.as_deref_mut() {
+                        interpreter.flags.set(flag, false);
+                    }
+                },
+            );
+            effect.id = 0;
+        }
+    }
+}

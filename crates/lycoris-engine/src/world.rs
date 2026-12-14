@@ -13121,15 +13121,6 @@ impl World {
                 return None;
             }
             self.clone_tree_created(id, random.as_deref_mut());
-            if self.equipment_lists.get(usize::from(id.index)).is_none() {
-                if let Err(error) = self.equipment_character_created(id) {
-                    self.refuse_accuracy(
-                        "P24",
-                        format!("bustup equipment creation failed: {error}"),
-                    );
-                    return None;
-                }
-            }
         }
 
         if let Some(actor) = self.actors.get_mut(clone) {
