@@ -6,6 +6,7 @@
 //! multiplier belong to the action owner, outside this calculation.
 
 use crate::rng::EngineRandom;
+use lycoris_core::r5900 as fp;
 use std::io;
 
 const ELEMENTAL_TABLE: [[f32; 5]; 5] = [
@@ -293,11 +294,16 @@ pub fn calculate_damage(
     } else {
         f32::from(attacker.attack)
     };
-    value *= f32::from_bits(0x3f7a_e148) + f32::from_bits(0x3d23_d70a) * random.draw_float();
-    value += f32::from(attacker.dexterous);
-    value *= 1.0 + f32::from_bits(0x3c23_d70a) * input.damage_chain.min(99) as f32;
-    value *= attack.power;
-    value *= elemental;
+    let roll = fp::mul(f32::from_bits(0x3d23_d70a), random.draw_float());
+    value = fp::mul(value, fp::add(f32::from_bits(0x3f7a_e148), roll));
+    value = fp::add(value, f32::from(attacker.dexterous));
+    let chain = fp::mul(
+        f32::from_bits(0x3c23_d70a),
+        input.damage_chain.min(99) as f32,
+    );
+    value = fp::mul(value, fp::add(1.0, chain));
+    value = fp::mul(value, attack.power);
+    value = fp::mul(value, elemental);
     if value <= 2.0 {
         value = (random.draw_modulo(2) + 1) as f32;
     }
@@ -305,7 +311,10 @@ pub fn calculate_damage(
         && let Some(owner) = input.owner
         && owner.volty_damage_bonus != 0
     {
-        value *= (i32::from(owner.volty_damage_bonus) + 100) as f32 / 100.0;
+        value = fp::mul(
+            value,
+            fp::div((i32::from(owner.volty_damage_bonus) + 100) as f32, 100.0),
+        );
     }
     result.damage = truncate_damage(value)?;
     match input.mode {
@@ -321,21 +330,22 @@ pub fn calculate_damage(
         }
         DamageMode::Guarded => {
             result.damage = match input.guard_chain {
-                0 => truncate_damage(
-                    f32::from_bits(0x3f7d_70a4)
-                        + f32::from_bits(0x3dcc_cccd) * result.damage as f32,
-                )?,
-                1 => truncate_damage(
-                    f32::from_bits(0x3f7d_70a4)
-                        + f32::from_bits(0x3d4c_cccd) * result.damage as f32,
-                )?,
+                0 => truncate_damage(fp::add(
+                    f32::from_bits(0x3f7d_70a4),
+                    fp::mul(f32::from_bits(0x3dcc_cccd), fp::cvt_s_w(result.damage)),
+                ))?,
+                1 => truncate_damage(fp::add(
+                    f32::from_bits(0x3f7d_70a4),
+                    fp::mul(f32::from_bits(0x3d4c_cccd), fp::cvt_s_w(result.damage)),
+                ))?,
                 _ => 0,
             };
         }
         DamageMode::GuardBroken => {
-            result.damage = truncate_damage(
-                f32::from_bits(0x3f7d_70a4) + f32::from_bits(0x3ecc_cccd) * result.damage as f32,
-            )?;
+            result.damage = truncate_damage(fp::add(
+                f32::from_bits(0x3f7d_70a4),
+                fp::mul(f32::from_bits(0x3ecc_cccd), fp::cvt_s_w(result.damage)),
+            ))?;
         }
     }
     Ok(result)

@@ -7,6 +7,7 @@ use super::{
     damage::{DamageAttack, DamageInput, DamageMode, calculate_damage},
 };
 use crate::{actors::ActorId, rng::EngineRandom};
+use lycoris_core::r5900 as fp;
 use lycoris_formats::apc::{ApcAddEffect, ApcParameter, ApcSet};
 use std::io;
 
@@ -685,7 +686,7 @@ fn resolve_hit_inner(
         }
         outcome.critical = result.critical;
         if result.critical && !characters[attacker].action.criticaled {
-            damage = native_integer(damage as f32 * f32::from_bits(0x3fb3_3333))?;
+            damage = native_integer(fp::mul(fp::cvt_s_w(damage), f32::from_bits(0x3fb3_3333)))?;
             characters[attacker].action.criticaled = true;
             outcome.critical_bonus_applied = true;
             if !volty {
@@ -735,12 +736,18 @@ fn resolve_hit_inner(
         }
         let alleviation = characters[victim].revisions.elemental_alleviation[usize::from(element)];
         if alleviation != 0 {
-            damage =
-                native_integer(damage as f32 * ((100 - i32::from(alleviation)) as f32 / 100.0))?;
+            damage = native_integer(fp::mul(
+                fp::cvt_s_w(damage),
+                fp::div((100 - i32::from(alleviation)) as f32, 100.0),
+            ))?;
         }
         if !miss {
             if !pierce
-                && (damage as f32) < f32::from_bits(0x3d4c_cccd) * characters[victim].hp_max as f32
+                && fp::cvt_s_w(damage)
+                    < fp::mul(
+                        f32::from_bits(0x3d4c_cccd),
+                        fp::cvt_s_u(characters[victim].hp_max),
+                    )
                 && reaction == Reaction::Bend
             {
                 reaction = Reaction::None;

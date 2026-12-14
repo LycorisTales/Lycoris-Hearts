@@ -265,3 +265,22 @@ fn seeded_branches_preserve_exact_rng_state() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn scaled_damage_rounds_before_truncation_and_before_the_fallback_draw() -> io::Result<()> {
+    for (seed, attack, power, damage, cursor) in [
+        (57, 561, 1.0, 550, 2),
+        (0, 137, f32::from_bits(0x3c6c_a607), 1, 3),
+    ] {
+        let mut input = DamageInput::default();
+        input.attacker.level = 1;
+        input.target.level = 1;
+        input.attacker.attack = attack;
+        input.attack.damage_type = 5;
+        input.attack.power = power;
+        let mut rng = EngineRandom::from_seed(seed);
+        assert_eq!(calculate_damage(&input, &mut rng)?.damage, damage);
+        assert_eq!(rng.state().1, cursor);
+    }
+    Ok(())
+}

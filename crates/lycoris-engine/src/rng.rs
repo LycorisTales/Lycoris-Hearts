@@ -106,13 +106,8 @@ impl EngineRandom {
     /// than clamping the occasional result above 1.0. The particles' fast
     /// random is a separate inlined LCG.
     pub fn draw_float(&mut self) -> f32 {
-        let word = self.draw();
-        let value = if word & 0x8000_0000 == 0 {
-            word as f32
-        } else {
-            (((word >> 1) | (word & 1)) as f32) * 2.0
-        };
-        value * f32::from_bits(0x2f80_0001)
+        let value = lycoris_core::r5900::cvt_s_u(self.draw());
+        lycoris_core::r5900::mul(value, f32::from_bits(0x2f80_0001))
     }
 }
 

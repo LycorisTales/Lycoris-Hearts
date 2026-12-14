@@ -28,3 +28,12 @@ fn float_and_modulo_draws_share_seeded_state_and_zero_modulo_does_not_advance() 
         assert_eq!(random.state(), mirror.state());
     }
 }
+
+#[test]
+fn float_draw_converts_the_word_before_scaling() {
+    for (seed, bits) in [(0, 0x3f44_8755), (57, 0x3d5e_ae54)] {
+        let mut rng = crate::rng::EngineRandom::from_seed(seed);
+        assert_eq!(rng.draw_float().to_bits(), bits);
+        assert_eq!(rng.state().1, 1);
+    }
+}
