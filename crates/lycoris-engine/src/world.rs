@@ -2919,6 +2919,11 @@ pub struct MapState {
 
 impl MapState {
     pub(crate) fn data_map(&self) -> Option<u32> {
+        // The last published image can outlive its tree. Its map number
+        // cannot supply fog, node transforms or projectors after detach.
+        if self.environment.tree_detached && self.slots.slots()[0].status & 0x40 == 0 {
+            return None;
+        }
         match self.transition.map(|transition| transition.state) {
             Some(5 | 6) => None,
             Some(7) => self.slots.slots()[0].resource.map(|resource| resource.map),
@@ -8160,6 +8165,7 @@ impl World {
         self.map.animation.detach();
         self.map.object_animation.clear();
         self.map.slots.detach_primary_tree();
+        self.map.environment.tree_detached = true;
         self.reconcile_background_globals()?;
         Ok(())
     }

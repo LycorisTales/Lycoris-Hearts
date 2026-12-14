@@ -619,6 +619,7 @@ fn only_attached_primary_teardown_retires_scene_owners() -> std::io::Result<()> 
         };
     }
     world.map.slots = BackgroundSlots::from_slots(slots);
+    world.map.displayed = Some(1);
     world.map.environment.lights.push(2, 2);
     world.map.environment_colour = Some(0x123456);
     world.map.animation.setting_map();
@@ -643,6 +644,8 @@ fn only_attached_primary_teardown_retires_scene_owners() -> std::io::Result<()> 
     assert!(world.actors.get(id).unwrap().attachment.is_some());
     world.delete_background_data(0)?;
     assert!(!world.map.environment.lights.enabled());
+    assert_eq!(world.map.displayed, Some(1));
+    assert_eq!(world.map.data_map(), None);
     assert_eq!(world.map.environment_colour, Some(0));
     assert!(!world.map.animation.settled);
     assert!(world.talk_resources.slot(3).is_none());

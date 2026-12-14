@@ -147,6 +147,8 @@ pub struct BackgroundEnvironment {
     manager_rgb_qualified: bool,
     manager_owned: bool,
     source: Option<MapResource>,
+    #[serde(default)]
+    pub(super) tree_detached: bool,
     animation: Option<AmbientAnimation>,
     /// This Run's background step rewrote the manager ambient RGB from the
     /// raw quad (an AmbientColor controller or the ambient animation), which
@@ -170,6 +172,7 @@ impl Default for BackgroundEnvironment {
             manager_rgb_qualified: true,
             manager_owned: false,
             source: None,
+            tree_detached: false,
             animation: None,
             day_written: false,
             hemisphere_370: None,
@@ -184,6 +187,7 @@ impl BackgroundEnvironment {
         source: Option<PreparedEnvironment>,
         new_tree: bool,
     ) {
+        self.tree_detached = false;
         self.source = Some(resource);
         let Some(source) = source else {
             self.static_ambient = false;
@@ -362,6 +366,9 @@ impl BackgroundEnvironment {
         word(u32::from(self.static_ambient));
         word(u32::from(self.manager_rgb_qualified));
         word(u32::from(self.manager_owned));
+        if self.tree_detached {
+            word(0x4445_5443);
+        }
         word(u32::from(self.source.is_some()));
         if let Some(source) = self.source {
             word(source.map);
