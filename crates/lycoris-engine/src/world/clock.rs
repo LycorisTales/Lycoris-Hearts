@@ -993,7 +993,10 @@ impl super::World {
                 }
                 self.push_audio_request(super::audio::stop_type_se(4, 30));
                 if let Some(assets) = assets.as_deref_mut() {
-                    let _ = assets.person_schedule_assets()?;
+                    self.release_field_preloads(assets);
+                    if self.persons.assets.is_none() {
+                        self.persons.assets = assets.person_schedule_assets()?;
+                    }
                 }
                 if transition.mode != 1 && self.event_file != Some(800) {
                     if let (Some(scripts), Some(assets)) =
@@ -1216,6 +1219,11 @@ impl super::World {
                         return Ok(());
                     }
                 }
+                if self.field_active
+                    && let Some(assets) = assets.as_deref_mut()
+                {
+                    self.preload_field_party_weapons(assets)?;
+                }
                 self.set_transition_sub_state(10);
             }
             10 => {
@@ -1252,6 +1260,9 @@ impl super::World {
                 self.set_transition_sub_state(12);
             }
             12 => {
+                if let Some(assets) = assets.as_deref_mut() {
+                    self.preload_field_battle(assets)?;
+                }
                 if transition.mode == 3 {
                     let effect = crate::fade::ColorFade::new(
                         STEP4_FADE_IN_START,

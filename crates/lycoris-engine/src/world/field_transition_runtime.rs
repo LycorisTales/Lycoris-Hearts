@@ -195,6 +195,55 @@ impl World {
         Ok(())
     }
 
+    pub(super) fn release_field_preloads(&mut self, assets: &mut dyn EventAssets) {
+        if !self.field_active || self.battle.active() {
+            return;
+        }
+        for slot in 0..self.field_party_weapon_preloads.len() {
+            self.clear_field_party_weapon_slot(slot);
+        }
+        if matches!(self.application.task_readiness(4), 1..=3) {
+            self.application.publish_releasing(4);
+        }
+        self.battle.sources.technique_requested = false;
+        for row in [0, 4, 5, 6, 7] {
+            self.packing_files.release(row);
+        }
+        assets.set_packing_files(&self.packing_files);
+    }
+
+    pub(super) fn preload_field_battle(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
+        if !self.field_active || self.battle.active() {
+            return Ok(());
+        }
+        self.request_battle_preload_application_task();
+        if !assets.character_file_source_owned() {
+            return Ok(());
+        }
+        let Some(seed) = self.session_seed.as_ref() else {
+            return Ok(());
+        };
+        let party = seed.state.config.party();
+        let header = self
+            .map
+            .primary_background_owner()?
+            .and_then(|owner| owner.rbad.as_ref());
+        let include_party = header.is_some_and(|raw| raw.source.flags_30 & 8 != 0);
+        let include_leader = header.is_some();
+        self.battle.sources.technique_requested = assets.prepare_battle_tables()?.is_some();
+        self.request_packing_file(assets, 0, 1000)?;
+        for (index, &character) in party.iter().take(4).enumerate() {
+            let row = index + 4;
+            if character != 0 && (include_party || index == 0 && include_leader) {
+                self.request_packing_file(assets, row, 1000 + character)?;
+            } else {
+                self.packing_files.release(row);
+            }
+        }
+        assets.set_packing_files(&self.packing_files);
+        Ok(())
+    }
+
     /// Five party slots, up to two equipped kind 1 weapons each. The two
     /// modelling entities are sorted before the selector 1 loads are submitted.
     pub(super) fn preload_field_party_weapons(
@@ -405,7 +454,7 @@ impl World {
                 let low6 = self.background_mode_low6();
                 if low6 == 0 || !flag99 {
                     // Step 3 registers now; the host reads disc29 before the next Run.
-                    self.request_battle_preload_application_task();
+                    self.preload_field_battle(assets)?;
                     transition.state = 5;
                 }
             }
