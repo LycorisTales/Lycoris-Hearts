@@ -762,12 +762,22 @@ pub fn decode(
         diagnostics.push(Diagnostic::UnknownVolume { value: range_byte });
         return Ok(None);
     };
-    let launch_byte = byte_at(reader, offsets::LAUNCH_MODE)?;
+    let kind = byte_at(reader, offsets::KIND)?;
+    let renderer = byte_at(reader, offsets::RENDERER)?;
+    let launch_byte = if kind == 0 {
+        0
+    } else {
+        byte_at(reader, offsets::LAUNCH_MODE)?
+    };
     let Some(launch) = Launch::from_byte(launch_byte) else {
         diagnostics.push(Diagnostic::UnknownLaunch { value: launch_byte });
         return Ok(None);
     };
-    let accel_byte = byte_at(reader, offsets::ACCEL_MODE)?;
+    let accel_byte = if kind == 0 {
+        0
+    } else {
+        byte_at(reader, offsets::ACCEL_MODE)?
+    };
     let Some(acceleration) = Acceleration::from_byte(accel_byte) else {
         diagnostics.push(Diagnostic::UnknownAcceleration { value: accel_byte });
         return Ok(None);
@@ -777,33 +787,35 @@ pub fn decode(
         diagnostics.push(Diagnostic::UnknownLife { value: life_byte });
         return Ok(None);
     };
+    // The texture record is independent of the four transform setters.
+    // Only the scale pairs accept the connected-axes selector.
+    let texture_setters = matches!(renderer, 3 | 5 | 6);
+    let mut installed = |at, field, scalar: bool| -> io::Result<Option<RangeMode>> {
+        if !texture_setters || (scalar && byte_at(reader, at)? == 2) {
+            return Ok(Some(RangeMode::Constant));
+        }
+        range_mode(reader, at, field, diagnostics)
+    };
     let (Some(rotation_mode), Some(rotation_speed_mode), Some(scale_mode), Some(scale_speed_mode)) = (
-        range_mode(reader, offsets::ROTATION_MODE, "rotation", diagnostics)?,
-        range_mode(
-            reader,
-            offsets::ROTATION_SPEED_MODE,
-            "rotation-speed",
-            diagnostics,
-        )?,
-        range_mode(reader, offsets::SCALE_MODE, "scale", diagnostics)?,
-        range_mode(
-            reader,
-            offsets::SCALE_SPEED_MODE,
-            "scale-speed",
-            diagnostics,
-        )?,
+        installed(offsets::ROTATION_MODE, "rotation", true)?,
+        installed(offsets::ROTATION_SPEED_MODE, "rotation-speed", true)?,
+        installed(offsets::SCALE_MODE, "scale", false)?,
+        installed(offsets::SCALE_SPEED_MODE, "scale-speed", false)?,
     ) else {
         return Ok(None);
     };
-
     let (Some(colour_kind), Some(colour_speed_kind)) = (
         colour_kind(reader, offsets::COLOUR_MODE, "colour", diagnostics)?,
-        colour_kind(
-            reader,
-            offsets::COLOUR_SPEED_MODE,
-            "colour-speed",
-            diagnostics,
-        )?,
+        if kind < 2 {
+            Some(ColourMode::Constant)
+        } else {
+            colour_kind(
+                reader,
+                offsets::COLOUR_SPEED_MODE,
+                "colour-speed",
+                diagnostics,
+            )?
+        },
     ) else {
         return Ok(None);
     };
@@ -828,7 +840,6 @@ pub fn decode(
         offsets::REPEAT_COUNT,
         offsets::REPEAT_FLAG_BITS,
     )?;
-    let kind = byte_at(reader, offsets::KIND)?;
     let angle_radius_enabled = kind >= 3 && byte_at(reader, offsets::ANGLE_RADIUS_ENABLE)? != 0;
     let mut colour_attenuation = ColourAttenuation {
         source_flags: std::array::from_fn(|lane| payload[offsets::COLOUR_ATTENUATION_FLAGS + lane]),
@@ -926,11 +937,11 @@ pub fn decode(
             .u32(offsets::POOL_SIZE)
             .map_err(|error| invalid(error.to_string()))?,
         connection: byte_at(reader, offsets::CONNECTION)?,
-        renderer: byte_at(reader, offsets::RENDERER)?,
+        renderer,
         width: f32_at(reader, offsets::WIDTH)?,
         extend_line: f32_at(reader, offsets::EXTEND_LINE)?,
         tail_alpha_step: f32_at(reader, offsets::TAIL_ALPHA_STEP)?,
-        kind: byte_at(reader, offsets::KIND)?,
+        kind,
         light_enable: byte_at(reader, offsets::LIGHT_ENABLE)? != 0,
         light_rate: f32_at(reader, offsets::LIGHT_RATE)?,
         together: byte_at(reader, offsets::TOGETHER)? != 0,
@@ -979,25 +990,41 @@ pub fn decode(
         )?),
         colour_accel: vector_at(reader, offsets::COLOUR_ACCEL)?,
         rotation_mode,
-        rotation: [
-            f32_at(reader, offsets::ROTATION)?,
-            f32_at(reader, offsets::ROTATION_RANGE)?,
-        ],
+        rotation: if !texture_setters || byte_at(reader, offsets::ROTATION_MODE)? > 1 {
+            [0., 0.]
+        } else {
+            [
+                f32_at(reader, offsets::ROTATION)?,
+                f32_at(reader, offsets::ROTATION_RANGE)?,
+            ]
+        },
         rotation_speed_mode,
-        rotation_speed: [
-            f32_at(reader, offsets::ROTATION_SPEED)?,
-            f32_at(reader, offsets::ROTATION_SPEED_RANGE)?,
-        ],
+        rotation_speed: if !texture_setters || byte_at(reader, offsets::ROTATION_SPEED_MODE)? > 1 {
+            [0., 0.]
+        } else {
+            [
+                f32_at(reader, offsets::ROTATION_SPEED)?,
+                f32_at(reader, offsets::ROTATION_SPEED_RANGE)?,
+            ]
+        },
         scale_mode,
-        scale: [
-            f32_at(reader, offsets::SCALE)?,
-            f32_at(reader, offsets::SCALE_RANGE)?,
-        ],
+        scale: if !texture_setters {
+            [1., 0.]
+        } else {
+            [
+                f32_at(reader, offsets::SCALE)?,
+                f32_at(reader, offsets::SCALE_RANGE)?,
+            ]
+        },
         scale_speed_mode,
-        scale_speed: [
-            f32_at(reader, offsets::SCALE_SPEED)?,
-            f32_at(reader, offsets::SCALE_SPEED_RANGE)?,
-        ],
+        scale_speed: if !texture_setters {
+            [0., 0.]
+        } else {
+            [
+                f32_at(reader, offsets::SCALE_SPEED)?,
+                f32_at(reader, offsets::SCALE_SPEED_RANGE)?,
+            ]
+        },
         emitter_life_enabled: byte_at(reader, offsets::EMITTER_LIFE_ENABLE)? != 0,
         emitter_life: [
             f32_at(reader, offsets::EMITTER_LIFE)?,

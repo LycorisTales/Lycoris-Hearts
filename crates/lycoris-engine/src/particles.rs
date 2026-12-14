@@ -1490,7 +1490,13 @@ impl ParticleWorld {
             });
             return std::ops::ControlFlow::Break(());
         };
-        let spawned = spawn::finish_with_normal(
+        let owner = self.engines[engine_len]
+            .emitters
+            .first()
+            .and_then(|i| self.emitters.get(*i))
+            .unwrap_or(emitter);
+        let spawned = spawn::finish_for_pool(
+            spawn::PoolClass::of(&owner.parameters),
             parameters,
             &frame,
             local,

@@ -122,14 +122,39 @@ pub fn scale_draws(mode: RangeMode) -> u32 {
     }
 }
 
+/// Capabilities come from the receiving pool, including for shared emitters.
+#[derive(Clone, Copy)]
+pub(super) struct PoolClass {
+    pub renderer: u8,
+    pub motion: bool,
+    pub colour: bool,
+    pub orbit: bool,
+    pub texture: bool,
+}
+impl PoolClass {
+    pub fn of(p: &EmitterParameters) -> Self {
+        Self {
+            renderer: p.renderer,
+            motion: p.kind != 0,
+            colour: p.kind >= 2,
+            orbit: matches!(p.kind, 3 | 5 | 6),
+            texture: p.renderer >= 3 || p.kind == 6,
+        }
+    }
+}
+
 /// Total `FastRandom` draws one spawn of this emitter consumes, assuming the
 /// slot is claimed. A spawn that loses the slot consumes only the volume's.
 pub fn spawn_fast_draws(parameters: &EmitterParameters) -> u32 {
     let (fast, _) = volume_draws(parameters.volume, parameters.extent);
+    let class = PoolClass::of(parameters);
     fast + colour_draws(parameters.colour_mode)
-        + launch_draws(parameters.launch)
-        + acceleration_draws(parameters.acceleration)
-        + if parameters.angle_radius_enabled {
+        + if class.motion {
+            launch_draws(parameters.launch) + acceleration_draws(parameters.acceleration)
+        } else {
+            0
+        }
+        + if class.orbit && parameters.angle_radius_enabled {
             parameters
                 .orbit
                 .iter()
@@ -139,18 +164,26 @@ pub fn spawn_fast_draws(parameters: &EmitterParameters) -> u32 {
         } else {
             0
         }
-        + colour_draws(parameters.colour_speed_mode)
-        + scalar_draws(parameters.rotation_mode)
-        + scale_draws(parameters.scale_mode)
-        + u32::from(parameters.renderer == 5 && parameters.filter.size_mode == 1)
-        + scalar_draws(parameters.rotation_speed_mode)
-        + scale_draws(parameters.scale_speed_mode)
+        + if class.colour {
+            colour_draws(parameters.colour_speed_mode)
+        } else {
+            0
+        }
+        + if class.texture {
+            scalar_draws(parameters.rotation_mode)
+                + scale_draws(parameters.scale_mode)
+                + u32::from(parameters.renderer == 5 && parameters.filter.size_mode == 1)
+                + scalar_draws(parameters.rotation_speed_mode)
+                + scale_draws(parameters.scale_speed_mode)
+        } else {
+            0
+        }
 }
 
 /// Total Knuth draws one spawn consumes, assuming the slot is claimed.
 pub fn spawn_knuth_draws(parameters: &EmitterParameters) -> u32 {
     let (_, knuth) = volume_draws(parameters.volume, parameters.extent);
-    knuth + u32::from(parameters.record[1] != 0)
+    knuth + u32::from(PoolClass::of(parameters).texture && parameters.record[1] != 0)
 }
 
 fn axis(vector: Vector, index: usize) -> f32 {
@@ -742,6 +775,31 @@ pub fn finish_with_normal(
     random: &mut ParticleRandom<impl AsMut<crate::rng::EngineRandom>>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Spawned {
+    finish_for_pool(
+        PoolClass::of(parameters),
+        parameters,
+        frame,
+        local,
+        world,
+        normal,
+        overrides,
+        random,
+        diagnostics,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn finish_for_pool(
+    class: PoolClass,
+    parameters: &EmitterParameters,
+    frame: &BirthFrame,
+    local: Vector,
+    world: Vector,
+    normal: Option<Vector>,
+    overrides: &Overrides,
+    random: &mut ParticleRandom<impl AsMut<crate::rng::EngineRandom>>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Spawned {
     let mut colour = colour_block(
         parameters.colour_mode,
         parameters.colour,
@@ -767,7 +825,11 @@ pub fn finish_with_normal(
         }
     }
 
-    let mut local_velocity = launch_velocity(parameters, local, normal, random, diagnostics);
+    let mut local_velocity = if class.motion {
+        launch_velocity(parameters, local, normal, random, diagnostics)
+    } else {
+        [0.; 4]
+    };
 
     if let Some(offset) = overrides.velocity {
         for lane in 0..3 {
@@ -775,27 +837,32 @@ pub fn finish_with_normal(
         }
     }
 
-    let mut local_acceleration = match parameters.acceleration {
-        Acceleration::Constant => {
-            let base = parameters.accel_base;
-            [base[0], base[1], base[2], 0.0]
-        }
-        Acceleration::ConstantWithRange => {
-            let mut out = [0.0f32; 4];
-            for (lane, value) in out.iter_mut().take(3).enumerate() {
-                *value = random.ranged(parameters.accel_base[lane], parameters.accel_range[lane]);
+    let mut local_acceleration = if !class.motion {
+        [0.; 4]
+    } else {
+        match parameters.acceleration {
+            Acceleration::Constant => {
+                let base = parameters.accel_base;
+                [base[0], base[1], base[2], 0.0]
             }
-            out
-        }
+            Acceleration::ConstantWithRange => {
+                let mut out = [0.0f32; 4];
+                for (lane, value) in out.iter_mut().take(3).enumerate() {
+                    *value =
+                        random.ranged(parameters.accel_base[lane], parameters.accel_range[lane]);
+                }
+                out
+            }
 
-        Acceleration::Increase => {
-            let k = parameters.accel_increase;
-            [
-                local_velocity[0] * k,
-                local_velocity[1] * k,
-                local_velocity[2] * k,
-                0.0,
-            ]
+            Acceleration::Increase => {
+                let k = parameters.accel_increase;
+                [
+                    local_velocity[0] * k,
+                    local_velocity[1] * k,
+                    local_velocity[2] * k,
+                    0.0,
+                ]
+            }
         }
     };
 
@@ -805,7 +872,7 @@ pub fn finish_with_normal(
         }
     }
 
-    let orbit = if parameters.angle_radius_enabled {
+    let orbit = if class.orbit && parameters.angle_radius_enabled {
         match super::orbit::Orbit::birth_with_offsets(parameters, random, &overrides.orbit) {
             Ok(orbit) => Some(orbit),
             Err(_) => {
@@ -835,13 +902,17 @@ pub fn finish_with_normal(
         }
     }
 
-    let colour_speed = colour_block(
-        parameters.colour_speed_mode,
-        parameters.colour_speed,
-        parameters.colour_speed_range,
-        local,
-        random,
-    );
+    let colour_speed = if !class.colour {
+        [0.; 4]
+    } else {
+        colour_block(
+            parameters.colour_speed_mode,
+            parameters.colour_speed,
+            parameters.colour_speed_range,
+            local,
+            random,
+        )
+    };
     // Mode 1 multiplies the already sampled initial colour speed by the
     // authored coefficient in each lane, without RNG. Its scalar mul.s
     // truncates toward zero (map 404's alpha gives 0xC35D2F19).
@@ -854,27 +925,34 @@ pub fn finish_with_normal(
     };
 
     let [record_base, record_span, record_step] = parameters.record;
-    let record = if record_span == 0 {
+    let record = if !class.texture {
+        0
+    } else if record_span == 0 {
         i32::from(record_base)
     } else {
         let draw = random.knuth_modulo(u32::from(record_span) + 1);
         i32::from(record_base).wrapping_add((i64::from(record_step) * i64::from(draw)) as i32)
     };
     // 11..16: the texture parameter pairs, in the engine's order.
-    let theta = scalar_pair(parameters.rotation_mode, parameters.rotation, random);
-    let scale = scale_pair(parameters.scale_mode, parameters.scale, random);
-    // Between the scale and the angle speed.
-    let filter_size = if parameters.renderer == 5 {
-        filter_sprite_size(parameters.filter, random)
+    let (theta, scale, filter_size, theta_speed, scale_speed) = if class.texture {
+        let theta = scalar_pair(parameters.rotation_mode, parameters.rotation, random);
+        let scale = scale_pair(parameters.scale_mode, parameters.scale, random);
+        // Between the scale and the angle speed.
+        let filter_size = if parameters.renderer == 5 {
+            filter_sprite_size(parameters.filter, random)
+        } else {
+            None
+        };
+        let theta_speed = scalar_pair(
+            parameters.rotation_speed_mode,
+            parameters.rotation_speed,
+            random,
+        );
+        let scale_speed = scale_pair(parameters.scale_speed_mode, parameters.scale_speed, random);
+        (theta, scale, filter_size, theta_speed, scale_speed)
     } else {
-        None
+        (0., [0.; 2], None, 0., [0.; 2])
     };
-    let theta_speed = scalar_pair(
-        parameters.rotation_speed_mode,
-        parameters.rotation_speed,
-        random,
-    );
-    let scale_speed = scale_pair(parameters.scale_speed_mode, parameters.scale_speed, random);
     let emission = frame.emission(parameters);
     let mut velocity = math::rotate(local_velocity, &emission);
     if let Some(motion) = &overrides.motion {
@@ -889,7 +967,11 @@ pub fn finish_with_normal(
         position,
         orbit,
         colour,
-        velocity: math::rotate(velocity, &frame.engine_inverse),
+        velocity: if class.motion {
+            math::rotate(velocity, &frame.engine_inverse)
+        } else {
+            [0.; 4]
+        },
         acceleration: math::rotate(world_acceleration, &frame.engine_inverse),
         colour_speed,
         colour_accel,

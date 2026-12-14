@@ -705,6 +705,26 @@ fn attached_emitters_emit_in_creation_order_before_the_shared_integration() -> i
 // ---------------------------------------------------------------------------
 
 #[test]
+fn sprite_line_keeps_record_draw_but_skips_uninstalled_transform_ranges() -> io::Result<()> {
+    let p = point_emitter()
+        .byte(off::RENDERER, 4)
+        .byte(off::SCALE_SPEED_MODE, 1)
+        .byte(off::RECORD_SPAN, 2)
+        .decode()?;
+    let mut rng = ParticleRandom::new(0, 7);
+    spawn::finish(
+        &p,
+        &Default::default(),
+        [0.; 4],
+        [0.; 4],
+        &mut rng,
+        &mut Vec::new(),
+    );
+    assert_eq!(rng.take_counts(), DrawCounts { fast: 0, knuth: 1 });
+    Ok(())
+}
+
+#[test]
 fn one_tick_of_one_emitter_spends_the_stated_budget() -> io::Result<()> {
     // 120/s at 1/60 s is exactly two spawns per tick.
     let parameters = point_emitter()
@@ -713,6 +733,7 @@ fn one_tick_of_one_emitter_spends_the_stated_budget() -> io::Result<()> {
         .byte(off::LAUNCH_MODE, 1) // 3 LCG
         .byte(off::ACCEL_MODE, 2) // none
         .vector(off::EXTENT, [1.0, 1.0, 1.0, 0.0])
+        .byte(off::RENDERER, 3)
         .byte(off::RECORD_SPAN, 3) // one Knuth draw for the sprite record
         .float(off::RATE, 120.0)
         .float(off::RATE_PERCENT, 50.0) // one Knuth draw in the rate clock
