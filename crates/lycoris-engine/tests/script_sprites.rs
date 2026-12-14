@@ -21,8 +21,16 @@ fn session_dispatch_publishes_and_replays_the_sprite_animation() -> io::Result<(
     let mut session = start()?;
     session.record_inputs(true);
     let mut expected = String::new();
-    for _ in 0..61 {
+    // Creation follows the primitive pass. The first scheduled sample is
+    // time zero on update 2, then time 60 on update 62.
+    for tick in 1..=62 {
         expected = session.run()?.digest;
+        if tick <= 2 {
+            assert_eq!(
+                session.world().script_sprites.sprite(0, 1).unwrap().corners,
+                [0x00ff_ffff; 4]
+            );
+        }
     }
     assert_eq!(
         session
@@ -36,7 +44,7 @@ fn session_dispatch_publishes_and_replays_the_sprite_animation() -> io::Result<(
     assert_eq!(
         session
             .history()
-            .peek(lycoris_core::Tick(61))
+            .peek(lycoris_core::Tick(62))
             .ok_or_else(|| io::Error::other("sprite snapshot missing"))?
             .script_sprites
             .len(),
@@ -44,7 +52,7 @@ fn session_dispatch_publishes_and_replays_the_sprite_animation() -> io::Result<(
     );
     session.advance(80)?;
     let (session, digest) =
-        super::common::replay_to(start()?, &super::common::recorded(&mut session)?, 61)?;
+        super::common::replay_to(start()?, &super::common::recorded(&mut session)?, 62)?;
     assert_eq!(digest, expected);
     assert_eq!(
         session
@@ -102,13 +110,12 @@ fn alpha_move(delta: f32) -> DecodedCommand {
 }
 
 #[test]
-fn the_command_frame_publishes_alpha_zero_then_the_linear_move_reaches_gs_unity() -> io::Result<()>
-{
+fn first_primitive_pass_samples_zero_then_the_linear_move_reaches_gs_unity() -> io::Result<()> {
     let mut state = script_sprites::State::default();
     state.command(&white_sprite())?;
     state.command(&alpha_move(128.0))?;
 
-    // The global primitive manager samples time zero in the command frame.
+    // The first primitive pass after the command samples time zero.
     state.run(1.0)?;
     assert_eq!(
         state.sprite(0, 1).map(|sprite| sprite.corners[0]),

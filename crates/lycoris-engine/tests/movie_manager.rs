@@ -285,6 +285,9 @@ fn a_replay_restores_movie_state_and_digest() -> io::Result<()> {
 fn a_held_start_stops_the_movie_on_the_repeat_pulse() -> io::Result<()> {
     use lycoris_engine::pad::{Ps2PadState, START};
     let mut words = vec![0, 0];
+    // Place the edge before movie creation so the held state, not the
+    // initial edge itself, reaches the movie's first scheduled pass.
+    words.extend(command(0x0f, 0, &[]));
     words.extend(command(0x7c, 0, &[7, 0, 9]));
     // One wait per Run, past the fourteenth.
     for _ in 0..20 {
@@ -304,11 +307,12 @@ fn a_held_start_stops_the_movie_on_the_repeat_pulse() -> io::Result<()> {
         ..Ps2PadState::default()
     });
     session.run()?;
+    session.run()?;
     assert!(
         session.movie_state().state_4c,
         "the script started the movie"
     );
-    for run in 2..=13 {
+    for run in 3..=13 {
         session.run()?;
         assert!(
             session.movie_state().state_4c,
@@ -320,5 +324,36 @@ fn a_held_start_stops_the_movie_on_the_repeat_pulse() -> io::Result<()> {
         !session.movie_state().state_4c,
         "the first repeat pulse stops it"
     );
+    Ok(())
+}
+
+#[test]
+fn feedback_is_published_after_the_script_wait() -> io::Result<()> {
+    for kind in [
+        MovieFeedbackKind::Presented { frames: 3 },
+        MovieFeedbackKind::NaturalEnd,
+    ] {
+        let mut words = vec![0, 0];
+        words.extend(command(0x7c, 0, &[4, 0, 0]));
+        words.extend(command(3, 0, &[0x1000b]));
+        words.extend(command(0x0f, 0, &[]));
+        words.extend(command(0, 0, &[]));
+        let mut session = PlaybackSession::start(
+            prepared(1, 1, evd(&words)),
+            Box::new(Scripts::default()),
+            options(),
+        )?;
+        let req = session.run()?.movie.requests[0];
+        session.run()?;
+        session.submit_movie_feedback(MovieFeedback {
+            generation: req.generation,
+            serial: req.serial,
+            kind,
+        })?;
+        session.run()?;
+        assert_eq!(session.interpreter().opcode_counts()[15], 0);
+        session.run()?;
+        assert_eq!(session.interpreter().opcode_counts()[15], 1);
+    }
     Ok(())
 }

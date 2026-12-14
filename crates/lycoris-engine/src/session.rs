@@ -262,6 +262,7 @@ pub enum RunPhase {
     /// The scene's after-step tail: shared model development, including while
     /// paused.
     ModelResources,
+    Movie,
     /// The battle main task, after the scene's after-step managers at level 3.
     BattleMain,
     /// The game task, inserted directly after the scene's after-step at
@@ -326,6 +327,7 @@ impl RunPhase {
             | Self::Message
             | Self::Fade
             | Self::Sound
+            | Self::Movie
             | Self::ModelResources
             | Self::BattleMain
             | Self::FieldControl
@@ -351,6 +353,7 @@ impl RunPhase {
             self,
             Self::Sync
                 | Self::EquipmentEffects
+                | Self::Movie
                 | Self::ModelResources
                 | Self::Vibration
                 | Self::FormationPause
@@ -365,20 +368,21 @@ impl RunPhase {
 }
 
 /// The Run order, walked by index.
-pub const RUN_ORDER: [RunPhase; 25] = [
+pub const RUN_ORDER: [RunPhase; 26] = [
     RunPhase::Sync,
     RunPhase::BattleScene,
     RunPhase::EquipmentEffects,
+    RunPhase::PrimitiveAnimation,
     RunPhase::Script,
     // The camera samples the animated pose before character movement.
     RunPhase::ActorAnimation,
     RunPhase::Camera,
     RunPhase::Background,
     RunPhase::Actors,
-    RunPhase::PrimitiveAnimation,
     RunPhase::Message,
     RunPhase::Fade,
     RunPhase::Sound,
+    RunPhase::Movie,
     RunPhase::ModelResources,
     RunPhase::BattleMain,
     RunPhase::FieldControl,
@@ -4306,7 +4310,7 @@ impl PlaybackSession {
             world.advance_world_clock_gated(sync, &interpreter.flags);
             world.set_tick(interpreter.tick().saturating_add(1));
             world.begin_task_dispatch(self.assets.as_mut())?;
-            world.run_movie_boundary(sync, MovieInput::default(), None);
+            world.script_sprites.run(sync)?;
             {
                 let mut host = WorldHost {
                     world: &mut world,
@@ -4359,9 +4363,9 @@ impl PlaybackSession {
             world.run_actor_managers(self.assets.as_mut(), sync, &mut interpreter)?;
             drain_entry_setup_starts(&mut interpreter, &mut world, self.assets.as_mut())?;
             world.finish_camera_tasks(self.assets.as_mut(), sync);
-            world.script_sprites.run(sync)?;
             world.run_message_with_interpreter(self.assets.as_mut(), sync, &mut interpreter)?;
             world.run_battle_presentation_fade(sync, &mut interpreter.random)?;
+            world.run_movie_boundary(sync, MovieInput::default(), None);
             world.run_shared_model_resources(self.assets.as_mut())?;
             world.run_vibration(sync, interpreter.tick())?;
         }
@@ -5703,10 +5707,6 @@ impl PlaybackSession {
                     .run_battle_presentation_fade(sync, &mut self.interpreter.random)?;
             }
             RunPhase::ModelResources => {
-                if self.world.in_game_pause.holds_simulation() {
-                    self.world
-                        .poll_character_loads(self.assets.as_mut(), Some(&mut self.interpreter))?;
-                }
                 self.world
                     .run_shared_model_resources(self.assets.as_mut())?;
             }
@@ -5822,7 +5822,11 @@ impl PlaybackSession {
             )?,
             RunPhase::CharaDisp => self.world.run_chara_disp(&mut self.interpreter),
             RunPhase::BattleVisualTail => self.world.battle_myopia_cure_run()?,
-            RunPhase::Sync | RunPhase::Script | RunPhase::Sound | RunPhase::Publication => {}
+            RunPhase::Sync
+            | RunPhase::Script
+            | RunPhase::Sound
+            | RunPhase::Movie
+            | RunPhase::Publication => {}
         }
         Ok(())
     }
@@ -6210,6 +6214,8 @@ impl PlaybackSession {
         let mut recorded_native_save = false;
         let session_field = self.is_field();
         let mut simulation_held = false;
+        let mut movie_input = MovieInput::default();
+        let mut movie_feedback = None;
         // Host diagnostics only, like `LYCORIS_ANIMATION_PROBE`: read once,
         // bounded, never part of a Run's state, a report or a digest. The
         // value is a millisecond threshold; a phase slower than it names
@@ -6575,10 +6581,8 @@ impl PlaybackSession {
                     if let Some(id) = boundary.as_ref().and_then(|record| record.battle_capture) {
                         self.world.battle.presentation.capture_ready(id);
                     }
-                    // The movie/data-center tail is outside the pause test in the
-                    // game's scene handler; host completion remains live.
-                    let feedback = boundary.as_ref().and_then(|record| record.movie_feedback);
-                    self.world.run_movie_boundary(sync, input, feedback);
+                    movie_input = input;
+                    movie_feedback = boundary.as_ref().and_then(|record| record.movie_feedback);
                     self.world
                         .run_battle_task_watcher(self.assets.as_mut(), &mut self.interpreter)?;
                     self.world.begin_task_dispatch(self.assets.as_mut())?;
@@ -6693,6 +6697,18 @@ impl PlaybackSession {
                     // as it does outside a skip.
                     self.flush_event_skip_music();
                     self.run_native_bgm_sound(sync)?
+                }
+                RunPhase::Movie => {
+                    if self.world.in_game_pause.holds_simulation() {
+                        self.world.poll_character_loads(
+                            self.assets.as_mut(),
+                            Some(&mut self.interpreter),
+                        )?;
+                    }
+                    // Receipt was latched with input. Script waits above
+                    // observe the last completed movie-manager pass.
+                    self.world
+                        .run_movie_boundary(sync, movie_input, movie_feedback);
                 }
                 RunPhase::Publication => {
                     if let Some(reset_step) = self
