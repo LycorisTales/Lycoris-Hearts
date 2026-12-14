@@ -246,6 +246,47 @@ fn fractional_emission_rounds_each_update_before_spending_credit() -> io::Result
 }
 
 #[test]
+fn filtered_mesh_counts_only_eligible_records_before_selecting_a_vertex() -> io::Result<()> {
+    let params = point_emitter()
+        .byte(off::RANGE_MODE, 11)
+        .byte(0x1d4, 1)
+        .decode()?;
+    let mut mesh = MeshVolume {
+        records: (1..=3)
+            .map(|i| MeshVolumeRecord {
+                flags: 0,
+                positions: vec![[i as f32, 0., 0.]],
+                normals: vec![[0., 1., 0.]],
+            })
+            .collect(),
+        object: None,
+    };
+    let mut rng = ParticleRandom::new(0, 7);
+    let sample = |mesh: &MeshVolume, rng: &mut ParticleRandom| {
+        spawn::begin_with_mesh(
+            &params,
+            &Default::default(),
+            &Default::default(),
+            Some(mesh),
+            rng,
+            &mut Vec::new(),
+        )
+    };
+    assert!(matches!(
+        sample(&mesh, &mut rng),
+        spawn::SpawnOutcome::Abandoned(_)
+    ));
+    assert_eq!(rng.take_counts(), DrawCounts::default());
+    mesh.records[1].flags = 4;
+    let spawn::SpawnOutcome::Ready { local, .. } = sample(&mesh, &mut rng) else {
+        panic!("missing selected mesh")
+    };
+    assert_eq!(local[0], 2.);
+    assert_eq!(rng.take_counts(), DrawCounts { fast: 3, knuth: 1 });
+    Ok(())
+}
+
+#[test]
 fn a_full_normal_launch_pool_draws_only_its_volume_and_replays_the_same_state() -> io::Result<()> {
     use lycoris_engine::particles::{ParticleTreeEmitter, math::IDENTITY};
     let parameters = point_emitter()

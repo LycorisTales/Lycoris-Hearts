@@ -270,6 +270,7 @@ fn synthetic_emitter() -> EmitterParameters {
         follow_node: false,
         layer: 1,
         volume: Volume::Point,
+        flagged_mesh_only: false,
         angle_radius_enabled: false,
         rate: 60.0,
         rate_percent: 100.0,

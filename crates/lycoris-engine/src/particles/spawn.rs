@@ -314,14 +314,27 @@ fn mesh_volume_point(
         diagnostics.push(Diagnostic::MeshVolumeUnsupported);
         return None;
     };
-    let count = u32::try_from(mesh.records.len()).ok()?;
+    let mut eligible = mesh
+        .records
+        .iter()
+        .filter(|record| !parameters.flagged_mesh_only || record.flags & 4 != 0);
+    let count = u32::try_from(if parameters.flagged_mesh_only {
+        eligible.clone().count()
+    } else {
+        mesh.records.len()
+    })
+    .ok()?;
     if count == 0 {
         return None;
     }
     let record = usize::try_from(random.knuth_modulo(count.saturating_sub(1))).ok()?;
     let MeshVolumeRecord {
         positions, normals, ..
-    } = mesh.records.get(record)?;
+    } = if parameters.flagged_mesh_only {
+        eligible.nth(record)?
+    } else {
+        mesh.records.get(record)?
+    };
     if positions.is_empty() || positions.len() != normals.len() {
         return None;
     }

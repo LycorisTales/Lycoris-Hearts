@@ -603,6 +603,8 @@ pub struct EmitterParameters {
     pub follow_node: bool,
     pub layer: u8,
     pub volume: Volume,
+    #[serde(default)]
+    pub flagged_mesh_only: bool,
     pub angle_radius_enabled: bool,
     pub orbit: [super::orbit::Parameter; 6],
     pub rate: f32,
@@ -969,6 +971,7 @@ pub fn decode(
         follow_node: byte_at(reader, offsets::FOLLOW_NODE)? != 0,
         layer: byte_at(reader, offsets::LAYER)?,
         volume,
+        flagged_mesh_only: payload[0x1d4] != 0,
         angle_radius_enabled,
         orbit,
         rate: f32_at(reader, offsets::RATE)?,
