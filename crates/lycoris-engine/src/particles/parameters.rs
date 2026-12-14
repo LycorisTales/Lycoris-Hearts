@@ -657,6 +657,8 @@ pub struct EmitterParameters {
     /// constructing emitter supplies the deflectors for that pool.
     #[serde(default)]
     pub deflectors: Vec<super::deflector::Deflector>,
+    #[serde(default)]
+    pub winds: Vec<super::wind::Wind>,
 }
 
 fn f32_at(reader: Reader<'_>, at: usize) -> io::Result<f32> {
@@ -936,6 +938,7 @@ pub fn decode(
             [0x7a, 0x7b, 0x7c, 0x7d, 0x7e, 0x7f, 0x80],
         )?,
         deflectors: Vec::new(),
+        winds: Vec::new(),
         motion: EmitterMotion {
             offset: enabled_scale(offsets::MOTION_OFFSET_ENABLE, offsets::MOTION_OFFSET)?,
             spread: byte_at(reader, offsets::SPREAD_BIRTHS)? != 0,

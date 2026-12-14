@@ -9,6 +9,7 @@ pub mod random;
 pub mod spawn;
 pub mod step;
 pub mod tree;
+pub mod wind;
 
 use crate::camera_runtime::r5900 as fp;
 use crate::commands::request::EngineRequest;
@@ -1596,6 +1597,14 @@ impl ParticleWorld {
         if !self.engines[index].clip_out.admits_run(dt) {
             return;
         }
+        let engine = &self.engines[index];
+        let winds = engine
+            .emitters
+            .first()
+            .and_then(|&id| self.emitters.get(id))
+            .filter(|o| matches!(o.parameters.kind, 4 | 5))
+            .map(|o| wind::prepare(&o.parameters.winds, &engine.matrix))
+            .unwrap_or_default();
         // Advance connected trails in fixed steps. Emit and cull once,
         // then count visible particles on the last step.
         let engine = &self.engines[index];
@@ -1614,7 +1623,7 @@ impl ParticleWorld {
         };
         let elapsed = fp::mul(elapsed, engine.speed_rate);
         for pass in 1..=passes {
-            self.run_engine_step(index, elapsed, pass == passes, &contacts, random);
+            self.run_engine_step(index, elapsed, pass == passes, &contacts, &winds, random);
         }
     }
 
@@ -1624,6 +1633,7 @@ impl ParticleWorld {
         dt: f32,
         final_pass: bool,
         contacts: &[deflector::Contact],
+        winds: &[wind::Prepared],
         random: &mut ParticleRandom<&mut crate::rng::EngineRandom>,
     ) {
         self.engines[index].drawn_count = 0;
@@ -1676,6 +1686,14 @@ impl ParticleWorld {
                 .get(source)
                 .map_or(0.0, |emitter| emitter.parameters.tail_alpha_step);
             self.engines[index].pool.advance_trail(slot, alpha_step);
+            let pool = &mut self.engines[index].pool;
+            let stored = pool.acceleration[slot];
+            for provider in winds {
+                let force = provider.sample(pool.position[slot], random);
+                for (lane, extra) in pool.acceleration[slot][..3].iter_mut().zip(force) {
+                    *lane = fp::add(*lane, extra);
+                }
+            }
             // Rule 4 lives inside this call.
             let cause = step::step_motion(
                 &mut self.engines[index].pool,
@@ -1685,6 +1703,7 @@ impl ParticleWorld {
                 life,
                 life_param,
             );
+            self.engines[index].pool.acceleration[slot] = stored;
             {
                 // The moved head joins the extent before its death test.
                 let pool = &self.engines[index].pool;

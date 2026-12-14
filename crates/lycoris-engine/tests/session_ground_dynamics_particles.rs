@@ -237,6 +237,7 @@ fn synthetic_emitter() -> EmitterParameters {
     EmitterParameters {
         motion: Default::default(),
         deflectors: Vec::new(),
+        winds: Vec::new(),
         orbit: Default::default(),
         mesh_normal_push: 0.0,
         partner_node: -1,

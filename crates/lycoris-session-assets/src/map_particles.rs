@@ -66,6 +66,51 @@ fn transpose(matrix: &skin::MatrixRows) -> skin::MatrixRows {
 
 // Resolve indices within the current tree. The signed count and node array
 // follow the fixed portion of the particle record.
+fn bind_winds(
+    payload: &[u8],
+    tree: &ssf::Tree<'_>,
+    segments: &[chain::Segment<'_>],
+    tree_base: usize,
+    matrices: &[Option<NodeMatrices>],
+) -> io::Result<Vec<lycoris_engine::particles::wind::Wind>> {
+    use lycoris_formats::reader::Reader;
+    let mut winds = Vec::new();
+    if payload.get(0x69).copied().unwrap_or_default() == 0 {
+        return Ok(winds);
+    }
+    let reader = Reader::new(payload);
+    let count = reader.u16(0x242).map_err(io::Error::other)? as i16;
+    for i in 0..count.max(0) as usize {
+        let index = reader.u32(0x250 + 4 * i).map_err(io::Error::other)? as usize;
+        let Some(node) = tree.nodes.get(index) else {
+            continue;
+        };
+        if !matches!(node.node_type(), 13 | 17) {
+            continue;
+        }
+        let Some(segment) = node.referenced_segment(segments)? else {
+            continue;
+        };
+        let Some(matrix) = matrices[index] else {
+            continue;
+        };
+        let data = Reader::new(segments[segment].payload());
+        let value = |at| data.u32(at).map(f32::from_bits).map_err(io::Error::other);
+        winds.push(lycoris_engine::particles::wind::Wind {
+            node: tree_base + index,
+            world: transpose(&matrix.world),
+            base: [value(0)?, value(4)?, value(8)?, 0.],
+            range: [value(12)?, value(16)?, value(20)?, 0.],
+            radius: if node.node_type() == 17 {
+                Some(value(24)?)
+            } else {
+                None
+            },
+        });
+    }
+    Ok(winds)
+}
+
 fn bind_deflectors(
     tree_offset: usize,
     payload: &[u8],
@@ -371,7 +416,7 @@ pub(crate) fn prepare_animation_bytes(
                 flags: node.authored_render_flags()?,
                 root: node.category() == 3,
                 composes: transform::composes_hierarchy_matrix(node.category(), node.node_type())
-                    || matches!(node.node_type(), 10 | 11 | 29),
+                    || matches!(node.node_type(), 10 | 11 | 13 | 17 | 29),
             })
         })
         .collect::<io::Result<Vec<_>>>()?;
@@ -781,6 +826,7 @@ pub(crate) fn sample_with_camera(
                                 .iter()
                                 .filter_map(|d| d.wave.map(|w| (w.node, w.world))),
                         )
+                        .chain(entry.parameters.winds.iter().map(|w| (w.node, w.world)))
                         .map(|(node, world)| Ok(translated(world, under_root(node)?)))
                         .collect::<io::Result<Vec<_>>>()?,
                     engine: (!entry.parameters.together).then(|| {
@@ -941,6 +987,7 @@ fn deflector_frames(
                 .iter()
                 .filter_map(|d| d.wave.map(|w| (w.node, w.world))),
         )
+        .chain(entry.parameters.winds.iter().map(|w| (w.node, w.world)))
         .map(|(index, world)| {
             matrices
                 .get(index)
@@ -1120,7 +1167,7 @@ fn prepare_camera_hierarchy(
                 flags: node.authored_render_flags()?,
                 root: node.category() == 3,
                 composes: transform::composes_hierarchy_matrix(node.category(), node.node_type())
-                    || matches!(node.node_type(), 10 | 11 | 29),
+                    || matches!(node.node_type(), 10 | 11 | 13 | 17 | 29),
             });
             prepared.authored_scale.push(authored_scale);
         }
@@ -1204,7 +1251,7 @@ pub(crate) fn decode(
                 continue;
             }
             if !transform::composes_hierarchy_matrix(node.category(), node.node_type())
-                && !matches!(node.node_type(), 10 | 11)
+                && !matches!(node.node_type(), 10 | 11 | 13 | 17)
             {
                 continue;
             }
@@ -1247,6 +1294,13 @@ pub(crate) fn decode(
                         ))
                     },
                 )?;
+            parameters.winds = bind_winds(
+                emitter_segment.payload(),
+                &tree,
+                &segments,
+                tree_base,
+                &matrices,
+            )?;
             parameters.deflectors = bind_deflectors(
                 segment.offset,
                 emitter_segment.payload(),

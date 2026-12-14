@@ -78,14 +78,18 @@ impl ParticleFrame {
                 deflector.world = world;
             }
             let start = owner.parameters.deflectors.len();
+            let mut ancillary = self.deflectors.iter().skip(start);
             for (wave, &world) in owner
                 .parameters
                 .deflectors
                 .iter_mut()
                 .filter_map(|d| d.wave.as_mut())
-                .zip(self.deflectors.iter().skip(start))
+                .zip(&mut ancillary)
             {
                 wave.world = world;
+            }
+            for (wind, &world) in owner.parameters.winds.iter_mut().zip(ancillary) {
+                wind.world = world;
             }
         }
     }

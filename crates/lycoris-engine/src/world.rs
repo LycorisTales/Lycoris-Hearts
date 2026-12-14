@@ -17442,9 +17442,15 @@ impl World {
                     .map(|object| {
                         crate::particles::math::transpose(&skeleton.render_world(object.node))
                     });
-                if !node.parameters.deflectors.is_empty()
+                if (!node.parameters.deflectors.is_empty() || !node.parameters.winds.is_empty())
                     && let Some(runtime) = self.particles.emitters.get_mut(emitter)
                 {
+                    for w in &mut runtime.parameters.winds {
+                        if w.node < skeleton.nodes() {
+                            w.world =
+                                crate::particles::math::transpose(&skeleton.render_world(w.node));
+                        }
+                    }
                     for deflector in &mut runtime.parameters.deflectors {
                         if let Some(w) = &mut deflector.wave
                             && w.node < skeleton.nodes()
