@@ -274,6 +274,47 @@ pub(crate) fn sound_batch(
     value
 }
 
+#[test]
+fn music_preserves_empty_credits_across_lookahead_and_partial_reads() -> io::Result<()> {
+    let mut consumer = NativeBgmConsumer::new(1, 48_000)?;
+    let mut expected = Vec::new();
+    let mut serial = 0;
+    for credit in 1..=4 {
+        // Credits two and three share a held picture.
+        let tick = [1, 2, 2, 3][credit as usize - 1];
+        let mut batch = sound_batch(1, credit, tick, [credit as i16, 0], None);
+        if credit % 2 == 0 {
+            let mut pieces = Vec::new();
+            for frames in [300, 500] {
+                serial += 1;
+                let part = span(1, credit, tick, serial, frames);
+                expected.extend_from_slice(&part.pcm);
+                pieces.push(part);
+            }
+            batch.output = pieces.into();
+        } else {
+            expected.extend([[0, 0]; 800]);
+        }
+        assert_eq!(
+            consumer.apply(&batch)?.disposition,
+            BgmDeliveryDisposition::Accepted
+        );
+    }
+    let mut actual = Vec::new();
+    for frames in [799, 201, 800, 800, 600] {
+        assert!(consumer.render_ready(frames));
+        let mut primary = vec![0; frames * 2];
+        consumer.read_sound(&mut primary, Default::default(), None, None)?;
+        let mut music = vec![[99, 99]; frames];
+        consumer.read_into(0, &mut music);
+        actual.extend(music);
+    }
+    assert_eq!(actual, expected);
+    assert_eq!(consumer.consumed_source_frames(), 1600);
+    assert!(!consumer.render_ready(1));
+    Ok(())
+}
+
 // Rebind after an overrun: a newer connection resumes at the producer's cut,
 // the sound lane stays enabled and continues from that credit, and the
 // stalled connection's PCM and gap are gone.

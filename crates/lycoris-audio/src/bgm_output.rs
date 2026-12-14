@@ -114,6 +114,9 @@ pub struct BgmStagedBatchInspection {
 struct PendingSpan {
     span: BgmOutputSpan,
     offset: usize,
+    /// Earlier sound frames for which the service produced no music.
+    /// These occupy output time without advancing the source converter.
+    silent_prefix: usize,
 }
 
 /// Checkpointable physical BGM future. Immutable span bodies are shared.
@@ -208,7 +211,7 @@ impl NativeBgmConsumer {
     fn ready_frames(&self) -> usize {
         self.queue
             .iter()
-            .map(|pending| pending.span.pcm.len() - pending.offset)
+            .map(|pending| pending.silent_prefix + pending.span.pcm.len() - pending.offset)
             .sum()
     }
 
@@ -618,17 +621,27 @@ impl NativeBgmConsumer {
                 BgmDeliveryDisposition::DeliveryOverrun,
             ));
         }
-        self.queue.extend(
-            batch
-                .output
-                .iter()
-                .cloned()
-                .map(|span| PendingSpan { span, offset: 0 }),
-        );
-        self.retained_pcm_bytes += bytes;
+        // The sound queue includes inactive music intervals. Preserve the
+        // uncovered tail before the first span of this credit, even when
+        // several credits arrive ahead of playback or share a held tick.
+        let mut silent_prefix = if batch.sound_output.is_some() && !batch.output.is_empty() {
+            self.sound
+                .ready_frames()
+                .saturating_sub(self.ready_frames())
+        } else {
+            0
+        };
         if let Some(sound) = &batch.sound_output {
             self.sound.accept(sound)?;
         }
+        for span in batch.output.iter() {
+            self.queue.push_back(PendingSpan {
+                span: span.clone(),
+                offset: 0,
+                silent_prefix: std::mem::take(&mut silent_prefix),
+            });
+        }
+        self.retained_pcm_bytes += bytes;
         self.control = Some(batch.control.clone());
         // An empty, ordered credit is the sound service's actual inactive
         // interval (startup, stop or pause); do not infer it from EE bank flags.
@@ -673,15 +686,23 @@ impl NativeBgmConsumer {
             return 0;
         }
         let mut written = 0;
+        let mut music_frames = 0;
         while written < out.len() {
             let Some(pending) = self.queue.front_mut() else {
                 break;
             };
+            let skip = pending.silent_prefix.min(out.len() - written);
+            pending.silent_prefix -= skip;
+            written += skip;
+            if written == out.len() {
+                break;
+            }
             let report = self
                 .converter
                 .convert(&pending.span.pcm[pending.offset..], &mut out[written..]);
             pending.offset += report.input_frames;
             written += report.output_frames;
+            music_frames += report.output_frames;
             if pending.offset == pending.span.pcm.len() {
                 self.retained_pcm_bytes -= pending.span.pcm.len() * 4;
                 self.queue.pop_front();
@@ -689,7 +710,7 @@ impl NativeBgmConsumer {
                 break;
             }
         }
-        written
+        music_frames
     }
 
     pub(crate) fn inspection(&self) -> BgmConsumerInspection {
@@ -773,6 +794,7 @@ impl NativeBgmConsumer {
         for pending in &self.queue {
             pending.span.fold_digest(word);
             word(pending.offset as u32);
+            word(pending.silent_prefix as u32);
         }
         word(self.staged.len() as u32);
         word(self.staged_spans as u32);
