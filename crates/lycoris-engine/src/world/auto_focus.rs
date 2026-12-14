@@ -961,7 +961,7 @@ impl super::World {
     /// The camera manager's auto focus part, after its depth of field read of
     /// the focus distance, then the object's own run (task level 0x0E, after
     /// the manager's 8).
-    pub(super) fn run_auto_focus(&mut self, assets: &mut dyn super::EventAssets, sync: f32) {
+    pub(super) fn manage_auto_focus(&mut self) {
         let lens = self.camera_system.system.lens();
         let inputs = ManagerInputs {
             dof_3e0: lens.manager_3e0,
@@ -971,6 +971,21 @@ impl super::World {
         };
         let mut auto_focus = self.camera_system.system.auto_focus;
         let overflow = auto_focus.manage(inputs);
+        self.camera_system.system.auto_focus = auto_focus;
+        if overflow {
+            self.note_once(
+                "session.camera.autofocus_point_overflow",
+                format!(
+                    "the active camera asks auto focus for {} focus points; the game writes store objects past the auto focus object's five slots, this session reads five blocks",
+                    auto_focus.points
+                ),
+                None,
+            );
+        }
+    }
+
+    pub(crate) fn run_auto_focus(&mut self, assets: &mut dyn super::EventAssets, sync: f32) {
+        let mut auto_focus = self.camera_system.system.auto_focus;
         let written = if auto_focus.enabled {
             let projection = self
                 .camera_system
@@ -1013,16 +1028,6 @@ impl super::World {
             self.note_once(
                 "session.camera.autofocus_depth_partial",
                 "auto focus sets the focus distance from a Z readback; this session casts the focus pixels against the attached maps' and the drawn characters' meshes and the sprite and strip particle engines painted before the store (depth mask, face culling, alpha test, waves, fades, culling and visibility as the game draws them); morph targets, palette and texture animation, tail effects and one-pixel point and line particles are not in the query, and the store's place in the list-7 depth sort is not known".to_owned(),
-                None,
-            );
-        }
-        if overflow {
-            self.note_once(
-                "session.camera.autofocus_point_overflow",
-                format!(
-                    "the active camera asks auto focus for {} focus points; the game writes store objects past the auto focus object's five slots, this session reads five blocks",
-                    auto_focus.points
-                ),
                 None,
             );
         }

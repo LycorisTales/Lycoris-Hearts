@@ -83,21 +83,26 @@ fn the_run_order_is_explicit_and_publication_is_last() -> io::Result<()> {
             RunPhase::Sound,
             RunPhase::Movie,
             RunPhase::ModelResources,
+            RunPhase::CampTask,
             RunPhase::BattleMain,
             RunPhase::FieldControl,
-            RunPhase::Vibration,
             RunPhase::FormationPause,
             RunPhase::BattleVisuals,
-            RunPhase::CharacterTails,
+            RunPhase::DynamicsParticles,
+            RunPhase::CameraTasks,
             RunPhase::Projectors,
+            RunPhase::Vibration,
+            RunPhase::CharacterTails,
             RunPhase::ViewCulling,
+            RunPhase::SourceMatrices,
             RunPhase::Modifiers,
             RunPhase::CharaDisp,
             RunPhase::BattleVisualTail,
+            RunPhase::AutoFocus,
             RunPhase::Publication,
         ]
     );
-    assert_eq!(RUN_ORDER.len(), 26);
+    assert_eq!(RUN_ORDER.len(), 31);
     Ok(())
 }
 

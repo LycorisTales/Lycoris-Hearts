@@ -605,7 +605,10 @@ impl World {
 
     /// The listener capture runs every frame and hands its position and posture
     /// to the sound manager.
-    fn capture_sound_listener(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
+    pub(crate) fn capture_sound_listener(
+        &mut self,
+        assets: &mut dyn EventAssets,
+    ) -> io::Result<()> {
         let Some(mut capture) = self.audio.spatial.capture else {
             return Ok(());
         };
@@ -824,6 +827,13 @@ impl World {
     }
     pub fn update_spatial_audio(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
         self.capture_sound_listener(assets)?;
+        self.update_spatial_sources(assets)
+    }
+
+    pub(crate) fn update_spatial_sources(
+        &mut self,
+        assets: &mut dyn EventAssets,
+    ) -> io::Result<()> {
         for i in 0..self.audio.spatial.sources.len() {
             let Some(source) = self.audio.spatial.sources[i] else {
                 continue;

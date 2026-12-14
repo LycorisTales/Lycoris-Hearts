@@ -6528,7 +6528,22 @@ impl World {
             assets,
             sync,
             Some(interpreter),
-            &crate::animation_driver::ENGINE_STAGES[1..],
+            &crate::animation_driver::ENGINE_STAGES[1..7],
+            false,
+        )
+    }
+
+    pub(crate) fn run_late_simulation(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+        interpreter: &mut crate::interpreter::Interpreter,
+    ) -> io::Result<()> {
+        self.run_actor_stages(
+            assets,
+            sync,
+            Some(interpreter),
+            &crate::animation_driver::ENGINE_STAGES[7..],
             false,
         )
     }
@@ -11249,7 +11264,8 @@ impl World {
 
     pub fn run_camera(&mut self, assets: &mut dyn EventAssets, sync: f32) -> io::Result<()> {
         self.advance_camera(assets, sync, false)?;
-        self.finish_camera_tasks(assets, sync);
+        self.finish_camera_tasks(assets);
+        self.run_auto_focus(assets, sync);
         Ok(())
     }
 
@@ -11633,10 +11649,10 @@ impl World {
 
     // Late camera consumers need the updated background and actor transforms.
     // They never advance the camera or its capture timers a second time.
-    pub(crate) fn finish_camera_tasks(&mut self, assets: &mut dyn EventAssets, sync: f32) {
+    pub(crate) fn finish_camera_tasks(&mut self, assets: &mut dyn EventAssets) {
         self.refresh_camera_look(assets);
+        self.manage_auto_focus();
         self.run_lod_groups(assets);
-        self.run_auto_focus(assets, sync);
     }
 
     fn camera_fade_actor(&mut self, id: ActorId) {
@@ -14715,7 +14731,7 @@ impl World {
         random: &mut crate::rng::EngineRandom,
         event_values: &[u32; 256],
     ) -> io::Result<()> {
-        self.run_message_core(assets, sync, random, event_values, None)
+        self.run_message_core(assets, sync, random, event_values, None, false)
     }
 
     pub fn run_message_with_interpreter(
@@ -14724,6 +14740,16 @@ impl World {
         sync: f32,
         interpreter: &mut crate::interpreter::Interpreter,
     ) -> io::Result<()> {
+        self.run_message_pass(assets, sync, interpreter, false)
+    }
+
+    pub(crate) fn run_message_pass(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+        interpreter: &mut crate::interpreter::Interpreter,
+        full_scene: bool,
+    ) -> io::Result<()> {
         let warp_before = self
             .messages
             .windows
@@ -14731,7 +14757,14 @@ impl World {
             .map(|w| (w.opened_tick, w.result()));
         let mut random = interpreter.random.clone();
         let values = interpreter.values.global;
-        let result = self.run_message_core(assets, sync, &mut random, &values, Some(interpreter));
+        let result = self.run_message_core(
+            assets,
+            sync,
+            &mut random,
+            &values,
+            Some(interpreter),
+            full_scene,
+        );
         interpreter.random = random;
         if result.is_ok() {
             let valid = self.warp_preparation_owner.as_ref().is_some_and(|owner| {
@@ -14857,6 +14890,7 @@ impl World {
         random: &mut crate::rng::EngineRandom,
         event_values: &[u32; 256],
         mut interpreter: Option<&mut crate::interpreter::Interpreter>,
+        full_scene: bool,
     ) -> io::Result<()> {
         let auto = self.policy.message_auto_advance;
 
@@ -14984,6 +15018,9 @@ impl World {
         self.apply_bustup_set_positions(assets)?;
         self.fold_bustup_children(assets)?;
         self.apply_bustup_shadow_hides(assets)?;
+        if full_scene {
+            self.run_experience(assets, sync)?;
+        }
         // The select wait reads the hero's bust-up (mirror bit 0 and slot)
         // inside the text put, after that update.
         self.arm_balloon_mirror();

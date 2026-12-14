@@ -1650,6 +1650,12 @@ impl World {
     /// The caller applies the emitted environment/audio/script/window effects
     /// in this order. World owns task registration/residency and menu lifetime.
     pub fn advance_application_mode(&mut self, fade_running: bool) -> Vec<ModeEffect> {
+        let mut effects = self.advance_camp_exit(fade_running);
+        effects.extend(self.advance_scene_mode(fade_running));
+        effects
+    }
+
+    fn advance_camp_exit(&mut self, fade_running: bool) -> Vec<ModeEffect> {
         let mut prelude = Vec::new();
         if self.game_mode.stage == 3 {
             if self.game_mode.menu.request == Some(CampRequest::Exit) {
@@ -1674,6 +1680,13 @@ impl World {
                     }
                 }
             }
+        }
+        prelude
+    }
+
+    fn advance_scene_mode(&mut self, fade_running: bool) -> Vec<ModeEffect> {
+        let mut prelude = Vec::new();
+        if self.game_mode.stage == 3 {
             if !self.game_mode.menu.active
                 && self
                     .application
@@ -1801,13 +1814,10 @@ impl World {
         sync: f32,
     ) -> io::Result<Vec<ModeEffect>> {
         self.run_pause_watcher(sync);
-        self.run_application_mode_after_watcher(
-            interpreter,
-            pad,
-            directions,
-            fresh_directions,
-            sync,
-        )
+        let mut effects =
+            self.run_camp_task(interpreter, pad, directions, fresh_directions, sync)?;
+        effects.extend(self.run_scene_mode_change(interpreter)?);
+        Ok(effects)
     }
 
     /// The application watcher is outside the scene's pause branch.
@@ -1818,7 +1828,7 @@ impl World {
         }
     }
 
-    pub(crate) fn run_application_mode_after_watcher(
+    pub(crate) fn run_camp_task(
         &mut self,
         interpreter: &mut Interpreter,
         pad: Ps2PadState,
@@ -2461,7 +2471,24 @@ impl World {
             );
         }
         let fade_running = self.fade.get(0).is_some_and(|fade| fade.working() == 1);
-        let effects = self.advance_application_mode(fade_running);
+        let effects = self.advance_camp_exit(fade_running);
+        self.apply_mode_effects(interpreter, effects)
+    }
+
+    pub(crate) fn run_scene_mode_change(
+        &mut self,
+        interpreter: &mut Interpreter,
+    ) -> io::Result<Vec<ModeEffect>> {
+        let fade_running = self.fade.get(0).is_some_and(|fade| fade.working() == 1);
+        let effects = self.advance_scene_mode(fade_running);
+        self.apply_mode_effects(interpreter, effects)
+    }
+
+    fn apply_mode_effects(
+        &mut self,
+        interpreter: &mut Interpreter,
+        effects: Vec<ModeEffect>,
+    ) -> io::Result<Vec<ModeEffect>> {
         if self.game_mode.menu.active {
             self.game_mode
                 .menu

@@ -263,6 +263,11 @@ pub enum RunPhase {
     /// paused.
     ModelResources,
     Movie,
+    CampTask,
+    DynamicsParticles,
+    CameraTasks,
+    SourceMatrices,
+    AutoFocus,
     /// The battle main task, after the scene's after-step managers at level 3.
     BattleMain,
     /// The game task, inserted directly after the scene's after-step at
@@ -328,6 +333,10 @@ impl RunPhase {
             | Self::Fade
             | Self::Sound
             | Self::Movie
+            | Self::CampTask
+            | Self::CameraTasks
+            | Self::SourceMatrices
+            | Self::AutoFocus
             | Self::ModelResources
             | Self::BattleMain
             | Self::FieldControl
@@ -340,7 +349,9 @@ impl RunPhase {
             | Self::Modifiers
             | Self::CharaDisp
             | Self::BattleVisualTail => RunStage::ScriptWorld,
-            Self::ActorAnimation | Self::Actors => RunStage::AnimationDynamics,
+            Self::ActorAnimation | Self::Actors | Self::DynamicsParticles => {
+                RunStage::AnimationDynamics
+            }
             Self::Publication => RunStage::Publication,
         }
     }
@@ -360,6 +371,7 @@ impl RunPhase {
                 | Self::BattleVisuals
                 | Self::CharacterTails
                 | Self::ViewCulling
+                | Self::SourceMatrices
                 | Self::CharaDisp
                 | Self::BattleVisualTail
                 | Self::Publication
@@ -368,13 +380,12 @@ impl RunPhase {
 }
 
 /// The Run order, walked by index.
-pub const RUN_ORDER: [RunPhase; 26] = [
+pub const RUN_ORDER: [RunPhase; 31] = [
     RunPhase::Sync,
     RunPhase::BattleScene,
     RunPhase::EquipmentEffects,
     RunPhase::PrimitiveAnimation,
     RunPhase::Script,
-    // The camera samples the animated pose before character movement.
     RunPhase::ActorAnimation,
     RunPhase::Camera,
     RunPhase::Background,
@@ -384,17 +395,22 @@ pub const RUN_ORDER: [RunPhase; 26] = [
     RunPhase::Sound,
     RunPhase::Movie,
     RunPhase::ModelResources,
+    RunPhase::CampTask,
     RunPhase::BattleMain,
     RunPhase::FieldControl,
-    RunPhase::Vibration,
     RunPhase::FormationPause,
     RunPhase::BattleVisuals,
-    RunPhase::CharacterTails,
+    RunPhase::DynamicsParticles,
+    RunPhase::CameraTasks,
     RunPhase::Projectors,
+    RunPhase::Vibration,
+    RunPhase::CharacterTails,
     RunPhase::ViewCulling,
+    RunPhase::SourceMatrices,
     RunPhase::Modifiers,
     RunPhase::CharaDisp,
     RunPhase::BattleVisualTail,
+    RunPhase::AutoFocus,
     RunPhase::Publication,
 ];
 
@@ -4362,11 +4378,13 @@ impl PlaybackSession {
             drain_entry_setup_starts(&mut interpreter, &mut world, self.assets.as_mut())?;
             world.run_actor_managers(self.assets.as_mut(), sync, &mut interpreter)?;
             drain_entry_setup_starts(&mut interpreter, &mut world, self.assets.as_mut())?;
-            world.finish_camera_tasks(self.assets.as_mut(), sync);
-            world.run_message_with_interpreter(self.assets.as_mut(), sync, &mut interpreter)?;
+            world.run_message_pass(self.assets.as_mut(), sync, &mut interpreter, true)?;
             world.run_battle_presentation_fade(sync, &mut interpreter.random)?;
             world.run_movie_boundary(sync, MovieInput::default(), None);
             world.run_shared_model_resources(self.assets.as_mut())?;
+            world.run_late_simulation(self.assets.as_mut(), sync, &mut interpreter)?;
+            world.finish_camera_tasks(self.assets.as_mut());
+            world.run_auto_focus(self.assets.as_mut(), sync);
             world.run_vibration(sync, interpreter.tick())?;
         }
         Ok(EntryVisibilityReconstruction::Refused(
@@ -5665,13 +5683,23 @@ impl PlaybackSession {
                 // Collision's immediate map starts precede the game task's pad
                 // control.
                 self.drain_pending_script_starts()?;
-                let Self { world, assets, .. } = self;
-                if !world.time_transition_camera_halted() {
-                    world.finish_camera_tasks(assets.as_mut(), sync);
+            }
+            RunPhase::DynamicsParticles => {
+                self.world
+                    .run_late_simulation(self.assets.as_mut(), sync, &mut self.interpreter)?
+            }
+            RunPhase::CameraTasks => {
+                if !self.world.time_transition_camera_halted() {
+                    self.world.finish_camera_tasks(self.assets.as_mut());
                 }
                 #[cfg(feature = "step2-debug")]
-                world.publish_debug_camera_output(sync)?;
-                world.update_spatial_audio(assets.as_mut())?;
+                self.world.publish_debug_camera_output(sync)?;
+            }
+            RunPhase::SourceMatrices => self.world.update_spatial_sources(self.assets.as_mut())?,
+            RunPhase::AutoFocus => {
+                if !self.world.time_transition_camera_halted() {
+                    self.world.run_auto_focus(self.assets.as_mut(), sync);
+                }
             }
             RunPhase::PrimitiveAnimation => {
                 self.world.script_sprites.run(sync)?;
@@ -5684,7 +5712,6 @@ impl PlaybackSession {
                     interpreter,
                     ..
                 } = self;
-                world.run_message_with_interpreter(assets.as_mut(), sync, interpreter)?;
                 world.run_battle_countdown_window(assets.as_mut(), interpreter)?;
                 world.run_battle_tactics_window(
                     assets.as_mut(),
@@ -5700,7 +5727,7 @@ impl PlaybackSession {
                 )?;
                 world.run_battle_presentation_windows_with_assets(assets.as_mut(), sync)?;
 
-                world.run_experience(assets.as_mut(), sync)?;
+                world.run_message_pass(assets.as_mut(), sync, interpreter, true)?;
             }
             RunPhase::Fade => {
                 self.world
@@ -5823,6 +5850,7 @@ impl PlaybackSession {
             RunPhase::CharaDisp => self.world.run_chara_disp(&mut self.interpreter),
             RunPhase::BattleVisualTail => self.world.battle_myopia_cure_run()?,
             RunPhase::Sync
+            | RunPhase::CampTask
             | RunPhase::Script
             | RunPhase::Sound
             | RunPhase::Movie
@@ -6214,6 +6242,8 @@ impl PlaybackSession {
         let mut recorded_native_save = false;
         let session_field = self.is_field();
         let mut simulation_held = false;
+        let mut camp_window_directions = 0u16;
+        let mut camp_window_edges = 0u16;
         let mut movie_input = MovieInput::default();
         let mut movie_feedback = None;
         // Host diagnostics only, like `LYCORIS_ANIMATION_PROBE`: read once,
@@ -6464,8 +6494,7 @@ impl PlaybackSession {
                     let mut input = boundary
                         .as_ref()
                         .map_or_else(MovieInput::default, |record| record.movie_input);
-                    let mut camp_window_directions = 0u16;
-                    let mut camp_window_edges = 0u16;
+
                     if let Some(pad) = boundary.as_ref().and_then(|record| record.pad) {
                         self.held_pad = Some((pad, boundary_tick));
                     }
@@ -6613,41 +6642,42 @@ impl PlaybackSession {
                             )?;
                         }
                     } else {
-                        self.world.fill_camp_technique_costs(self.assets.as_mut())?;
-                        self.world.fill_map_camp_points(self.assets.as_mut())?;
-                        self.world.load_camp_book(self.assets.as_mut())?;
-                        self.world.prepare_camp_equipment_return_with_scripts(
-                            self.assets.as_mut(),
-                            Some(&mut self.interpreter),
-                        )?;
-                        self.world.run_application_mode_after_watcher(
-                            &mut self.interpreter,
-                            self.field_pad,
-                            camp_window_directions,
-                            camp_window_edges,
-                            sync,
-                        )?;
-                        self.world.battle_flush_camp_item_use(
-                            self.assets.as_mut(),
-                            &mut self.interpreter,
-                        )?;
-                        if let Some(seed) = self.world.session_seed.as_mut() {
+                        self.world.run_scene_mode_change(&mut self.interpreter)?;
+                    }
+                }
+                RunPhase::CampTask => {
+                    self.world.fill_camp_technique_costs(self.assets.as_mut())?;
+                    self.world.fill_map_camp_points(self.assets.as_mut())?;
+                    self.world.load_camp_book(self.assets.as_mut())?;
+                    self.world.prepare_camp_equipment_return_with_scripts(
+                        self.assets.as_mut(),
+                        Some(&mut self.interpreter),
+                    )?;
+                    self.world.run_camp_task(
+                        &mut self.interpreter,
+                        self.field_pad,
+                        camp_window_directions,
+                        camp_window_edges,
+                        sync,
+                    )?;
+                    self.world
+                        .battle_flush_camp_item_use(self.assets.as_mut(), &mut self.interpreter)?;
+                    if let Some(seed) = self.world.session_seed.as_mut() {
+                        seed.state
+                            .set_hero_speed_setting(self.interpreter.values.global[52] as i32);
+                        for flag in crate::world::special_effects::field_effect_flags() {
                             seed.state
-                                .set_hero_speed_setting(self.interpreter.values.global[52] as i32);
-                            for flag in crate::world::special_effects::field_effect_flags() {
-                                seed.state
-                                    .set_config_event_flag(flag, self.interpreter.flags.get(flag));
-                            }
+                                .set_config_event_flag(flag, self.interpreter.flags.get(flag));
                         }
-                        self.world.commit_camp_equipment_with_scripts(
-                            self.assets.as_mut(),
-                            Some(&mut self.interpreter),
-                        )?;
-                        if let Some(seed) = self.world.session_seed.as_ref() {
-                            self.interpreter.values.global[52] = seed.state.global_values[52];
-                            for flag in crate::world::special_effects::field_effect_flags() {
-                                self.interpreter.flags.set(flag, seed.state.flags.get(flag));
-                            }
+                    }
+                    self.world.commit_camp_equipment_with_scripts(
+                        self.assets.as_mut(),
+                        Some(&mut self.interpreter),
+                    )?;
+                    if let Some(seed) = self.world.session_seed.as_ref() {
+                        self.interpreter.values.global[52] = seed.state.global_values[52];
+                        for flag in crate::world::special_effects::field_effect_flags() {
+                            self.interpreter.flags.set(flag, seed.state.flags.get(flag));
                         }
                     }
                 }
@@ -6696,6 +6726,7 @@ impl PlaybackSession {
                     // The music owner takes this Run's requests in this Run,
                     // as it does outside a skip.
                     self.flush_event_skip_music();
+                    self.world.capture_sound_listener(self.assets.as_mut())?;
                     self.run_native_bgm_sound(sync)?
                 }
                 RunPhase::Movie => {
