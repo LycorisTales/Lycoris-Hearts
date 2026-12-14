@@ -2038,7 +2038,7 @@ impl Game {
             } else {
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.subsec_nanos())
+                    .map_or(0, |d| lycoris_engine::rng::boot_seed(d.subsec_nanos()))
             },
             fast_seed: self.smoke_field.then_some(0),
             current_character: 1,

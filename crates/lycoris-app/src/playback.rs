@@ -262,12 +262,6 @@ fn playback_policy(request: &PlayRequest, fast_seed: u32) -> PlaybackPolicy {
     }
 }
 
-fn startup_random(seed: u32, explicit_fast: Option<u32>) -> (EngineRandom, u32) {
-    let mut random = EngineRandom::from_seed(seed);
-    let startup_fast = random.draw();
-    (random, explicit_fast.unwrap_or(startup_fast))
-}
-
 /// Build a prepared event and start a session, on the thread that will own it.
 ///
 /// Discovery walks the entry script and every nested start it can resolve
@@ -556,7 +550,8 @@ pub fn start_session_with_preparation(
             .collect(),
     };
 
-    let (random, fast_seed) = startup_random(request.seed, request.fast_seed);
+    let (random, fast_seed) =
+        EngineRandom::startup(request.seed, request.fast_seed, build != GameBuild::Debug);
     let mut launch_flags = EventFlags::from_words([0; 256]);
 
     if let Some(flags) = request.title_resume_flags {

@@ -642,6 +642,8 @@ pub struct SessionCheckpoint {
     /// a replay draws the identical sequence.
     #[serde_as(as = "([_; TABLE_WORDS], _)")]
     pub rng: ([u32; TABLE_WORDS], u32),
+    #[serde(default)]
+    pub vector_random: u32,
     pub world: WorldState,
     /// The digest of the snapshot published at this tick.
     pub digest: String,
@@ -672,6 +674,7 @@ impl SessionCheckpoint {
             flags: interpreter.flags.clone(),
             values: interpreter.values.global,
             rng: interpreter.random.state(),
+            vector_random: interpreter.random.vector_state(),
             world: world_state,
             digest: digest.to_owned(),
             bytes,
@@ -689,7 +692,9 @@ impl SessionCheckpoint {
         interpreter.restore_slots(self.slots.clone())?;
         interpreter.flags = self.flags.clone();
         interpreter.values.global = self.values;
-        interpreter.random = EngineRandom::from_state(self.rng.0, self.rng.1)?;
+        let mut random = EngineRandom::from_state(self.rng.0, self.rng.1)?;
+        random.restore_vector(self.vector_random)?;
+        interpreter.random = random;
         interpreter.set_tick(self.tick);
         self.world.restore(world)?;
         world.set_tick(self.tick);

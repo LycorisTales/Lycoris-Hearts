@@ -21,9 +21,46 @@ pub struct EngineRandom {
     #[serde_as(as = "[_; TABLE_WORDS]")]
     table: [u32; TABLE_WORDS],
     position: u32,
+    /// Separate 23-bit vector register. Only initialization spends a
+    /// subtractive-table word.
+    #[serde(default)]
+    vector: u32,
 }
 
 impl EngineRandom {
+    /// The input seed is the deterministic application entry boundary.
+    /// The boot-time storage waits have already ended at this point.
+    pub fn startup(seed: u32, explicit_fast: Option<u32>, advance_fast: bool) -> (Self, u32) {
+        let mut table = Self::from_seed(seed);
+        let mut fast = crate::particles::random::FastRandom::from_seed(table.draw());
+        if advance_fast {
+            fast.next_bits();
+        }
+        table.vector = table.draw() & 0x7f_ffff;
+        (table, explicit_fast.unwrap_or(fast.seed()))
+    }
+
+    pub fn vector_state(&self) -> u32 {
+        self.vector
+    }
+
+    pub(crate) fn restore_vector(&mut self, word: u32) -> io::Result<()> {
+        if word > 0x7f_ffff {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "vector random mantissa out of range",
+            ));
+        }
+        self.vector = word;
+        Ok(())
+    }
+
+    pub fn vector_unit(&mut self) -> f32 {
+        let feedback = ((self.vector >> 4) ^ (self.vector >> 22)) & 1;
+        self.vector = ((self.vector << 1) | feedback) & 0x7f_ffff;
+        f32::from_bits(0x3f80_0000 | self.vector) - 1.
+    }
+
     pub fn from_seed(seed: u32) -> Self {
         let mut table = [0u32; TABLE_WORDS];
         table[55] = seed;
@@ -42,6 +79,7 @@ impl EngineRandom {
         let mut random = Self {
             table,
             position: INITIAL_POSITION,
+            vector: 0,
         };
         for _ in 0..3 {
             random.shuffle();
@@ -60,7 +98,11 @@ impl EngineRandom {
                 format!("gnRandPos {position} is outside the engine's 1..=55 range"),
             ));
         }
-        Ok(Self { table, position })
+        Ok(Self {
+            table,
+            position,
+            vector: 0,
+        })
     }
 
     /// The exact pair a checkpoint stores.

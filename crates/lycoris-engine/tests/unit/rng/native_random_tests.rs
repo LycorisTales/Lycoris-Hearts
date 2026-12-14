@@ -2,6 +2,20 @@ use super::EngineRandom;
 use std::io;
 
 #[test]
+fn startup_assigns_two_table_words_and_keeps_vector_draws_independent() {
+    let (mut random, fast) = EngineRandom::startup(17, None, true);
+    assert_eq!(fast, 0x0115_145b);
+    assert_eq!(random.vector_state(), 0x0044_5d76);
+    assert_eq!(random.state().1, 2);
+    let (other, explicit) = EngineRandom::startup(17, Some(12), false);
+    assert_eq!(explicit, 12);
+    assert_eq!(random, other);
+    let _ = random.vector_unit();
+    assert_eq!(random.vector_state(), 0x0008_baec);
+    assert_eq!(random.draw(), 0xcf0e_d26b);
+}
+
+#[test]
 fn float_draw_advances_the_integer_table_with_an_unsigned_conversion() -> io::Result<()> {
     let mut table = [0; super::TABLE_WORDS];
     table[2] = 1;
