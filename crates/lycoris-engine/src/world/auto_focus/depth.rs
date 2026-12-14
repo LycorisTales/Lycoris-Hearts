@@ -593,8 +593,7 @@ impl DepthModel {
         let after_store = fps::transparency_header(segment).is_ok_and(|header| {
             header.flags_54 & 1 != 0 || (header.field_04 != 0 && matches!(header.kind_3c, 5 | 6))
         });
-        let screen_locked = read_u16(node.data, 0, 2).is_some_and(|offset| offset >= 0x90)
-            && read_u32(node.data, 0, 0x8c) == Some(1);
+        let screen_locked = node.uses_specified_camera();
         let (authored_centre, authored_radius) = match (
             fps::bounding_center(segment),
             fps::shadow_probe_y_offset(segment),

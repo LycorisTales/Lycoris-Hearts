@@ -3861,7 +3861,11 @@ impl Picture {
                 object_colour_rates: &actor.object_colour_rates,
                 object_rates_complete: true,
                 node_visibility: &actor.node_visibility,
-                specified_camera: true,
+                specified_camera: snapshot
+                    .actors
+                    .iter()
+                    .find(|entry| entry.id == actor.actor)
+                    .is_some_and(|entry| entry.clone_of.is_none() || entry.bustup_camera.is_some()),
             });
         }
         if candidates.is_empty() && snapshot.tails.is_empty() {

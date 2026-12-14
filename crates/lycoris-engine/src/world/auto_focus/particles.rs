@@ -544,7 +544,7 @@ impl crate::world::World {
             let Some(actor) = self.actors.get(owner.actor) else {
                 continue;
             };
-            if !actor.render.drawn(actor.data_attached) || actor.render.clip_out {
+            if !actor.render.drawn(actor.data_attached) {
                 continue;
             }
             let bindings = owner
@@ -563,7 +563,7 @@ impl crate::world::World {
                 pack,
                 bindings,
                 actor: Some(actor),
-                specified_camera: actor.specified_camera.is_some(),
+                specified_camera: actor.clone_of.is_none() || actor.specified_camera.is_some(),
             });
         }
         owners

@@ -830,11 +830,7 @@ impl super::World {
         let drawn: Vec<crate::actors::ActorId> = self
             .actors
             .iter()
-            .filter(|actor| {
-                actor.render.drawn(actor.data_attached)
-                    && !actor.render.clip_out
-                    && actor.file.is_some()
-            })
+            .filter(|actor| actor.render.drawn(actor.data_attached) && actor.file.is_some())
             .map(|actor| actor.id)
             .collect();
         if drawn.is_empty() {
@@ -881,7 +877,7 @@ impl super::World {
             let Some(actor) = self.actors.get(id) else {
                 continue;
             };
-            let specified_camera = actor.specified_camera.is_some();
+            let specified_camera = actor.clone_of.is_none() || actor.specified_camera.is_some();
             let waves = self.actors.wave_rows(id);
             // Per mesh: culled by the last frustum/occlusion culling (the
             // clip-out list's bits), and VU 0x0F.y from the object's
@@ -891,9 +887,9 @@ impl super::World {
                 .iter()
                 .map(|mesh| {
                     let culled = actor.clip_out_list.as_ref().is_some_and(|list| {
-                        list.meshes
-                            .iter()
-                            .any(|listed| listed.node == mesh.node && listed.culled)
+                        list.meshes.iter().any(|listed| {
+                            listed.node == mesh.node && (listed.hidden || listed.culled)
+                        })
                     });
                     let alpha = character_mesh_alpha(actor, mesh);
                     (culled, alpha < 1.0 && !mesh.spf_keeps_depth)
