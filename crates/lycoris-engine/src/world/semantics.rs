@@ -3867,6 +3867,9 @@ impl World {
             Call::EventLeaveEnterAll { .. } => {
                 let mut manager = std::mem::take(&mut self.event_leave);
                 manager.enter_all(&mut self.actors);
+                if let Some(scripts) = interpreter.as_deref_mut() {
+                    manager.apply_pauses(&self.actors, scripts);
+                }
                 self.event_leave = manager;
                 Ok(true)
             }

@@ -5756,6 +5756,8 @@ impl PlaybackSession {
                         world.run_hero_speed_smoke(sync, interpreter)?;
                         world.refresh_person_script_ownership(interpreter);
                         crate::person::run(world, assets.as_mut(), interpreter)?;
+                        world.run_event_leave_field(interpreter.flags.get(0));
+                        world.event_leave.apply_pauses(&world.actors, interpreter);
                         world.sync_session_seed(&interpreter.flags, interpreter.values.global);
                     }
                     if (session_field || world.field_active)
@@ -6716,10 +6718,6 @@ impl PlaybackSession {
                     }
                     publication_probe = PublicationPhaseProbe::start(self.interpreter.tick());
 
-                    if !simulation_held && self.world.field_active && !self.world.battle.active() {
-                        self.world
-                            .run_event_leave_field(self.interpreter.flags.get(0));
-                    }
                     if let Some(probe) = &mut publication_probe {
                         probe.mark(0);
                     }

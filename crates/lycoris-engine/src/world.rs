@@ -86,7 +86,7 @@ pub mod card_cursor_layout;
 pub mod chara_put_groups;
 mod character_engine_flags;
 mod character_halt;
-mod clip_out;
+pub(crate) mod clip_out;
 pub mod clock;
 mod conditions;
 #[cfg(feature = "step2-debug")]
@@ -6546,9 +6546,6 @@ impl World {
     ) -> io::Result<()> {
         if character_setup {
             self.complete_ready_model_reads();
-            let mut event_leave = std::mem::take(&mut self.event_leave);
-            event_leave.character_run(&mut self.actors, sync);
-            self.event_leave = event_leave;
         }
         // Script/message face controls can draw while handling a command. Hand
         // that resulting global word to the actor tasks before their ordered
@@ -7103,13 +7100,6 @@ impl World {
                     continue;
                 };
                 auto_rate_colour::run(actor, sync, self.tick)?;
-                // Billboard compensation's rates belong to the billboard
-                // manager's auto-rate manager, whose priority 0x6000B000
-                // carries the clip-out bit.
-                if !clipped {
-                    let root_rotation = actor.world_quaternion();
-                    actor.billboards.compensate(root_rotation);
-                }
                 self.move_stage_selected(assets, sync, Some(id))?;
                 self.rotation_capture_stage(assets, Some(id))?;
                 self.rotate_stage_selected(sync, Some(id));
@@ -7185,6 +7175,16 @@ impl World {
                     && let Some(actor) = self.actors.get_mut(id)
                 {
                     stairs_check::character_run(actor)?;
+                }
+                self.event_leave.character_run(&mut self.actors, id);
+                if let Some(scripts) = interpreter.as_deref_mut() {
+                    self.event_leave.apply_pauses(&self.actors, scripts);
+                }
+                if !clipped {
+                    self.camera_fade_actor(id);
+                    if let Some(actor) = self.actors.get_mut(id) {
+                        actor.billboards.compensate(actor.world_quaternion());
+                    }
                 }
             }
             // Every character has run, or none did: the selectable landscape
@@ -11637,73 +11637,67 @@ impl World {
         self.refresh_camera_look(assets);
         self.run_lod_groups(assets);
         self.run_auto_focus(assets, sync);
-        self.camera_fade_stage(sync);
     }
 
-    fn camera_fade_stage(&mut self, _sync: f32) {
+    fn camera_fade_actor(&mut self, id: ActorId) {
         let Some(frame) = self.camera_system.frame else {
             return;
         };
-        self.stage_ids.clear();
-        self.stage_ids
-            .extend(self.actors.iter().map(|actor| actor.id));
-        for index in 0..self.stage_ids.len() {
-            let id = self.stage_ids[index];
-            let Some(actor) = self.actors.get_mut(id) else {
-                continue;
-            };
+        let Some(actor) = self.actors.get_mut(id) else {
+            return;
+        };
 
-            if actor.auto_rate.transparency_is_working(2) {
-                actor.camera_fade.value = actor.auto_rate.transparency(2);
-                continue;
-            }
+        if actor.auto_rate.transparency_is_working(2) {
             actor.camera_fade.value = actor.auto_rate.transparency(2);
-            // The character manager runs a character only when it satisfies
-            // the 0x7000_A000 priority mask: data attached and drawn (display
-            // bit 0 clear), not clipped out (display bit 5) unless it has a
-            // clone chain, and not halted. A no-render or clipped-out actor is
-            // never tested against the camera, so a camera passing through it
-            // starts no fade, and its instant bit stays pending.
-            if !actor.display_manager_runs()
-                || actor.clip_out_skips_managers()
-                || matches!(
-                    actor.attachment,
-                    Some(crate::placement::Attachment::CharacterBone { .. })
-                )
-            {
-                continue;
-            }
-            let Some(walk) = actor.camera_walk else {
+            return;
+        }
+        actor.camera_fade.value = actor.auto_rate.transparency(2);
+        // The character manager runs a character only when it satisfies
+        // the 0x7000_A000 priority mask: data attached and drawn (display
+        // bit 0 clear), not clipped out (display bit 5) unless it has a
+        // clone chain, and not halted. A no-render or clipped-out actor is
+        // never tested against the camera, so a camera passing through it
+        // starts no fade, and its instant bit stays pending.
+        if actor.clone_of.is_some()
+            || !actor.display_manager_runs()
+            || actor.clip_out_skips_managers()
+            || matches!(
+                actor.attachment,
+                Some(crate::placement::Attachment::CharacterBone { .. })
+            )
+        {
+            return;
+        }
+        let Some(walk) = actor.camera_walk else {
+            return;
+        };
+        let hidden = crate::character_display::camera_intersects(
+            walk,
+            actor.placement.position.as_array(),
+            actor.placement.posture.yaw,
+            frame.eye,
+            false,
+        );
+
+        let instant = crate::character_display::take_instant(
+            &mut self.camera_display_instant,
+            usize::from(id.index),
+        );
+        let target = if hidden { 0.0 } else { 1.0 };
+        let duration = if instant { 0.0 } else { 6.0 };
+
+        for target_id in self.auto_rate_targets(id, true, false) {
+            let Some(target_actor) = self.actors.get_mut(target_id) else {
                 continue;
             };
-            let hidden = crate::character_display::camera_intersects(
-                walk,
-                actor.placement.position.as_array(),
-                actor.placement.posture.yaw,
-                frame.eye,
-                false,
+            target_actor.auto_rate.play_transparency(
+                crate::auto_rate::TRANSPARENT_FLAG_KEEP_RUNNING,
+                2,
+                duration,
+                None,
+                target,
             );
-
-            let instant = crate::character_display::take_instant(
-                &mut self.camera_display_instant,
-                usize::from(id.index),
-            );
-            let target = if hidden { 0.0 } else { 1.0 };
-            let duration = if instant { 0.0 } else { 6.0 };
-
-            for target_id in self.auto_rate_targets(id, true, false) {
-                let Some(target_actor) = self.actors.get_mut(target_id) else {
-                    continue;
-                };
-                target_actor.auto_rate.play_transparency(
-                    crate::auto_rate::TRANSPARENT_FLAG_KEEP_RUNNING,
-                    2,
-                    duration,
-                    None,
-                    target,
-                );
-                target_actor.camera_fade.value = target_actor.auto_rate.transparency(2);
-            }
+            target_actor.camera_fade.value = target_actor.auto_rate.transparency(2);
         }
     }
 

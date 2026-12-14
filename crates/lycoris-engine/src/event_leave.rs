@@ -16,8 +16,8 @@ pub struct EventLeaveManager {
     enter: Vec<(u32, u8)>,
     #[serde_as(as = "[_; ACTOR_SLOTS]")]
     slots: [u8; ACTOR_SLOTS],
-    #[serde_as(as = "[_; ACTOR_SLOTS]")]
-    fade_remaining: [f32; ACTOR_SLOTS],
+    #[serde(default)]
+    pending_pauses: Vec<(ActorId, bool)>,
     fade_mode: bool,
     last_flag: bool,
     dirty: bool,
@@ -28,7 +28,7 @@ impl Default for EventLeaveManager {
         Self {
             enter: Vec::with_capacity(ACTOR_SLOTS),
             slots: [0; ACTOR_SLOTS],
-            fade_remaining: [0.0; ACTOR_SLOTS],
+            pending_pauses: Vec::new(),
             fade_mode: false,
             last_flag: false,
             dirty: false,
@@ -91,14 +91,13 @@ impl EventLeaveManager {
         for index in 0..ACTOR_SLOTS {
             self.enter_one(actors, index);
             self.slots[index] = DECIDED;
-            self.fade_remaining[index] = 0.0;
         }
         self.fade_mode = false;
     }
 
     pub fn character_attach(&mut self, actors: &mut ActorStore, id: ActorId) {
         let index = usize::from(id.index);
-        self.slots[index] &= !(DECIDED | LEFT | MANAGER_HID);
+        self.slots[index] &= !(DECIDED | LEFT | MANAGER_HID | FADING);
         if self.last_flag && !self.enter.is_empty() {
             self.slots[index] |= ATTACHED_DURING_EVENT;
             self.check_one(actors, id);
@@ -109,33 +108,61 @@ impl EventLeaveManager {
         let index = usize::from(id.index);
         if parented {
             self.slots[index] &= !(DECIDED | LEFT | FADING | DEFERRED | MANAGER_HID);
-            self.fade_remaining[index] = 0.0;
         }
         self.dirty |= self.last_flag;
     }
 
-    pub fn character_run(&mut self, actors: &mut ActorStore, sync: f32) {
+    pub fn character_run(&mut self, actors: &mut ActorStore, id: ActorId) {
         if self.enter.is_empty() {
             return;
         }
-        let ids: Vec<_> = (0..ACTOR_SLOTS)
-            .filter_map(|i| actors.id_at_index(i))
-            .collect();
-        for id in ids {
-            let index = usize::from(id.index);
-            let bits = self.slots[index];
-            if bits & FADING != 0 {
-                self.fade_remaining[index] = (self.fade_remaining[index] - sync).max(0.0);
-                if self.fade_remaining[index] == 0.0 {
-                    self.slots[index] &= !FADING;
-                    self.leave_one(actors, id);
-                }
-            } else if bits & LEFT != 0
-                && actors
-                    .get(id)
-                    .is_some_and(|a| a.data_attached && !a.render.no_render)
-            {
-                actors.set_no_render_with_children(id, true);
+        let Some(actor) = actors.get(id) else { return };
+        let index = usize::from(id.index);
+        let bits = self.slots[index];
+        if bits & FADING != 0 {
+            if !actor.auto_rate.transparency_is_working(2) {
+                self.slots[index] &= !FADING;
+                self.leave_one(actors, id);
+            }
+        } else if bits & LEFT != 0 && actor.data_attached && !actor.render.no_render {
+            actors.set_no_render_with_children(id, true);
+        }
+    }
+
+    pub(crate) fn apply_pauses(
+        &mut self,
+        actors: &ActorStore,
+        scripts: &mut crate::interpreter::Interpreter,
+    ) {
+        for (id, paused) in self.pending_pauses.drain(..) {
+            if let Some(actor) = actors.get(id) {
+                crate::world::clip_out::pause_character_script(
+                    scripts,
+                    actor.number,
+                    actor.packed,
+                    if paused { 4 } else { 0 },
+                    4,
+                );
+            }
+        }
+    }
+
+    fn fade(actors: &mut ActorStore, id: ActorId, entering: bool) {
+        if !actors
+            .get(id)
+            .is_some_and(|a| a.data_attached && !a.render.no_render)
+        {
+            return;
+        }
+        for child in actors.descendants_native(id) {
+            if let Some(actor) = actors.get_mut(child) {
+                actor.auto_rate.play_transparency(
+                    crate::auto_rate::TRANSPARENT_FLAG_KEEP_RUNNING,
+                    2,
+                    12.0,
+                    entering.then_some(0.0),
+                    if entering { 1.0 } else { 0.0 },
+                );
             }
         }
     }
@@ -187,7 +214,7 @@ impl EventLeaveManager {
             }
             if (self.fade_mode && bits & ATTACHED_DURING_EVENT == 0) || bits & DEFERRED != 0 {
                 self.slots[index] = bits | FADING;
-                self.fade_remaining[index] = 12.0;
+                Self::fade(actors, id, false);
             } else {
                 self.slots[index] = bits & !ATTACHED_DURING_EVENT;
                 self.leave_one(actors, id);
@@ -214,6 +241,7 @@ impl EventLeaveManager {
         }
         if let Some(actor) = actors.get_mut(id) {
             actor.event_leave_paused = true;
+            self.pending_pauses.push((id, true));
         }
     }
 
@@ -227,6 +255,10 @@ impl EventLeaveManager {
         }
         if let Some(actor) = actors.get_mut(id) {
             actor.event_leave_paused = false;
+            self.pending_pauses.push((id, false));
+        }
+        if self.fade_mode && self.slots[index] & LEFT != 0 {
+            Self::fade(actors, id, true);
         }
     }
 }
