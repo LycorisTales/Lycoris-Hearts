@@ -758,13 +758,18 @@ fn distance(
         let b = host.world.actors.get(b)?.placement.position;
         [b.x, b.y, b.z]
     };
-    let dx = a.x - b[0];
-    let dy = if byte7 & 0x80 != 0 { 0.0 } else { a.y - b[1] };
-    let dz = a.z - b[2];
+    let dx = ee::sub(a.x, b[0]);
+    let dy = if byte7 & 0x80 != 0 {
+        0.0
+    } else {
+        ee::sub(a.y, b[1])
+    };
+    let dz = ee::sub(a.z, b[2]);
     let threshold = ((word1 >> 16) & 0x3fff) as f32;
-    Some(BaseResult::returned(
-        dx.mul_add(dx, dy.mul_add(dy, dz * dz)) <= threshold * threshold,
-    ))
+    Some(BaseResult::returned(ee::le(
+        crate::vu0::length2([dx, dy, dz]),
+        ee::mul(threshold, threshold),
+    )))
 }
 
 fn identity_resolved(
@@ -1211,7 +1216,7 @@ fn ground_height(
     }
     let mut ground = AssetGround::new(host.assets, map);
     let hit = ground.height(point).ok()?;
-    let left = (hit.height - point[1]) as i32;
+    let left = crate::camera_runtime::r5900::cvt_w_s(ee::sub(hit.height, point[1]));
     Some(BaseResult::compared(
         pack_control(0, byte3),
         left,

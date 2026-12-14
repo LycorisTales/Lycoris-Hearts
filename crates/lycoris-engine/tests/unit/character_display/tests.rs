@@ -50,3 +50,24 @@ fn camera_fade_takes_six_following_runs() {
     assert!(!fade.advance(1.0));
     assert_eq!(fade.value, 0.0);
 }
+
+#[test]
+fn one_step_inside_the_camera_radius_fades_the_actor() {
+    let walk = CharacterWalk {
+        radius: 50.,
+        height: 100.,
+        half_x: 0.,
+        half_z: 0.,
+        kind: 1,
+        centre_x: 0.,
+        centre_z: 0.,
+    };
+    assert!(camera_intersects(
+        walk,
+        [f32::from_bits(0x4270_0002), 0., f32::from_bits(0x429f_ffff)],
+        0.,
+        [0.; 3],
+        false
+    ));
+    assert!(!camera_intersects(walk, [60., 0., 80.], 0., [0.; 3], false));
+}

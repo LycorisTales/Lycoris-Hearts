@@ -27,24 +27,8 @@ pub const HALF_PI: f32 = f32::from_bits(0x3fc9_0fdb);
 
 pub const HUNDREDTH: f32 = f32::from_bits(0x3c23_d70a);
 
-fn sine_reduced(input: f32) -> f32 {
-    let quotient = input * f32::from_bits(0x3ea2_f983);
-    if !quotient.is_finite() || !(-2147483648.0..2147483648.0).contains(&quotient) {
-        return 0.0;
-    }
-    let integer = quotient as i32;
-    let reduced = input - (integer as f32) * PI;
-    let square = reduced * reduced;
-    let mut value = square * f32::from_bits(0x3638_ef1b) + f32::from_bits(0xb950_0d01);
-    for bits in [0x3c08_8889, 0xbe2a_aaab, 0x3f80_0000] {
-        value = value * square + f32::from_bits(bits);
-    }
-    let signed = reduced * if integer & 1 == 0 { 1.0 } else { -1.0 };
-    value * signed
-}
-
 pub fn fast_sincos(angle: f32) -> [f32; 2] {
-    [sine_reduced(HALF_PI - angle), sine_reduced(angle)]
+    lycoris_core::r5900::sincos_lanes(angle, false).unwrap_or([0.; 2])
 }
 
 /// `fast_tanf`: the same two polynomial lanes as [`fast_sincos`], then sine

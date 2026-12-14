@@ -123,60 +123,34 @@ pub fn camera_intersects(
     eye: [f32; 3],
     expanded: bool,
 ) -> bool {
+    use crate::{fall_control::ee, movement::chr_collision as collision};
     let camera_radius = if expanded { 80.0 } else { 50.0 };
-    let dx = position[0] - eye[0];
-    let dz = position[2] - eye[2];
-    let radius = walk.radius + camera_radius;
-    if dx.mul_add(dx, dz * dz) >= radius * radius {
+    let dx = ee::sub(position[0], eye[0]);
+    let dz = ee::sub(position[2], eye[2]);
+    let radius = ee::add(walk.radius, camera_radius);
+    if !ee::lt(
+        ee::add(ee::mul(dx, dx), ee::mul(dz, dz)),
+        ee::mul(radius, radius),
+    ) {
         return false;
     }
-    let bottom = eye[1] + 50.0;
-    if position[1] - walk.height >= bottom || position[1] <= bottom - 100.0 {
+    let bottom = ee::add(eye[1], 50.);
+    if !ee::lt(ee::sub(position[1], walk.height), bottom)
+        || ee::le(position[1], ee::sub(bottom, 100.))
+    {
         return false;
     }
     if walk.kind != 0 {
         return true;
     }
-    let (sin, cos) = (-yaw).sin_cos();
-    let corners = [
-        (walk.half_x, walk.half_z),
-        (-walk.half_x, walk.half_z),
-        (-walk.half_x, -walk.half_z),
-        (walk.half_x, -walk.half_z),
-    ]
-    .map(|(x, z)| (dx + cos * x - sin * z, dz + sin * x + cos * z));
-    (0..4).any(|i| edge_crosses_circle(corners[i], corners[(i + 1) & 3], camera_radius))
-        || (0..4).all(|i| {
-            let a = corners[i];
-            let b = corners[(i + 1) & 3];
-            (b.0 - a.0) * -a.1 - (b.1 - a.1) * -a.0 >= 0.0
-        })
-}
-
-fn edge_crosses_circle(mut a: (f32, f32), mut b: (f32, f32), radius: f32) -> bool {
-    let r2 = radius * radius;
-    let mut aa = a.0.mul_add(a.0, a.1 * a.1);
-    let bb = b.0.mul_add(b.0, b.1 * b.1);
-    if aa < r2 {
-        if bb < r2 {
-            return false;
-        }
-        std::mem::swap(&mut a, &mut b);
-        aa = bb;
-    }
-    let dx = b.0 - a.0;
-    let dz = b.1 - a.1;
-    let length2 = dx.mul_add(dx, dz * dz);
-    if length2 == 0.0 {
-        return false;
-    }
-    let dot = a.0.mul_add(dx, a.1 * dz);
-    let discriminant = dot.mul_add(dot, -length2 * (aa - r2));
-    if discriminant < 0.0 {
-        return false;
-    }
-    let t = (-dot - discriminant.sqrt()) / length2;
-    t > 0.0 && t < 1.0
+    let angle = collision::wrap_angle(ee::sub(std::f32::consts::TAU, yaw));
+    let corners =
+        collision::create_collision_square(walk.volume(), [position[0], position[2]], angle);
+    let centre = [eye[0], eye[2]];
+    (0..4).any(|i| {
+        collision::is_cross_line_and_circle(corners[i], corners[(i + 1) & 3], centre, camera_radius)
+            .is_some()
+    }) || collision::is_point_in_square(&corners, centre)
 }
 
 #[cfg(test)]

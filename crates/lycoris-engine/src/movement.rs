@@ -1,3 +1,4 @@
+use crate::fall_control::ee;
 use std::io;
 
 pub mod battle_floor;
@@ -847,23 +848,24 @@ pub fn lift_yaw(yaw: f32) -> f32 {
 }
 
 pub fn sin_cos(theta: f32) -> (f32, f32) {
-    (theta.sin(), theta.cos())
+    let [cos, sin] = crate::particles::math::fast_sincos(theta);
+    (sin, cos)
 }
 
 pub fn rotate_local_step(step: [f32; 3], pitch: f32, yaw: f32) -> [f32; 3] {
     let (sin_pitch, cos_pitch) = sin_cos(pitch);
-    let y = step[1] * cos_pitch - step[2] * sin_pitch;
-    let z = step[1] * sin_pitch + step[2] * cos_pitch;
+    let y = ee::sub(ee::mul(step[1], cos_pitch), ee::mul(step[2], sin_pitch));
+    let z = ee::add(ee::mul(step[1], sin_pitch), ee::mul(step[2], cos_pitch));
     let (sin_yaw, cos_yaw) = sin_cos(yaw);
-    let x = step[0] * cos_yaw + z * sin_yaw;
-    let z = -step[0] * sin_yaw + z * cos_yaw;
+    let x = ee::add(ee::mul(step[0], cos_yaw), ee::mul(z, sin_yaw));
+    let z = ee::add(ee::mul(-step[0], sin_yaw), ee::mul(z, cos_yaw));
     [x, y, z]
 }
 
 fn wrap_tau(angle: f32) -> f32 {
-    let wrapped = angle % std::f32::consts::TAU;
+    let wrapped = crate::world::fall_ground::fmodf(angle, std::f32::consts::TAU);
     if wrapped < 0.0 {
-        wrapped + std::f32::consts::TAU
+        ee::add(wrapped, std::f32::consts::TAU)
     } else {
         wrapped
     }
@@ -872,12 +874,12 @@ fn wrap_tau(angle: f32) -> f32 {
 pub fn signed_arc(from: f32, to: f32) -> f32 {
     let from = wrap_tau(from);
     let to = wrap_tau(to);
-    let delta = to - from;
+    let delta = ee::sub(to, from);
     let mut positive = !is_less(delta, 0.0);
     let mut magnitude = delta.abs();
     if magnitude > std::f32::consts::PI {
         positive = !positive;
-        magnitude = std::f32::consts::TAU - magnitude;
+        magnitude = ee::sub(std::f32::consts::TAU, magnitude);
     }
     if positive { magnitude } else { -magnitude }
 }
@@ -1501,27 +1503,30 @@ impl CharacterMove {
             return;
         }
         let mut target = self.move_rotate(input.position, -1);
-        if (target - current).abs() > std::f32::consts::PI {
+        if ee::sub(target, current).abs() > std::f32::consts::PI {
             target = if current <= std::f32::consts::PI {
-                target - std::f32::consts::TAU
+                ee::sub(target, std::f32::consts::TAU)
             } else {
-                target + std::f32::consts::TAU
+                ee::add(target, std::f32::consts::TAU)
             };
         }
         let arc = signed_arc(target, current).abs();
         let root_speed = length3(input.root_delta);
         let mut from = current;
 
-        let duration = if root_speed < TURN_STILL_SPEED * input.sync_count
+        let duration = if root_speed < ee::mul(TURN_STILL_SPEED, input.sync_count)
             || !is_less(arc, std::f32::consts::FRAC_PI_2)
         {
             TURN_LONG_FRAMES
         } else {
-            let scaled = TURN_BASE_FRAMES + (TURN_SPAN_FRAMES * arc) / std::f32::consts::PI;
-            if root_speed <= TURN_SCALE_SPEED * input.sync_count {
+            let scaled = ee::add(
+                TURN_BASE_FRAMES,
+                ee::div(ee::mul(TURN_SPAN_FRAMES, arc), std::f32::consts::PI),
+            );
+            if root_speed <= ee::mul(TURN_SCALE_SPEED, input.sync_count) {
                 scaled
             } else {
-                let scaled = scaled * (input.sync_count / root_speed);
+                let scaled = ee::mul(scaled, ee::div(input.sync_count, root_speed));
                 if scaled < 1.0 {
                     from = target;
                     1.0
@@ -2291,19 +2296,24 @@ impl CharacterMove {
                 break;
             }
             for lane in 0..3 {
-                self.straight_current[lane] += params.second[lane] * step;
+                self.straight_current[lane] = ee::add(
+                    self.straight_current[lane],
+                    ee::mul(params.second[lane], step),
+                );
                 if params.high[lane] < self.straight_current[lane] {
                     self.straight_current[lane] = params.high[lane];
                 } else if self.straight_current[lane] < params.low[lane] {
                     self.straight_current[lane] = params.low[lane];
                 }
-                self.straight_output[lane] += self.straight_current[lane];
+                self.straight_output[lane] =
+                    ee::add(self.straight_output[lane], self.straight_current[lane]);
             }
-            self.straight_current[3] = params.second[3] * step;
+            self.straight_current[3] = ee::mul(params.second[3], step);
             self.straight_output[3] = self.straight_current[3];
         }
-        let direct_differ =
-            std::array::from_fn(|lane| self.straight_output[lane] - self.special_pending[lane]);
+        let direct_differ = std::array::from_fn(|lane| {
+            ee::sub(self.straight_output[lane], self.special_pending[lane])
+        });
         self.special_pending = self.straight_output;
         if !running {
             self.straight = None;
@@ -2322,7 +2332,7 @@ impl CharacterMove {
     }
 
     fn point_move(&mut self, input: &TickInput) -> TickOutcome {
-        let mut diagnostics = Diagnostics::default();
+        let diagnostics = Diagnostics::default();
 
         let mflags: u8 = 6;
         let Some(index) = usize::try_from(self.index).ok() else {
@@ -2340,9 +2350,9 @@ impl CharacterMove {
             current[1] = 0.0;
         }
         self.remaining = length3([
-            target[0] - current[0],
-            target[1] - current[1],
-            target[2] - current[2],
+            ee::sub(target[0], current[0]),
+            ee::sub(target[1], current[1]),
+            ee::sub(target[2], current[2]),
         ]);
 
         let (motion, speed_units);
@@ -2374,13 +2384,13 @@ impl CharacterMove {
         let yaw = self.facing.map_or(raw_yaw, AutoRate::value);
 
         let (step, magnitude) = if self.flags & move_flags::POINT_SPEED != 0 {
-            let forward = speed * input.sync_count;
+            let forward = ee::mul(speed, input.sync_count);
             ([0.0, 0.0, forward], forward)
         } else {
             (input.root_delta, length3(input.root_delta))
         };
 
-        let gain = magnitude - self.last_root_speed;
+        let gain = ee::sub(magnitude, self.last_root_speed);
 
         let mut posture = [0.0f32; 3];
         let mut turn = false;
@@ -2395,22 +2405,18 @@ impl CharacterMove {
 
         let committed_yaw = if turn { posture[1] } else { input.posture_yaw };
 
-        if !self.reported_trig {
-            self.reported_trig = true;
-            diagnostics.push(MovementDiagnostic::TrigonometrySubstituted);
-        }
         let rotated = rotate_local_step(step, pitch, yaw);
 
         let world = [
-            rotated[0] + live[0],
-            rotated[1] + live[1],
-            rotated[2] + live[2],
+            ee::add(rotated[0], live[0]),
+            ee::add(rotated[1], live[1]),
+            ee::add(rotated[2], live[2]),
         ];
 
         if let Some(mut rate) = self.facing {
             let running = rate.run(input.sync_count);
             self.facing = Some(rate);
-            if !running || !is_less(gain, REAIM_SPEED_GAIN * input.sync_count) {
+            if !running || !is_less(gain, ee::mul(REAIM_SPEED_GAIN, input.sync_count)) {
                 // The step is published before the turn reads the character's
                 // differ and latches its magnitude. A point speed can differ
                 // from the incoming animation speed; reusing that old speed
@@ -2418,7 +2424,7 @@ impl CharacterMove {
                 // uses the differ's length, which the rigid handler rotation
                 // of the differ preserves.
                 let published = TickInput {
-                    root_delta: std::array::from_fn(|lane| world[lane] - live[lane]),
+                    root_delta: std::array::from_fn(|lane| ee::sub(world[lane], live[lane])),
                     ..*input
                 };
                 self.calc_rotate_from(&published, committed_yaw);
@@ -2532,9 +2538,9 @@ impl CharacterMove {
             };
         }
         let residual = length3([
-            value[0] - current[0],
-            value[1] - current[1],
-            value[2] - current[2],
+            ee::sub(value[0], current[0]),
+            ee::sub(value[1], current[1]),
+            ee::sub(value[2], current[2]),
         ]);
         if residual < TRANSITION_RESIDUAL || !is_less(self.stall, TRANSITION_STALL_LIMIT) {
             self.position_rate = None;

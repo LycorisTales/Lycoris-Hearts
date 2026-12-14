@@ -21,72 +21,18 @@ fn unsupported(message: &'static str) -> io::Error {
 // mathfunc.cpp
 // ---------------------------------------------------------------------------
 
-fn precious_polynomial(reduced: f32) -> f32 {
-    use crate::camera_runtime::r5900::{add, mul};
-    let square = mul(reduced, reduced);
-    let mut value = add(
-        mul(square, f32::from_bits(0x2f2e_c9d3)),
-        f32::from_bits(0xb2d7_2f34),
-    );
-    for bits in [
-        0x3638_ef1b,
-        0xb950_0d01,
-        0x3c08_8889,
-        0xbe2a_aaab,
-        0x3f80_0000,
-    ] {
-        value = add(mul(value, square), f32::from_bits(bits));
-    }
-    value
-}
-
-/// The shared `pi` range reduction: `trunc(x/pi)` and quotient parity.
-fn reduce(input: f32) -> io::Result<(f32, i32)> {
-    let quotient = input * f32::from_bits(0x3ea2_f983);
-    if !quotient.is_finite() || !(-2147483648.0..2147483648.0).contains(&quotient) {
-        return Err(unsupported("unsupported head-look trigonometry range"));
-    }
-    let integer = quotient as i32;
-    Ok((input - (integer as f32) * PI, integer))
-}
-
 fn fast_sin(angle: f32) -> io::Result<f32> {
-    let (reduced, integer) = reduce(angle)?;
-    let square = reduced * reduced;
-    let mut value = square * f32::from_bits(0x3638_ef1b) + f32::from_bits(0xb950_0d01);
-    for bits in [0x3c08_8889, 0xbe2a_aaab, 0x3f80_0000] {
-        value = value * square + f32::from_bits(bits);
-    }
-    let signed = if integer & 1 == 0 { reduced } else { -reduced };
-    let result = value * signed;
-    if !result.is_finite() {
-        return Err(unsupported("unsupported head-look sine result"));
-    }
-    Ok(result)
+    lycoris_core::r5900::sine_lane(angle, false)
+        .ok_or_else(|| unsupported("unsupported head-look sine range"))
 }
 
 fn fast_cos(angle: f32) -> io::Result<f32> {
-    fast_sin(HALF_PI - angle)
+    fast_sin(crate::vu0::sub(HALF_PI, angle))
 }
 
 pub fn precious_sincos(angle: f32) -> io::Result<[f32; 2]> {
-    use crate::camera_runtime::r5900::{mul, sub};
-
-    let mut result = [0.; 2];
-    for (output, input) in result.iter_mut().zip([sub(HALF_PI, angle), angle]) {
-        let quotient = mul(input, f32::from_bits(0x3ea2_f983));
-        if !quotient.is_finite() || !(-2147483648.0..2147483648.0).contains(&quotient) {
-            return Err(unsupported("unsupported head-look trigonometry range"));
-        }
-        let integer = quotient as i32;
-        let reduced = sub(input, mul(integer as f32, PI));
-        let signed = if integer & 1 == 0 { reduced } else { -reduced };
-        *output = mul(precious_polynomial(reduced), signed);
-        if !output.is_finite() {
-            return Err(unsupported("unsupported head-look sincos result"));
-        }
-    }
-    Ok(result)
+    lycoris_core::r5900::sincos_lanes(angle, true)
+        .ok_or_else(|| unsupported("unsupported head-look trigonometry range"))
 }
 
 fn quaternion_multiply(q: [f32; 4], r: [f32; 4]) -> [f32; 4] {

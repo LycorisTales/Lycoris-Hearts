@@ -221,7 +221,7 @@ fn a_straight_walk_steps_arrives_and_hands_off() -> io::Result<()> {
     let world = outcome
         .world_position
         .ok_or_else(|| invalid("a world position"))?;
-    require_close(world[2], 2.0, 1e-6, "the first step")?;
+    assert_eq!(world[2].to_bits(), 0x4000_003c);
     require_close(world[0], 0.0, 1e-6, "no lateral drift")?;
     require_close(outcome.remaining, 100.0, 1e-4, "the remaining distance")?;
     require(
@@ -229,15 +229,15 @@ fn a_straight_walk_steps_arrives_and_hands_off() -> io::Result<()> {
         "the posture yaw is written every frame",
     )?;
     require(
-        outcome
+        !outcome
             .diagnostics
             .contains(MovementDiagnostic::TrigonometrySubstituted),
-        "the sincos substitution is reported once",
+        "movement uses the ordered trigonometric lanes",
     )?;
     input.position = world;
 
     // Frames 2..34 carry him to z = 68, where the remaining distance is
-    // exactly the arrival radius and the walk hands over.
+    // just inside the arrival radius and the walk hands over.
     let mut frames = 1;
     while moving.state() == 1 {
         let outcome = moving.run(&input);
@@ -251,17 +251,22 @@ fn a_straight_walk_steps_arrives_and_hands_off() -> io::Result<()> {
         frames == 35,
         "arrival is tested before the step, on frame 35",
     )?;
-    require_close(input.position[2], 68.0, 1e-4, "the arrival position")?;
+    require_close(input.position[2], 68.00042, 1e-5, "the arrival position")?;
     require(moving.state() == 2, "the transition re-armed the halfword")?;
     require(moving.index() == -1, "the point index is -1")?;
     // frames = remaining / max(speed, 1.0) = 32 / 2.
-    require_close(moving.transition_frames(), 16.0, 1e-4, "transition frames")?;
+    require_close(
+        moving.transition_frames(),
+        15.99979,
+        1e-5,
+        "transition frames",
+    )?;
 
     let outcome = moving.run(&input);
     let world = outcome
         .world_position
         .ok_or_else(|| invalid("a world position"))?;
-    require_close(world[2], 72.0, 1e-4, "68 + (2/16) * 32")?;
+    require_close(world[2], 72.00041, 1e-5, "second transition sample")?;
     input.position = world;
     while moving.state() == 2 {
         let outcome = moving.run(&input);
@@ -1142,4 +1147,21 @@ fn move_start_schedule_seek_selects_authored_vertex_and_motion_source() -> io::R
         }
     );
     Ok(())
+}
+
+#[test]
+fn straight_motion_runs_the_last_fractional_step_before_release() {
+    let mut moving = CharacterMove::default();
+    assert!(moving.straight_move(movement::straight_set_param(
+        [0.2, 0., 0., 1.],
+        None,
+        None,
+        None,
+        1.
+    )));
+    let input = base_input();
+    for _ in 0..6 {
+        assert_eq!(moving.run(&input).state, movement::move_state::STRAIGHT);
+    }
+    assert_eq!(moving.run(&input).state, movement::move_state::IDLE);
 }

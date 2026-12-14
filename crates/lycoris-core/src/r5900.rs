@@ -344,3 +344,45 @@ pub mod vector {
         div(a, sqrt(b))
     }
 }
+
+/// The short and extended sine polynomials share reduction and parity.
+/// Cosine uses the same lane after subtracting the angle from pi/2.
+pub fn sine_lane(input: f32, extended: bool) -> Option<f32> {
+    use vector::{add, mul, sub};
+    if !input.is_finite() {
+        return None;
+    }
+    let quotient = mul(input, f32::from_bits(0x3ea2_f983));
+    if !(-2147483648.0..2147483648.0).contains(&quotient) {
+        return None;
+    }
+    let integer = quotient as i32;
+    let reduced = sub(input, mul(cvt_s_w(integer), std::f32::consts::PI));
+    let square = mul(reduced, reduced);
+    let coefficients = [
+        0x2f2e_c9d3,
+        0xb2d7_2f34,
+        0x3638_ef1b,
+        0xb950_0d01,
+        0x3c08_8889,
+        0xbe2a_aaab,
+        0x3f80_0000,
+    ];
+    let start = if extended { 0 } else { 2 };
+    let mut value = f32::from_bits(coefficients[start]);
+    for &bits in &coefficients[start + 1..] {
+        value = add(mul(value, square), f32::from_bits(bits));
+    }
+    Some(mul(
+        value,
+        if integer & 1 == 0 { reduced } else { -reduced },
+    ))
+}
+
+pub fn sincos_lanes(angle: f32, extended: bool) -> Option<[f32; 2]> {
+    let complement = vector::sub(std::f32::consts::FRAC_PI_2, angle);
+    Some([
+        sine_lane(complement, extended)?,
+        sine_lane(angle, extended)?,
+    ])
+}
