@@ -472,3 +472,17 @@ fn music_rewinds_from_keyframes_with_held_credits_between_them() -> io::Result<(
     }
     Ok(())
 }
+
+#[test]
+fn active_skip_survives_snapshot_install() -> io::Result<()> {
+    let mut source = moving_session(GameBuild::Debug)?;
+    source.run()?;
+    source.set_event_skip(true);
+    let saved = source.export_snapshot(CODEC)?;
+    source.resume_bgm_after_export()?;
+    let mut restored = moving_session(GameBuild::Debug)?;
+    restored.install_snapshot(&saved.bytes, CODEC)?;
+    assert!(restored.event_skip());
+    assert_eq!(source.run()?.digest, restored.run()?.digest);
+    Ok(())
+}

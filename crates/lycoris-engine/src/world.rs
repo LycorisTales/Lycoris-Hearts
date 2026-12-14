@@ -3529,7 +3529,7 @@ pub struct World {
     /// Whether a song plays once (true) or loops, as far as known.
     pub(crate) event_skip_one_shot: std::collections::BTreeMap<u32, bool>,
     /// Per bank: the song last selected during the skip, when it plays once.
-    event_skip_selected_once: std::collections::BTreeMap<i32, u32>,
+    pub(crate) event_skip_selected_once: std::collections::BTreeMap<i32, u32>,
 
     pub event_file: Option<i32>,
     pub event_file_ready_tick: u64,

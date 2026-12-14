@@ -63,6 +63,10 @@ struct SessionCarry {
     initial_playtime: Option<u32>,
     /// The latest Run's digest (deferred digests resolved).
     last_digest: String,
+    #[serde(default)]
+    event_skip_scope: Option<(i32, u32)>,
+    #[serde(default)]
+    event_skip_silence: bool,
     field_pad: crate::pad::Ps2PadState,
     field_active: bool,
     /// The last ordinary Run credit; the saved cut may hold later held ones.
@@ -238,6 +242,8 @@ impl PlaybackSession {
                 initial_config_flags: self.initial_config_flags.clone(),
                 initial_playtime: self.initial_playtime,
                 last_digest: self.last_digest.clone(),
+                event_skip_scope: self.event_skip_scope,
+                event_skip_silence: self.event_skip_silence,
                 field_pad: self.field_pad,
                 field_active: self.field_active,
                 bgm_last_run_credit: self.bgm_last_run_credit,
@@ -361,6 +367,8 @@ impl PlaybackSession {
         self.initial_playtime = carry.initial_playtime;
         self.last_digest = carry.last_digest;
         self.deferred_digest = None;
+        self.event_skip_scope = carry.event_skip_scope;
+        self.event_skip_silence = carry.event_skip_silence;
         self.field_pad = carry.field_pad;
         self.field_active = carry.field_active;
         self.held_pad = carry.held_pad;
@@ -554,6 +562,7 @@ impl PlaybackSession {
     /// dropped. The wide-display preference is kept and, like a transcript
     /// load's, applies at the next Run boundary.
     fn discard_pending_host_inputs(&mut self) {
+        self.pending_event_skip = None;
         self.pending_movie_feedback = None;
         self.pending_movie_input = MovieInput::default();
         self.pending_pad_state = None;

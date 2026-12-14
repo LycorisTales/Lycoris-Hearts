@@ -203,6 +203,16 @@ pub struct WorldState {
     pub subsystems: crate::world::SubsystemStats,
     #[serde(default)]
     pub latched_sync: Option<f32>,
+    #[serde(default)]
+    pub event_skip: bool,
+    #[serde(default)]
+    pub event_skip_backoff: u32,
+    #[serde(default)]
+    pub event_skip_music: Vec<crate::world::audio::AudioRequestKind>,
+    #[serde(default)]
+    pub event_skip_one_shot: std::collections::BTreeMap<u32, bool>,
+    #[serde(default)]
+    pub event_skip_selected_once: std::collections::BTreeMap<i32, u32>,
 }
 
 impl WorldState {
@@ -301,6 +311,11 @@ impl WorldState {
             hero_door_hit: world.hero_door_hit.clone(),
             game_speed: world.game_speed,
             latched_sync: world.latched_sync,
+            event_skip: world.event_skip,
+            event_skip_backoff: world.event_skip_backoff,
+            event_skip_music: world.event_skip_music.clone(),
+            event_skip_one_shot: world.event_skip_one_shot.clone(),
+            event_skip_selected_once: world.event_skip_selected_once.clone(),
             event_file: world.event_file,
             event_file_ready_tick: world.event_file_ready_tick,
             script_files: world.script_files,
@@ -441,6 +456,11 @@ impl WorldState {
         world.hero_door_hit.clone_from(&self.hero_door_hit);
         world.game_speed = self.game_speed;
         world.latched_sync = self.latched_sync;
+        world.event_skip = self.event_skip;
+        world.event_skip_backoff = self.event_skip_backoff;
+        world.event_skip_music = self.event_skip_music.clone();
+        world.event_skip_one_shot = self.event_skip_one_shot.clone();
+        world.event_skip_selected_once = self.event_skip_selected_once.clone();
         world.event_file = self.event_file;
         world.event_file_ready_tick = self.event_file_ready_tick;
         world.script_files = self.script_files;
