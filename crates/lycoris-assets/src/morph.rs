@@ -128,32 +128,16 @@ pub fn apply_morph(
             refused = refused.saturating_add(1);
             continue;
         };
-        for axis in 0..3 {
-            if let (Some(lane), Some(step)) = (position.get_mut(axis), delta.position.get(axis)) {
-                *lane += step * weight;
-            }
+        use lycoris_core::r5900::vector::{add, mul, rsqrt};
+        for (lane, step) in position.iter_mut().zip(delta.position) {
+            *lane = add(*lane, mul(step, weight));
         }
         if let Some(normal) = normals.get_mut(index) {
-            let mut blended = [0.0f32; 3];
-            for axis in 0..3 {
-                if let (Some(out), Some(lane), Some(step)) = (
-                    blended.get_mut(axis),
-                    normal.get(axis),
-                    delta.normal.get(axis),
-                ) {
-                    *out = lane + step * weight;
-                }
-            }
-            let length = blended.iter().map(|lane| lane * lane).sum::<f32>().sqrt();
-            if length > NORMALISE_EPSILON {
-                for axis in 0..3 {
-                    if let (Some(out), Some(lane)) = (normal.get_mut(axis), blended.get(axis)) {
-                        *out = lane / length;
-                    }
-                }
-            } else {
-                *normal = blended;
-            }
+            let blended: [f32; 3] =
+                std::array::from_fn(|i| add(normal[i], mul(delta.normal[i], weight)));
+            let [x, y, z] = blended.map(|v| mul(v, v));
+            let inverse = rsqrt(1., add(add(x, y), z));
+            *normal = blended.map(|v| mul(v, inverse));
         }
         applied = applied.saturating_add(1);
     }
@@ -171,11 +155,6 @@ pub fn morph_vertex_index(vertex: u32, count: usize) -> Option<usize> {
     let index = usize::try_from(resolved).ok()?;
     (index < count).then_some(index)
 }
-
-/// The guard used before dividing by the blended normal's length: only
-/// lengths above it are normalised. A degenerate normal keeps its unnormalised
-/// sum rather than becoming NaN.
-pub const NORMALISE_EPSILON: f32 = 1e-12;
 
 /// What one [`apply_morph`] call did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

@@ -201,3 +201,15 @@ fn fade_requests_preserve_mode_controls_and_lazy_color() -> std::io::Result<()> 
     }
     Ok(())
 }
+
+#[test]
+fn light_fade_truncates_after_accumulation() -> std::io::Result<()> {
+    let mut fade = lycoris_engine::fade::ColorFade::new(0xe8e8e8, 0x80e8e8e8, 6., 0x11, 0)?;
+    for byte in [232, 231, 231, 232, 231, 231] {
+        let result = fade
+            .run(1., false)?
+            .ok_or_else(|| std::io::Error::other("missing colour frame"))?;
+        assert_eq!(result[0] & 255, byte);
+    }
+    Ok(())
+}

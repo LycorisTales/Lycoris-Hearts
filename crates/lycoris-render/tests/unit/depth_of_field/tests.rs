@@ -39,3 +39,11 @@ fn gaussian_weights_are_the_normalised_kernel() {
     assert!((ratio - expected).abs() < 1e-6, "{ratio} vs {expected}");
     assert_eq!(gaussian_weights(0.0).len(), 1);
 }
+
+#[test]
+fn aperture_rounding_reaches_the_layer_alpha_threshold() {
+    let optics = FocusOptics::new(500., 640., 640., 2.8, 400.);
+    let radius = optics.blur_radius(493.6);
+    assert_eq!(radius.to_bits(), 0x3cbf_fa1f);
+    assert_eq!(layer_blur(radius, false).alpha, 2);
+}

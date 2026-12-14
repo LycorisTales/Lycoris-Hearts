@@ -251,3 +251,17 @@ fn only_the_bound_objects_modifiers_are_addressable() -> io::Result<()> {
     assert_eq!(bound_ids(&bytes)?, vec![4, 6]);
     Ok(())
 }
+
+#[test]
+fn tiny_nonzero_normal_is_rescaled_after_the_delta() {
+    let mut pos = [[0.; 3]];
+    for (n, x) in [
+        ([1e-13, 0., 0.], 0x3f7f_ffff),
+        ([0.2, 0.3, 0.4], 0x3ebe_26eb),
+        ([0.; 3], 0),
+    ] {
+        let mut normals = [[0.; 3]];
+        apply_morph(&mut pos, &mut normals, &[delta(0, [0.; 3], n)], 1.);
+        assert_eq!(normals[0][0].to_bits(), x);
+    }
+}

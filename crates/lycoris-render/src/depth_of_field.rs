@@ -1,3 +1,4 @@
+use lycoris_core::r5900 as fp;
 pub const FOCUS_DEPTH_PREFIX_INDEX: usize = 5;
 
 #[must_use]
@@ -56,13 +57,13 @@ impl FocusOptics {
         f_value: f32,
         focus_distance: f32,
     ) -> Self {
-        let focal = scale_x * SCREEN_SCALE_NUMERATOR / window_width;
+        let focal = fp::div(fp::mul(scale_x, SCREEN_SCALE_NUMERATOR), window_width);
         let range = window_width / SCREEN_SCALE_NUMERATOR;
         Self {
             focal,
             f_value,
             range,
-            reciprocal: focal / (focus_distance - focal),
+            reciprocal: fp::div(focal, fp::sub(focus_distance, focal)),
             focus_distance,
             width,
         }
@@ -70,20 +71,25 @@ impl FocusOptics {
 
     #[must_use]
     pub fn aperture_gain(&self) -> f32 {
-        self.range * (APERTURE_NUMERATOR / self.f_value) / self.width
+        let aperture = fp::div(fp::div(1., self.f_value), 2.);
+        let per_pixel = fp::div(fp::mul(128., aperture), self.width);
+        fp::mul(self.range, per_pixel)
     }
 
     #[must_use]
     pub fn blur_radius(&self, distance: f32) -> f32 {
-        let image = distance * self.focal / (distance - self.focal);
-        let focused = self.focal * (1.0 + self.reciprocal);
-        (image - focused).abs() * self.aperture_gain()
+        let image = fp::div(fp::mul(distance, self.focal), fp::sub(distance, self.focal));
+        let focused = fp::mul(self.focal, fp::add(1., self.reciprocal));
+        fp::mul(fp::sub(image, focused).abs(), self.aperture_gain())
     }
 
     #[must_use]
     pub fn reference_distance(&self) -> f32 {
-        let denominator = 0.125 / ((128.0 / self.width) * self.range);
-        self.focal * self.focal / (self.f_value * denominator)
+        let denominator = fp::div(0.125, fp::mul(fp::div(128., self.width), self.range));
+        fp::div(
+            fp::mul(self.focal, self.focal),
+            fp::mul(self.f_value, denominator),
+        )
     }
 
     /// Nominal blur radius at [`Self::reference_distance`], capped at 25.
@@ -149,10 +155,10 @@ pub fn layer_blur(radius: f32, flag: bool) -> LayerBlur {
         // The conversion goes through an unsigned cast, so the byte wraps
         // rather than saturating; at r < 1.2 the value is at most 128.5 and
         // the cast is exact.
-        let alpha = (0.5 + 128.0 * fraction).clamp(0.0, 255.0) as u8;
+        let alpha = fp::add(0.5, fp::mul(128., fraction)).clamp(0.0, 255.0) as u8;
         LayerBlur {
             scale: 128,
-            radius: 0.6 + 0.6 * fraction,
+            radius: fp::add(0.6, fp::mul(0.6, fraction)),
             alpha,
         }
     } else if radius < MID {
@@ -164,13 +170,13 @@ pub fn layer_blur(radius: f32, flag: bool) -> LayerBlur {
     } else if radius < HIGH || flag {
         LayerBlur {
             scale: 91,
-            radius: 91.0 * radius / 128.0,
+            radius: fp::div(fp::mul(91., radius), 128.),
             alpha: 128,
         }
     } else {
         LayerBlur {
             scale: 64,
-            radius: 64.0 * radius / 128.0,
+            radius: fp::div(fp::mul(64., radius), 128.),
             alpha: 128,
         }
     }
@@ -389,9 +395,12 @@ impl DofPlan {
         let mut radius = optics.blur_radius(reference_distance.min(far_reference));
         let mut behind_reference_index = 0.0;
         if radius > MAX_BLUR_RADIUS {
-            let focused = optics.focal * (1.0 + optics.reciprocal);
-            let image_delta = MAX_BLUR_RADIUS / optics.aperture_gain() - focused;
-            let distance = optics.focal / (1.0 + optics.focal / image_delta);
+            let focused = fp::mul(optics.focal, fp::add(1., optics.reciprocal));
+            let image_delta = fp::sub(fp::div(MAX_BLUR_RADIUS, optics.aperture_gain()), focused);
+            let distance = fp::div(
+                optics.focal,
+                fp::add(1., fp::div(optics.focal, image_delta)),
+            );
             behind_reference_index = screen(distance) / behind_step;
             radius = optics.blur_radius(distance);
         }

@@ -233,7 +233,7 @@ fn ee_delay(duration: f32, word: u32) -> f32 {
         return if negative { -0. } else { 0. };
     }
     if exponent < 0xff {
-        return duration * f32::from_bits(word);
+        return lycoris_core::r5900::mul(duration, f32::from_bits(word));
     }
     let factor = (1. + f64::from(word & 0x7f_ffff) / f64::from(1u32 << 23)) * 2f64.powi(128);
     let product = f64::from(duration.abs()) * factor;
@@ -280,7 +280,7 @@ impl ColorFade {
                     "fade curve outside authored table",
                 )
             })?;
-            row.map(|factor| duration * factor)
+            row.map(|factor| lycoris_core::r5900::mul(duration, factor))
         };
         let mut max_delay = 0.;
         for delay in delays {
@@ -288,7 +288,7 @@ impl ColorFade {
                 max_delay = delay;
             }
         }
-        let mut total = duration + max_delay;
+        let mut total = lycoris_core::r5900::add(duration, max_delay);
         if !total.is_finite() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -356,12 +356,14 @@ impl ColorFade {
         }
         let colors = self.delays.map(|delay| {
             let numerator = (self.elapsed as i32).wrapping_sub(delay as i32);
-            let t = (numerator as f32 / denominator as f32).clamp(0., 1.);
+            use lycoris_core::r5900 as fp;
+            let t = fp::div(fp::cvt_s_w(numerator), fp::cvt_s_w(denominator)).clamp(0., 1.);
+            let complement = fp::sub(1., t);
             let mut packed = 0;
             for shift in [0, 8, 16, 24] {
                 let start = ((self.start >> shift) & 255) as f32;
                 let end = ((self.end >> shift) & 255) as f32;
-                let channel = (start * (1. - t) + end * t) as u32;
+                let channel = fp::add(fp::mul(start, complement), fp::mul(end, t)) as u32;
                 packed |= channel << shift;
             }
             if half_alpha {
@@ -371,7 +373,7 @@ impl ColorFade {
             }
         });
         if self.elapsed < self.total {
-            self.elapsed = (self.elapsed + delta).min(self.total);
+            self.elapsed = lycoris_core::r5900::add(self.elapsed, delta).min(self.total);
         }
         Ok(Some(colors))
     }
