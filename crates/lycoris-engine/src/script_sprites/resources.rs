@@ -74,6 +74,9 @@ impl State {
             .pafs
             .get_mut(slot)
             .ok_or_else(|| invalid("PAF slot out of range"))?;
+        if target.as_ref().is_some_and(|current| current == &archive) {
+            return Ok(());
+        }
         self.sequences.retain(|sequence| sequence.slot != slot);
         *target = Some(archive);
         self.dirty = true;
@@ -161,8 +164,7 @@ impl State {
                     self.sequences.retain(|sequence| sequence.slot != slot);
                     self.pafs[slot] = None;
                 } else if let Some(archive) = assets.script_paf(id)? {
-                    self.sequences.retain(|sequence| sequence.slot != slot);
-                    self.pafs[slot] = Some(archive);
+                    self.admit_prepared_paf(slot, archive)?;
                 }
             }
             0x64 => {

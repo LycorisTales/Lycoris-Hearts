@@ -1102,8 +1102,7 @@ impl AudioState {
         if *pending != Some(request) {
             return false;
         }
-        *pending = None;
-        true
+        self.unload_sound_bank(request.slot)
     }
 
     /// Release of a source also invalidates its outstanding completion.
@@ -1411,6 +1410,9 @@ impl AudioState {
                     9 => {
                         if self.event_bank_alias == Some(alias) {
                             return true;
+                        }
+                        if self.pending_event_bank.is_some() {
+                            return false;
                         }
                         self.event_bank_alias = Some(alias);
                         self.prepared_event_bank = None;

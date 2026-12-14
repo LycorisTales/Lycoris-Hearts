@@ -64,3 +64,19 @@ fn readiness_and_admitted_content_survive_checkpoint_and_change_digest() {
         .content_digest[0] ^= 1;
     assert_ne!(digest(&checkpoint), digest(&changed_source));
 }
+
+#[test]
+fn failed_bank_can_be_requested_again_without_accepting_stale_completion() {
+    let mut state = AudioState::default();
+    let load = AudioRequestKind::LoadBank { slot: 9, alias: 7 };
+    assert!(state.apply(&load));
+    let first = state.pending_event_bank.unwrap();
+    assert!(!state.apply(&AudioRequestKind::LoadBank { slot: 9, alias: 8 }));
+    assert_eq!(state.pending_event_bank, Some(first));
+    assert!(state.abandon_sound_bank(first));
+    assert!(state.apply(&load));
+    let retry = state.pending_event_bank.unwrap();
+    assert_ne!(first.serial, retry.serial);
+    assert!(!state.admit_sound_bank(first, [0; 32], 16));
+    assert!(state.admit_sound_bank(retry, [1; 32], 16));
+}

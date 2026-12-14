@@ -5935,6 +5935,7 @@ impl PlaybackSession {
         let mut preparation_probe =
             PreparationProbe::start(self.tick().0 + 1, self.world.map.displayed);
         self.world.prepare_battle_sources(self.assets.as_mut())?;
+        let mut banks = Vec::new();
         if self.world.battle.active()
             || self.world.battle.field_boot.is_some()
             || self
@@ -5973,12 +5974,12 @@ impl PlaybackSession {
                     self.world.audio.abandon_sound_bank(request);
                     continue;
                 };
-                self.world.audio.admit_sound_bank_with_count(
+                banks.push(crate::world::audio::SoundBankSource {
                     request,
-                    admission.content_digest,
-                    admission.bytes,
-                    Some(admission.sequence_count),
-                );
+                    content_digest: admission.content_digest,
+                    bytes: admission.bytes,
+                    sequence_count: Some(admission.sequence_count),
+                });
             }
         }
         self.queue_world_map_load_requests();
@@ -6186,7 +6187,17 @@ impl PlaybackSession {
         }
         // No readiness input commits until every pre-Sync provider operation
         // has succeeded. A transient IO retry cannot lose a ready map.
-        self.prepare_and_stage_bgm_run()?;
+        self.stage_bgm_with_banks(&banks)?;
+        // Publish only after the sound service accepted the bindings. A failed
+        // or replaced request cannot complete a newer request for this slot.
+        for bank in banks {
+            self.world.audio.admit_sound_bank_with_count(
+                bank.request,
+                bank.content_digest,
+                bank.bytes,
+                bank.sequence_count,
+            );
+        }
         self.commit_map_readiness(map_admissions)?;
         // The previous Run's published list was painted.
         self.world.global_visual.finish_persistence_painting();

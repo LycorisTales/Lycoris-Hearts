@@ -253,7 +253,15 @@ impl PlaybackSession {
         self.transcript_replay
     }
 
+    #[cfg(test)]
     pub(super) fn prepare_and_stage_bgm_run(&mut self) -> io::Result<()> {
+        self.stage_bgm_with_banks(&[])
+    }
+
+    pub(super) fn stage_bgm_with_banks(
+        &mut self,
+        banks: &[crate::world::audio::SoundBankSource],
+    ) -> io::Result<()> {
         let Some(port) = self.bgm_service.clone() else {
             return Ok(());
         };
@@ -280,7 +288,16 @@ impl PlaybackSession {
             .as_ref()
             .is_some_and(|owner| owner.has_native_sound())
         {
-            for (index, source) in self.world.audio.prepared_battle_banks.iter().enumerate() {
+            let mut candidates = self.world.audio.prepared_battle_banks;
+            for bank in banks {
+                let slot = if bank.request.slot == 9 {
+                    1
+                } else {
+                    bank.request.slot
+                };
+                candidates[(slot - 1) as usize] = Some(*bank);
+            }
+            for (index, source) in candidates.iter().enumerate() {
                 if let Some(source) = source {
                     sound_keys.insert((
                         index as i32 + 1,
@@ -306,14 +323,9 @@ impl PlaybackSession {
                     -2 => (-2, 1, request.id),
                     -3 => (-3, 2, request.id),
                     1..=7 => {
-                        let source = self.world.audio.prepared_battle_banks
-                            [(request.bank - 1) as usize]
-                            .ok_or_else(|| {
-                                self.bgm_dependency(format!(
-                                    "sound bank {} not loaded",
-                                    request.bank
-                                ))
-                            })?;
+                        let source = candidates[(request.bank - 1) as usize].ok_or_else(|| {
+                            self.bgm_dependency(format!("sound bank {} not loaded", request.bank))
+                        })?;
                         (request.bank, source.request.kind(), source.request.alias)
                     }
                     8 => {
@@ -612,6 +624,16 @@ impl PlaybackSession {
         alias: u32,
         reason: &str,
     ) -> io::Result<()> {
+        if (1..=7).contains(&slot) {
+            let pending = self.world.audio.pending_sound_banks().find(|r| {
+                (r.slot == slot || (r.slot == 9 && slot == 1))
+                    && r.alias == alias
+                    && r.kind() == kind
+            });
+            if let Some(request) = pending {
+                self.world.audio.abandon_sound_bank(request);
+            }
+        }
         let tick = self.tick().0.saturating_add(1);
         self.world.accuracy_limitation(
             crate::accuracy::UnsupportedBehavior::new(
