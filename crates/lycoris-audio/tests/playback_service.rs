@@ -1264,6 +1264,44 @@ fn a_retried_primary_block_delivers_its_current_secondary_mix_exactly_once() -> 
 
 // --- 9. snapshot restores ------------------------------------------------------
 
+#[test]
+fn restored_native_output_starts_at_the_next_published_picture() -> io::Result<()> {
+    use lycoris_audio::bgm_output::BgmConsumerCut;
+    let (sender, source, link) = session_publication_channel(1);
+    let sink = SimulatedSink::try_new(48_000, 48_000, 8_192)?.with_consume_speed(5);
+    let service = AudioPlaybackService::start(fast_config(800), source, sink)?;
+    let control = service.control();
+    let generation = link.next_generation();
+    let saved = 1_000;
+    assert!(link.begin_snapshot_generation(generation, saved));
+    let cut = BgmConsumerCut {
+        ee_tick: saved,
+        service_serial: 20,
+        span_serial: 20,
+    };
+    control
+        .restore_snapshot(saved, generation, Some((9, cut)))?
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|error| other(error.to_string()))??;
+    assert_eq!(service.clock().reading().tick, saved);
+    for offset in 1..=6 {
+        sender.publish(&native_transport_publication(
+            generation,
+            startup_sound_transport_batch(20 + offset, saved + offset)?,
+        ))?;
+    }
+    sender.close();
+    control.resume()?;
+    let report = service.join()?;
+    assert_eq!(report.ticks.len(), 6);
+    for (index, row) in report.ticks.iter().enumerate() {
+        let tick = saved + 1 + index as u64;
+        assert_eq!((row.tick, row.start_sample), (tick, tick * 800));
+    }
+    assert_eq!(report.final_clock.playback_sample, (saved + 7) * 800);
+    Ok(())
+}
+
 /// A snapshot load re-primes a cold service at the saved tick with no history:
 /// nothing before it is rendered or replayed, however late the tick is, and the
 /// restored session's next batch is accepted under the new generation and
