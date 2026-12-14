@@ -272,35 +272,21 @@ impl World {
         self.release_tail_effects(id);
         self.release_ground_water_effect(assets, interpreter.as_deref_mut(), id)?;
 
-        let mut detached = vec![id];
-        detached.extend(
-            self.actors
-                .iter()
-                .filter_map(|actor| match actor.attachment {
-                    Some(crate::placement::Attachment::CharacterBone { parent, .. })
-                        if parent == id =>
-                    {
-                        Some(actor.id)
-                    }
-                    _ => None,
-                }),
-        );
+        let mut detached = self.actors.children_native(id);
+        detached.push(id);
         for target in detached {
-            let mut changed = false;
             if let Some(actor) = self.actors.get_mut(target)
-                && actor.attachment.is_some()
+                && actor.character_parent().is_some()
             {
-                let local = crate::placement::Placement {
-                    position: actor.local_position(),
-                    posture: actor.local_posture(),
-                };
-                actor.attachment = None;
+                if let Some(crate::placement::Attachment::CharacterBone { transform, .. }) =
+                    actor.attachment
+                {
+                    actor.placement = transform.local;
+                    actor.attachment = None;
+                    actor.display_world = None;
+                }
+                actor.external_parent = None;
                 actor.attachment_serial = 0;
-                actor.placement = local;
-                actor.display_world = None;
-                changed = true;
-            }
-            if changed {
                 self.event_leave_parent_changed(target, false);
             }
         }

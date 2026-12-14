@@ -76,6 +76,7 @@ impl EquipmentRunOwner<ActorId> for EquipmentRunContext<'_> {
         if let Some(Attachment::CharacterBone { transform, .. }) = actor.attachment {
             actor.placement = transform.local;
             actor.attachment = None;
+            actor.external_parent = None;
             actor.attachment_serial = 0;
         }
         // A remaining background-root parent rejects the attach.

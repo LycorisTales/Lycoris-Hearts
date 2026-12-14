@@ -29,7 +29,7 @@ impl World {
             flags_0a |= u8::from(actor.render.differential_motion) << 1;
             flags_0a |= u8::from(actor.render.hierarchy_transform) << 2;
             flags_0a |= u8::from(actor.floor.landscape_follow) << 3;
-            flags_0a |= u8::from(actor.attachment.is_some()) << 4;
+            flags_0a |= u8::from(actor.external_parent.is_some()) << 4;
             flags_0a |= u8::from(actor.render.clip_out) << 5;
             self.actor_view.push(ActorView {
                 index: actor.id.index,
@@ -38,7 +38,7 @@ impl World {
                 flags_0a,
                 handler: actor.data_attached,
                 parent: actor.attachment.is_some(),
-                parent_node: matches!(actor.attachment, Some(Attachment::CharacterBone { .. })),
+                parent_node: actor.character_parent().is_some(),
                 anim: true,
                 move_class: actor.fall.is_some(),
                 rotate_class: true,
@@ -1750,6 +1750,38 @@ impl World {
         Ok(Some(root))
     }
 
+    fn detach_character_parent(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+        flags: u32,
+    ) -> io::Result<()> {
+        if flags & 6 == 6 {
+            return Ok(());
+        }
+        if flags & 3 == 1 {
+            self.refresh_bone_attached_world(assets, id)?;
+        }
+        if let Some(entry) = self.actors.get_mut(id) {
+            if flags & 4 == 0 {
+                entry.external_parent = None;
+            }
+            if flags & 2 == 0 && matches!(entry.attachment, Some(Attachment::CharacterBone { .. }))
+            {
+                entry.placement =
+                    placement::attach_local(entry.attachment, entry.placement, flags & 1 != 0);
+                entry.rotate.set_chara_posture(entry.placement.posture);
+                entry.attachment = None;
+                entry.display_world = None;
+            }
+            if entry.character_parent().is_none() {
+                entry.attachment_serial = 0;
+                self.event_leave_parent_changed(id, false);
+            }
+        }
+        Ok(())
+    }
+
     /// The handler's matrix update that attaching and detaching a parent run
     /// before reading the world matrix: a local written earlier in the same
     /// run reaches the world they keep.
@@ -2856,24 +2888,57 @@ impl World {
                 let Some(parent) = self.resolve_ref(parent, *created) else {
                     return Ok(false);
                 };
-                let bone = node_bytes(&name);
-                if flags & 1 != 0 {
-                    self.refresh_bone_attached_world(assets, id)?;
+                if flags & 6 == 6 {
+                    return Ok(true);
                 }
-                if let Some(entry) = self.actors.get(id) {
-                    let local =
-                        placement::attach_local(entry.attachment, entry.placement, flags & 1 != 0);
-                    let attachment = Some(Attachment::CharacterBone {
-                        parent,
-                        bone,
-                        transform: crate::placement::AttachedTransform {
-                            local,
-                            world: entry.placement,
-                            resolved: false,
-                            keep_world: flags & 1 != 0,
-                        },
-                    });
-                    self.actors.set_attachment_native(id, attachment)?;
+                let bone = node_bytes(&name);
+                if self
+                    .actors
+                    .get(id)
+                    .is_some_and(|entry| entry.character_parent().is_some())
+                {
+                    self.detach_character_parent(assets, id, u32::from(flags))?;
+                }
+                if self.actors.get(id).is_none_or(|a| a.attachment.is_some())
+                    || self.actors.descendants_native(id).contains(&parent)
+                {
+                    return Ok(false);
+                }
+                let root_link = flags & 2 == 0;
+                let parent_handler = self
+                    .actors
+                    .get(parent)
+                    .is_some_and(|entry| entry.data_attached);
+                if root_link
+                    && bone[0] != 0
+                    && (!parent_handler
+                        || !matches!(
+                            self.attachment_parent_matrix(assets, parent, &bone)?,
+                            super::AttachNode::Resolved(_)
+                        ))
+                {
+                    return Ok(false);
+                }
+                let entry = self.actors.get(id).unwrap();
+                let external = flags & 4 == 0 && entry.data_attached && parent_handler;
+                if !root_link && !external {
+                    return Ok(false);
+                }
+                let attachment = Some(Attachment::CharacterBone {
+                    parent,
+                    bone,
+                    transform: crate::placement::AttachedTransform {
+                        local: entry.placement,
+                        world: entry.placement,
+                        resolved: false,
+                        keep_world: flags & 1 != 0,
+                    },
+                });
+                self.actors.set_attachment_native(id, attachment)?;
+                let entry = self.actors.get_mut(id).unwrap();
+                entry.external_parent = external.then_some(parent);
+                if !root_link {
+                    entry.attachment = None;
                 }
                 // Attaching rebases the kept world through the target's world
                 // matrix, then updates the handler matrix: a local written
@@ -2939,35 +3004,7 @@ impl World {
                 let Some(id) = self.resolve_ref(actor, *created) else {
                     return Ok(false);
                 };
-                // Detaching a parent: flags 6 together return at once. Bit 0
-                // copies the handler's world matrix into its own position and
-                // rotation; without it (and without bit 1) only the parent
-                // link is cleared, so the hand-relative local transform
-                // becomes the world transform.
-                if flags & 6 == 6 {
-                    return Ok(true);
-                }
-                if flags & 3 == 1 {
-                    self.refresh_bone_attached_world(assets, id)?;
-                }
-                if flags & 3 == 0
-                    && let Some(entry) = self.actors.get_mut(id)
-                {
-                    let position = entry.local_position();
-                    let posture = entry.local_posture();
-                    entry.placement.position = position;
-                    entry.placement.posture = posture;
-                }
-                // The handler's rotation is what detach wrote; an idle
-                // rotate class must not restore the attached local yaw.
-                if flags & 2 == 0
-                    && let Some(entry) = self.actors.get_mut(id)
-                {
-                    let posture = entry.placement.posture;
-                    entry.rotate.set_chara_posture(posture);
-                }
-                self.actors.set_attachment_native(id, None)?;
-                self.event_leave_parent_changed(id, false);
+                self.detach_character_parent(assets, id, flags)?;
                 Ok(true)
             }
             Call::ParentCollisionOverride { actor, attached } => {

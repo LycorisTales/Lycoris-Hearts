@@ -470,24 +470,22 @@ pub(crate) fn process_with_scripts(
                         format!("change map state 3 (arm {arm:#010x}) requires the sound play gate; the sound owner is unavailable"), Some(0x44));
                 }
                 if transition.flags & 2 != 0 {
-                    let victims: Vec<_> = world
-                        .actors
-                        .iter()
-                        .filter(|actor| {
-                            (actor.number >= 1000 || actor.packed != 0)
-                                && !matches!(
-                                    actor.attachment,
-                                    Some(crate::placement::Attachment::CharacterBone { .. })
-                                )
-                        })
-                        .take(4)
-                        .map(|actor| actor.id)
-                        .collect();
-                    // A run that spends its whole budget of four ends there,
-                    // even when it deleted the last one: the next run finds
-                    // nothing left and moves on.
-                    let spent = victims.len() == 4;
-                    for id in victims {
+                    // Deletion callbacks can detach a later child or retire other slots.
+                    let mut remaining = 4;
+                    for index in 0..crate::actors::ACTOR_SLOTS {
+                        let Some(actor) = world
+                            .actors
+                            .id_at_index(index)
+                            .and_then(|id| world.actors.get(id))
+                        else {
+                            continue;
+                        };
+                        if actor.character_parent().is_some()
+                            || (actor.number < 1000 && actor.packed & 255 == 0)
+                        {
+                            continue;
+                        }
+                        let id = actor.id;
                         if world.remove_actor_with_scripts(
                             assets,
                             interpreter.as_deref_mut(),
@@ -495,17 +493,11 @@ pub(crate) fn process_with_scripts(
                         )? {
                             world.stats.actors_removed =
                                 world.stats.actors_removed.saturating_add(1);
+                            remaining -= 1;
+                            if remaining == 0 {
+                                return Ok(());
+                            }
                         }
-                    }
-                    let more = world.actors.iter().any(|actor| {
-                        (actor.number >= 1000 || actor.packed != 0)
-                            && !matches!(
-                                actor.attachment,
-                                Some(crate::placement::Attachment::CharacterBone { .. })
-                            )
-                    });
-                    if spent || more {
-                        return Ok(());
                     }
                 }
                 advance(world);

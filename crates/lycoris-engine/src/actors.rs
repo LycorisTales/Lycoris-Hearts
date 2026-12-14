@@ -191,6 +191,9 @@ pub struct Actor {
 
     pub camera_walk: Option<crate::character_display::CharacterWalk>,
     pub attachment: Option<Attachment>,
+    /// External handler linkage can survive the root transform link.
+    #[serde(default)]
+    pub(crate) external_parent: Option<ActorId>,
     /// Children are prepended to a parent's list. A kept serial preserves sibling order
     /// across detach/reattach, slot reuse, cloning and checkpoint restore.
     pub attachment_serial: u64,
@@ -732,6 +735,13 @@ impl Actor {
         }
     }
 
+    pub(crate) fn character_parent(&self) -> Option<ActorId> {
+        match self.attachment {
+            Some(Attachment::CharacterBone { parent, .. }) => Some(parent),
+            _ => self.external_parent,
+        }
+    }
+
     pub fn local_position(&self) -> crate::placement::Vector3 {
         match self.attachment {
             Some(
@@ -1075,6 +1085,10 @@ impl ActorStore {
         let actor = self
             .get_mut(id)
             .ok_or_else(|| io::Error::other("attachment actor no longer live"))?;
+        actor.external_parent = match attachment {
+            Some(Attachment::CharacterBone { parent, .. }) if actor.data_attached => Some(parent),
+            _ => None,
+        };
         actor.attachment = attachment;
         actor.attachment_serial = serial;
         Ok(true)
@@ -1085,7 +1099,10 @@ impl ActorStore {
     /// Zero serials occur only in field-only fixtures that directly assign an
     /// attachment; their stable descending slot order remains deterministic.
     pub fn children_native(&self, parent: ActorId) -> Vec<ActorId> {
-        let mut children: Vec<_> = self.iter().filter(|actor| matches!(actor.attachment, Some(Attachment::CharacterBone {parent: owner,..}) if owner==parent)).collect();
+        let mut children: Vec<_> = self
+            .iter()
+            .filter(|actor| actor.character_parent() == Some(parent))
+            .collect();
         children.sort_by(|a, b| {
             b.attachment_serial
                 .cmp(&a.attachment_serial)
@@ -1123,6 +1140,10 @@ impl ActorStore {
             fold(&actor.id.index.to_le_bytes());
             fold(&actor.id.generation.to_le_bytes());
             fold(&actor.attachment_serial.to_le_bytes());
+            if let Some(parent) = actor.external_parent {
+                fold(&parent.index.to_le_bytes());
+                fold(&parent.generation.to_le_bytes());
+            }
         }
     }
 
@@ -1452,6 +1473,7 @@ impl ActorStore {
                     walking_distance: 0.0,
                     camera_walk: None,
                     attachment: None,
+                    external_parent: None,
                     attachment_serial: 0,
                     anim: CharacterAnim::new(),
                     animation_sets: [None; ANIMATION_SLOTS],
@@ -1703,6 +1725,7 @@ impl ActorStore {
         // Owned, not shared: the clone starts unparented and unequipped, and
         // its own children are cloned below.
         actor.attachment = None;
+        actor.external_parent = None;
         actor.attachment_serial = 0;
         actor.equipped = Vec::new();
         actor.equipment_item = None;
@@ -1936,12 +1959,12 @@ impl ActorStore {
         // keeping a dangling one; the generation check would already refuse it.
         for slot in &mut self.slots {
             if let Some(actor) = slot.actor.as_mut()
-                && matches!(
-                    actor.attachment,
-                    Some(Attachment::CharacterBone { parent, .. }) if parent == id
-                )
+                && actor.character_parent() == Some(id)
             {
-                actor.attachment = None;
+                actor.external_parent = None;
+                if matches!(actor.attachment, Some(Attachment::CharacterBone { .. })) {
+                    actor.attachment = None;
+                }
                 actor.attachment_serial = 0;
             }
         }

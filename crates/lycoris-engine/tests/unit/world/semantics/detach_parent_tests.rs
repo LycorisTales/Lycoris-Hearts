@@ -164,3 +164,53 @@ fn a_rider_tilts_with_its_mounts_body_slope() -> io::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn model_detach_keeps_background_link_and_named_attach_requires_a_node() -> io::Result<()> {
+    let (mut world, child) = held_stick()?;
+    let origin = RequestOrigin {
+        tick: 0,
+        slot: 0,
+        mode: 1,
+        script: 1,
+    };
+    let attach = |name| Call::AttachParent {
+        child: ActorRef {
+            number: 2211,
+            index: child.index,
+            variant: 0,
+        },
+        parent: ActorRef {
+            number: 8,
+            index: 0,
+            variant: 0,
+        },
+        name,
+        flags: 0,
+    };
+    assert!(!world.apply_call(
+        &mut NoAssets,
+        origin,
+        0x26,
+        attach(NodeName::Inline([1; 16])),
+        &mut None,
+        None
+    )?);
+    assert!(world.actors.get(child).unwrap().attachment.is_none());
+    let background = Some(Attachment::BackgroundRoot {
+        name: [1; 16],
+        transform: Default::default(),
+    });
+    world.actors.set_attachment_native(child, background)?;
+    assert!(!world.apply_call(
+        &mut NoAssets,
+        origin,
+        0x26,
+        attach(NodeName::None),
+        &mut None,
+        None
+    )?);
+    world.detach_actor_model(child)?;
+    assert_eq!(world.actors.get(child).unwrap().attachment, background);
+    Ok(())
+}

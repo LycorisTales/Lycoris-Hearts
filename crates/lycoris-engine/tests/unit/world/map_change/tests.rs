@@ -651,3 +651,43 @@ fn only_attached_primary_teardown_retires_scene_owners() -> std::io::Result<()> 
     assert_eq!(actor.placement.position.x, 3.);
     Ok(())
 }
+
+#[test]
+fn purge_observes_children_detached_ahead_of_the_cursor_only() -> io::Result<()> {
+    for parent_first in [true, false] {
+        let mut world = World::new(GameBuild::Debug, Default::default());
+        let mut scripts = crate::interpreter::Interpreter::new(
+            crate::flags::EventFlags::from_words([0; 256]),
+            crate::rng::EngineRandom::from_seed(1),
+        );
+        let base = actor(&mut world, 9, 0x10000000);
+        let a = actor(&mut world, 1001, 0);
+        let b = actor(&mut world, 1002, 0);
+        let (parent, child) = if parent_first { (a, b) } else { (b, a) };
+        world.actors.set_attachment_native(
+            child,
+            Some(Attachment::CharacterBone {
+                parent,
+                bone: [0; 16],
+                transform: Default::default(),
+            }),
+        )?;
+        world.map.transition = Some(MapTransition {
+            from_slot: 0,
+            to_slot: 0,
+            map: 1,
+            started_tick: 0,
+            fade_frames: 0,
+            state: 3,
+            flags: 2,
+            script_file_wait_remaining: 0,
+            saved_model_fast: false,
+        });
+        process_with_scripts(&mut world, &mut NoAssets, Some(&mut scripts))?;
+        assert_eq!(world.map.transition.unwrap().state, 4);
+        assert!(world.actors.get(base).is_some());
+        assert!(world.actors.get(parent).is_none());
+        assert_eq!(world.actors.get(child).is_none(), parent_first);
+    }
+    Ok(())
+}
