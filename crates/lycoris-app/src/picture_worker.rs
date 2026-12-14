@@ -105,7 +105,7 @@ const ACTOR_MODEL_INDEX_BASE: u32 = crate::map_view::MAP_MODEL_INDEX + 1;
 
 struct ParticleSource<'a> {
     pack: &'a std::sync::Arc<lycoris_engine::world::MapParticlePack>,
-    bindings: Vec<(usize, usize)>,
+    bindings: &'a [lycoris_engine::session::ParticleEngineBinding],
     model_index: u32,
     owner: String,
     drawn: bool,
@@ -3836,11 +3836,7 @@ impl Picture {
         if let Some(map) = snapshot.particle_map.as_ref() {
             candidates.push(ParticleSource {
                 pack: &map.pack,
-                bindings: map
-                    .bindings
-                    .iter()
-                    .map(|binding| (binding.engine, binding.material))
-                    .collect(),
+                bindings: &map.bindings,
                 model_index: crate::map_view::MAP_MODEL_INDEX,
                 owner: format!("map {}", map.pack.map),
                 drawn: true,
@@ -3854,11 +3850,7 @@ impl Picture {
         for actor in &snapshot.particle_actors {
             candidates.push(ParticleSource {
                 pack: &actor.pack,
-                bindings: actor
-                    .bindings
-                    .iter()
-                    .map(|binding| (binding.engine, binding.material))
-                    .collect(),
+                bindings: &actor.bindings,
                 model_index: u32::from(actor.actor.index).saturating_add(ACTOR_MODEL_INDEX_BASE),
                 owner: format!("actor slot {} disk {}", actor.actor.index, actor.disk.0),
                 drawn: actor.drawn,
@@ -3913,7 +3905,7 @@ impl Picture {
             let visible_bindings: Vec<(usize, usize)> = source
                 .bindings
                 .iter()
-                .copied()
+                .map(|b| (b.engine, b.material))
                 .filter(|(_, material)| {
                     let Some(node) = source.pack.tree.get(*material) else {
                         return true;
@@ -3941,21 +3933,25 @@ impl Picture {
             };
             for draw in &mut draws {
                 draw.screen_locked &= source.specified_camera;
-                let object_rate = source
-                    .bindings
-                    .iter()
-                    .enumerate()
-                    .find_map(|(index, (_, material))| {
-                        (source.pack.tree.get(*material)?.node_index == draw.node_index as usize)
-                            .then(|| source.object_colour_rates.get(index).copied())
-                            .flatten()
-                    })
-                    .unwrap_or([1.0; 4]);
-                draw.set_programmable_colour_rate(if source.object_rates_complete {
-                    object_rate
-                } else {
-                    std::array::from_fn(|lane| source.colour_rate[lane] * object_rate[lane])
-                });
+                let Some((index, binding)) = source.bindings.iter().enumerate().find(|(_, b)| {
+                    source
+                        .pack
+                        .tree
+                        .get(b.material)
+                        .is_some_and(|node| node.node_index == draw.node_index as usize)
+                }) else {
+                    continue;
+                };
+                let mut rate = source
+                    .object_colour_rates
+                    .get(index)
+                    .copied()
+                    .unwrap_or([1.; 4]);
+                if !source.object_rates_complete {
+                    rate = std::array::from_fn(|lane| source.colour_rate[lane] * rate[lane]);
+                }
+                rate[3] *= binding.facing_alpha_bits.map_or(1., f32::from_bits);
+                draw.set_programmable_colour_rate(rate);
             }
 
             let live: usize = draws.iter().map(|draw| draw.elements.len()).sum();
@@ -4016,7 +4012,7 @@ impl Picture {
                     source
                         .bindings
                         .iter()
-                        .any(|(engine, _)| *engine == element.engine)
+                        .any(|binding| binding.engine == element.engine)
                 })
             })
             .count();

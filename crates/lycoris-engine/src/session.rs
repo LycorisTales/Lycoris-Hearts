@@ -1896,6 +1896,8 @@ impl MapPresentation {
 /// share this engine and never publish a duplicate draw binding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ParticleEngineBinding {
+    #[serde(default)]
+    pub facing_alpha_bits: Option<u32>,
     pub engine: usize,
     pub material: usize,
 }
@@ -2896,6 +2898,9 @@ impl TickSnapshot {
             for binding in &map.bindings {
                 word(binding.engine as u32);
                 word(binding.material as u32);
+                if let Some(alpha) = binding.facing_alpha_bits {
+                    word(alpha);
+                }
             }
         }
         // Actor-owned trees. An absent list writes nothing, so a session with
@@ -2930,6 +2935,9 @@ impl TickSnapshot {
                 for (index, binding) in actor.bindings.iter().enumerate() {
                     word(binding.engine as u32);
                     word(binding.material as u32);
+                    if let Some(alpha) = binding.facing_alpha_bits {
+                        word(alpha);
+                    }
                     for lane in actor
                         .object_colour_rates
                         .get(index)
@@ -8036,6 +8044,38 @@ fn particles(
     (presentation, sprites)
 }
 
+pub(crate) fn particle_object_rate(
+    actor_state: &crate::actors::Actor,
+    node_index: usize,
+) -> [f32; 4] {
+    let rates = actor_state
+        .auto_rate
+        .named_rate(node_index as u32)
+        .unwrap_or(&actor_state.auto_rate);
+    let renderer = actor_state
+        .animation
+        .colours
+        .as_ref()
+        .filter(|colours| {
+            colours.layout.nodes.get(node_index).is_some_and(|node| {
+                matches!(
+                    node.destination,
+                    crate::animation_colour::ColourDestination::ParticleEngine(_)
+                )
+            })
+        })
+        .and_then(|colours| colours.colour_value_for_node(node_index).ok());
+    let programmable = if renderer.is_some() {
+        rates.programmable_extra_rate()
+    } else {
+        let mut rate = rates.colour_rate_product();
+        rate[3] = rates.transparency_product();
+        rate
+    };
+    let renderer = renderer.unwrap_or([1.0; 4]);
+    std::array::from_fn(|lane| programmable[lane] * renderer[lane])
+}
+
 fn map_particles(world: &crate::world::World) -> Option<MapParticlePresentation> {
     let owner = world.map_particle_owner.as_ref()?;
     let bindings = owner
@@ -8048,7 +8088,17 @@ fn map_particles(world: &crate::world::World) -> Option<MapParticlePresentation>
                 return None;
             }
             let engine = world.particles.emitters.get(*emitter)?.engine;
-            Some(ParticleEngineBinding { engine, material })
+            Some(ParticleEngineBinding {
+                engine,
+                material,
+                facing_alpha_bits: world
+                    .particles
+                    .engines
+                    .get(engine)?
+                    .clip_out
+                    .auto_transparent
+                    .map(f32::to_bits),
+            })
         })
         .collect();
     Some(MapParticlePresentation {
@@ -8078,7 +8128,17 @@ fn actor_particles(world: &crate::world::World) -> Vec<ActorParticlePresentation
                         return None;
                     }
                     let engine = world.particles.emitters.get(*emitter)?.engine;
-                    Some(ParticleEngineBinding { engine, material })
+                    Some(ParticleEngineBinding {
+                        engine,
+                        material,
+                        facing_alpha_bits: world
+                            .particles
+                            .engines
+                            .get(engine)?
+                            .clip_out
+                            .auto_transparent
+                            .map(f32::to_bits),
+                    })
                 })
                 .collect::<Vec<_>>();
             if bindings.is_empty() {
@@ -8092,32 +8152,7 @@ fn actor_particles(world: &crate::world::World) -> Vec<ActorParticlePresentation
                     else {
                         return [1.0; 4];
                     };
-                    let rates = actor_state
-                        .auto_rate
-                        .named_rate(node_index as u32)
-                        .unwrap_or(&actor_state.auto_rate);
-                    let renderer = actor_state
-                        .animation
-                        .colours
-                        .as_ref()
-                        .filter(|colours| {
-                            colours.layout.nodes.get(node_index).is_some_and(|node| {
-                                matches!(
-                                    node.destination,
-                                    crate::animation_colour::ColourDestination::ParticleEngine(_)
-                                )
-                            })
-                        })
-                        .and_then(|colours| colours.colour_value_for_node(node_index).ok());
-                    let programmable = if renderer.is_some() {
-                        rates.programmable_extra_rate()
-                    } else {
-                        let mut rate = rates.colour_rate_product();
-                        rate[3] = rates.transparency_product();
-                        rate
-                    };
-                    let renderer = renderer.unwrap_or([1.0; 4]);
-                    std::array::from_fn(|lane| programmable[lane] * renderer[lane])
+                    particle_object_rate(actor_state, node_index)
                 })
                 .collect();
             Some(ActorParticlePresentation {

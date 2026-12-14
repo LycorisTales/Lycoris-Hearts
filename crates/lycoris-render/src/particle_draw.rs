@@ -434,6 +434,15 @@ pub struct EngineDraw {
 impl EngineDraw {
     pub fn set_programmable_colour_rate(&mut self, rate: [f32; 4]) {
         self.programmable_colour_rate = rate;
+        // Apply to a newly prepared draw, keeping layer and forced buckets.
+        if rate[3] < 1. {
+            if self.bucket == 0 {
+                self.bucket = 2;
+            }
+            if self.image.is_none() {
+                self.zmsk = Some(true);
+            }
+        }
     }
 
     pub fn apply_colour_rate(&mut self, rate: Option<[f32; 4]>) {

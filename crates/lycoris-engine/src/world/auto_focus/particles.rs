@@ -319,6 +319,7 @@ pub fn image_alpha(package: &[u8], fis_offset: usize, csa: u8) -> Option<AlphaPl
 
 /// One owner's engine bindings: `(engine, tree entry)`.
 struct Owner<'w> {
+    actor: Option<&'w crate::actors::Actor>,
     pack: &'w Arc<MapParticlePack>,
     bindings: Vec<(usize, usize)>,
     /// The owner's engines draw through its specified camera (bucket 12).
@@ -367,6 +368,9 @@ impl crate::world::World {
                 if node.specified_camera && owner.specified_camera {
                     continue;
                 }
+                let rate = owner.actor.map_or(1., |actor| {
+                    crate::session::particle_object_rate(actor, node.node_index)[3]
+                }) * engine.clip_out.auto_transparent.unwrap_or(1.);
                 let parameters = &node.parameters;
                 let renderer = parameters.renderer;
                 let forced = parameters.clip_out.object_flags & 0x1000 != 0;
@@ -378,7 +382,7 @@ impl crate::world::World {
                     let Some(blend) = fact.blend else {
                         continue;
                     };
-                    (depth_write_masked(None, false, blend), blend != 0, None)
+                    (depth_write_masked(None, rate < 1., blend), blend != 0, None)
                 } else {
                     let Some(material_entry) =
                         owner.pack.materials.get(material).and_then(Option::as_ref)
@@ -497,7 +501,7 @@ impl crate::world::World {
                     push_quad(
                         corners,
                         element.uvs,
-                        alpha,
+                        alpha.map(|a| (a * rate).clamp(0., ELEMENT_COLOUR_MAXIMUM)),
                         texture_index,
                         blocks,
                         &mut surface,
@@ -529,6 +533,7 @@ impl crate::world::World {
             owners.push(Owner {
                 pack: &owner.pack,
                 bindings,
+                actor: None,
                 specified_camera: false,
             });
         }
@@ -557,6 +562,7 @@ impl crate::world::World {
             owners.push(Owner {
                 pack,
                 bindings,
+                actor: Some(actor),
                 specified_camera: actor.specified_camera.is_some(),
             });
         }
