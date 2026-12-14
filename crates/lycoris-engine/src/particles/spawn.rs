@@ -179,7 +179,7 @@ fn volume_point(
                 *value = random.sign();
             }
             for lane in 0..3 {
-                out[lane] = magnitude[lane] * sign[lane] * axis(extent, lane);
+                out[lane] = fp::mul(magnitude[lane] * sign[lane], axis(extent, lane));
             }
             out
         }
@@ -193,34 +193,42 @@ fn volume_point(
             } else {
                 math::shaped(unit, k)
             };
-            let theta = 2.0 * math::PI * random.unit();
-            let phi = math::PI * random.unit();
+            let theta = fp::mul(2., fp::mul(math::PI, random.unit()));
+            let phi = fp::mul(math::PI, random.unit());
             let [cos_theta, sin_theta] = math::fast_sincos(theta);
             if extent[1] == 0.0 {
                 [
-                    f * extent[0] * cos_theta,
+                    fp::mul(cos_theta, fp::mul(f, extent[0])),
                     0.0,
-                    f * extent[2] * sin_theta,
+                    fp::mul(sin_theta, fp::mul(f, extent[2])),
                     0.0,
                 ]
             } else {
                 let [cos_phi, sin_phi] = math::fast_sincos(phi);
                 [
-                    f * extent[0] * cos_theta * sin_phi,
-                    f * extent[1] * cos_phi,
-                    f * extent[2] * sin_theta * sin_phi,
+                    fp::mul(sin_phi, fp::mul(cos_theta, fp::mul(f, extent[0]))),
+                    fp::mul(cos_phi, fp::mul(f, extent[1])),
+                    fp::mul(sin_phi, fp::mul(sin_theta, fp::mul(f, extent[2]))),
                     0.0,
                 ]
             }
         }
 
         Volume::Spot => {
-            let height = extent[2] * random.unit();
-            let theta = 2.0 * math::PI * random.unit();
+            let height = fp::mul(extent[2], random.unit());
+            let theta = fp::mul(2., fp::mul(math::PI, random.unit()));
             let shape = math::shaped(random.unit(), k);
-            let radius = height * math::fast_tan(0.5 * extent[0] * shape);
+            let radius = fp::mul(
+                height,
+                math::fast_tan(fp::mul(0.5, fp::mul(extent[0], shape))),
+            );
             let [cos_theta, sin_theta] = math::fast_sincos(theta);
-            [radius * cos_theta, height, radius * sin_theta, 0.0]
+            [
+                fp::mul(radius, cos_theta),
+                height,
+                fp::mul(radius, sin_theta),
+                0.0,
+            ]
         }
 
         Volume::Cylinder { .. } | Volume::CylinderSurface { .. } => {
@@ -231,15 +239,20 @@ fn volume_point(
             } else {
                 math::shaped(unit, k)
             };
-            let theta = 2.0 * math::PI * random.unit();
+            let theta = fp::mul(2., fp::mul(math::PI, random.unit()));
 
             let y = if extent[1] == 0.0 {
                 0.0
             } else {
-                2.0 * (extent[1] * random.unit()) - extent[1]
+                fp::sub(fp::mul(2., fp::mul(extent[1], random.unit())), extent[1])
             };
             let [cos_theta, sin_theta] = math::fast_sincos(theta);
-            [cos_theta * f * extent[0], y, sin_theta * f * extent[2], 0.0]
+            [
+                fp::mul(cos_theta, fp::mul(f, extent[0])),
+                y,
+                fp::mul(sin_theta, fp::mul(f, extent[2])),
+                0.0,
+            ]
         }
         Volume::Mesh => return mesh_volume_point(parameters, mesh, normal, random, diagnostics),
     })
@@ -277,29 +290,29 @@ fn mesh_volume_point(
     *sampled_normal = Some([normal[0], normal[1], normal[2], 0.0]);
 
     let radius = math::shaped(random.unit(), parameters.falloff);
-    let azimuth = 2.0 * math::PI * random.unit();
-    let polar = math::PI * random.unit();
+    let azimuth = fp::mul(2., fp::mul(math::PI, random.unit()));
+    let polar = fp::mul(math::PI, random.unit());
     let [cos_azimuth, sin_azimuth] = math::fast_sincos(azimuth);
     let extent = parameters.extent;
     let offset = if extent[1] == 0.0 {
         [
-            cos_azimuth * radius * extent[0],
+            fp::mul(cos_azimuth, fp::mul(radius, extent[0])),
             0.0,
-            sin_azimuth * radius * extent[2],
+            fp::mul(sin_azimuth, fp::mul(radius, extent[2])),
         ]
     } else {
         let [cos_polar, sin_polar] = math::fast_sincos(polar);
         [
-            sin_polar * cos_azimuth * radius * extent[0],
-            cos_polar * radius * extent[1],
-            sin_polar * sin_azimuth * radius * extent[2],
+            fp::mul(sin_polar, fp::mul(cos_azimuth, fp::mul(radius, extent[0]))),
+            fp::mul(cos_polar, fp::mul(radius, extent[1])),
+            fp::mul(sin_polar, fp::mul(sin_azimuth, fp::mul(radius, extent[2]))),
         ]
     };
     let push = parameters.mesh_normal_push;
     Some([
-        position[0] + normal[0] * push + offset[0],
-        position[1] + normal[1] * push + offset[1],
-        position[2] + normal[2] * push + offset[2],
+        fp::add(fp::add(offset[0], position[0]), fp::mul(normal[0], push)),
+        fp::add(fp::add(offset[1], position[1]), fp::mul(normal[1], push)),
+        fp::add(fp::add(offset[2], position[2]), fp::mul(normal[2], push)),
         0.0,
     ])
 }

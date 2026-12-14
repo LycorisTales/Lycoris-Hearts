@@ -35,38 +35,43 @@ pub fn fast_sincos(angle: f32) -> [f32; 2] {
 /// divided by cosine.
 pub fn fast_tan(angle: f32) -> f32 {
     let [cosine, sine] = fast_sincos(angle);
-    sine / cosine
+    crate::fall_control::ee::div(sine, cosine)
 }
 
 /// `fast_expf`: the six-term series 1 + x + x^2/2 + x^3/6 + x^4/24 + x^5/120
 /// + x^6/720, summed in the routine's order. It is not `exp`: it parts from it
 /// beyond |x| of about 2 and turns negative near x = -4.
 pub fn fast_exp(x: f32) -> f32 {
-    let square = x * x;
-    let cube = square * x;
-    let mut sum = 1.0 + x;
-    sum += 0.5 * square;
-    sum += f32::from_bits(0x3e2a_aaab) * cube;
-    sum += f32::from_bits(0x3d2a_aaab) * (square * square);
-    sum += f32::from_bits(0x3c08_8889) * (cube * square);
-    sum + f32::from_bits(0x3ab6_0b61) * (cube * cube)
+    use crate::fall_control::ee::{add, mul};
+    let square = mul(x, x);
+    let cube = mul(square, x);
+    let mut sum = add(1., x);
+    sum = add(sum, mul(0.5, square));
+    sum = add(mul(f32::from_bits(0x3e2a_aaab), cube), sum);
+    sum = add(sum, mul(f32::from_bits(0x3d2a_aaab), mul(square, square)));
+    sum = add(mul(f32::from_bits(0x3c08_8889), mul(cube, square)), sum);
+    add(sum, mul(f32::from_bits(0x3ab6_0b61), mul(cube, cube)))
 }
 
 pub fn shaped(unit: f32, falloff: f32) -> f32 {
     if falloff == 0.0 {
         unit
     } else {
-        1.0 - fast_exp(falloff * (-unit * unit))
+        use crate::fall_control::ee::{mul, sub};
+        sub(1., fast_exp(mul(falloff, mul(-unit, unit))))
     }
 }
 
 pub fn transform(vector: Vector, matrix: &Matrix) -> Vector {
     let mut out = [0.0f32; 4];
     for lane in 0..4 {
-        out[lane] = vector[0] * matrix[0][lane]
-            + vector[1] * matrix[1][lane]
-            + vector[2] * matrix[2][lane]
-            + vector[3] * matrix[3][lane];
+        use crate::vu0::{madd, mul};
+        let xy = madd(mul(vector[0], matrix[0][lane]), vector[1], matrix[1][lane]);
+        out[lane] = madd(
+            madd(xy, vector[2], matrix[2][lane]),
+            vector[3],
+            matrix[3][lane],
+        );
     }
     out
 }

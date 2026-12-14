@@ -34,3 +34,17 @@ fn fast_tan_divides_the_fast_sincos_lanes() {
         assert!((f64::from(fast_tan(angle)) - f64::from(angle).tan()).abs() < 1.0e-4);
     }
 }
+
+#[test]
+fn birth_polynomial_and_trig_match_executed_register_words() {
+    assert_eq!(fast_exp(-0.25).to_bits(), 0x3f47_5f7b);
+    assert_eq!(shaped(0.5, 1.0).to_bits(), 0x3e62_8214);
+    assert_eq!(
+        fast_sincos(0.75).map(f32::to_bits),
+        [0x3f3b_4ff6, 0x3f2e_7fe0]
+    );
+    assert_eq!(
+        fast_sincos(-f32::from_bits(0x4096_cbe4)).map(f32::to_bits),
+        [0xbbe2_f177, 0x3f80_001d]
+    );
+}
