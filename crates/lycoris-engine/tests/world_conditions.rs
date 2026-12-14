@@ -263,6 +263,24 @@ fn base_0x06_answers_a_character_to_character_distance() -> io::Result<()> {
         word0,
         0x8000_0000 | (29 << 16)
     ))?);
+    // Each small square vanishes when added separately to 100 squared.
+    let id = world
+        .actors
+        .find(1, 0)
+        .ok_or_else(|| io::Error::other("no target"))?;
+    world
+        .actors
+        .get_mut(id)
+        .ok_or_else(|| io::Error::other("no target"))?
+        .placement
+        .position = Vector3::new(100., 0.01953125, 0.01953125);
+    assert!(answered(ask(
+        &mut world,
+        &mut assets,
+        0x06,
+        word0,
+        100 << 16
+    ))?);
     // byte 7 bit 6 makes the far end a stand position, which is reported.
     assert!(
         ask(

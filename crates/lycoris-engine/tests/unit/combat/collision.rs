@@ -163,6 +163,25 @@ fn miss_locks_but_skips_all_records_counters_and_chains() {
 }
 
 #[test]
+fn critical_product_is_chopped_before_integer_conversion() {
+    let mut rows = roster();
+    let mut hit = request();
+    hit.attack.damage.power = 0.22;
+    let mut rng = words(&[0, 0, 0, 99, 99]);
+    let result = resolve_hit(
+        &mut rows,
+        &hit,
+        HitFacts::default(),
+        &mut rng,
+        &mut NoHitEffects,
+    )
+    .unwrap();
+    assert!(result.critical_bonus_applied);
+    // Five times the stored multiplier produces 0x40df_ffff.
+    assert_eq!(result.damage, 6);
+}
+
+#[test]
 fn critical_multiplier_applies_once_per_swing_with_fixed_rng_order() {
     let mut rows = roster();
     // Draw order: hit-back, physical hit, random float, critical, low-damage voice.

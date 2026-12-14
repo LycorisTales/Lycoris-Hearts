@@ -19,7 +19,15 @@ fn fast_sincos_preserves_lane_order_and_quadrants() -> std::io::Result<()> {
 fn polynomial_reduction_matches_axes_and_quadrants() -> std::io::Result<()> {
     use lycoris_assets::trig::{precious_sincos, zero_sincos};
     assert_eq!(precious_sincos(0.)?, zero_sincos());
-    assert_eq!(precious_sincos(0.)?[0].to_bits(), 0x3f7f_fffe);
+    assert_eq!(precious_sincos(0.)?[0].to_bits(), 0x3f80_0000);
+    assert_eq!(
+        precious_sincos(1.)?.map(f32::to_bits),
+        [0x3f0a_5140, 0x3f57_6aa4]
+    );
+    assert_eq!(
+        precious_sincos(6.)?.map(f32::to_bits),
+        [0x3f75_cdb6, 0xbe8f_1014]
+    );
     for angle in [-6., -3.141375, -2., -1., -0.1, 0.1, 1., 2., 3.141375, 6.] {
         let [cosine, sine] = precious_sincos(angle)?;
         // The degree-13 sine polynomial omits x^15/15!. Reduction is to

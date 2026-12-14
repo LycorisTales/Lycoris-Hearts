@@ -10,7 +10,7 @@ fn float_draw_advances_the_integer_table_with_an_unsigned_conversion() -> io::Re
     let mut random = EngineRandom::from_state(table, 1)?;
     assert_eq!(random.draw_float().to_bits(), 0x2f80_0001);
     assert_eq!(random.draw_float().to_bits(), 0x3f00_0001);
-    assert_eq!(random.draw_float().to_bits(), 0x3f80_0001);
+    assert_eq!(random.draw_float().to_bits(), 0x3f80_0000);
     assert_eq!(random.state(), (table, 4));
     Ok(())
 }
