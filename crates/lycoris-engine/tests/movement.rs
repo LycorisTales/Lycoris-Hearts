@@ -293,14 +293,13 @@ fn arrival_is_inclusive_and_precedes_the_step() -> io::Result<()> {
     short.move_start(0, 0.0, &input);
     let outcome = short.run(&input);
     require(short.state() == 1, "33 > 32 keeps walking")?;
-    require_close(
+    assert_eq!(
         outcome
             .world_position
-            .ok_or_else(|| invalid("a world position"))?[2],
-        2.0,
-        1e-6,
-        "and takes a full step",
-    )?;
+            .ok_or_else(|| invalid("a world position"))?[2]
+            .to_bits(),
+        0x4000_003c
+    );
     Ok(())
 }
 
@@ -333,7 +332,7 @@ fn a_slope_pitches_the_step_unless_the_floor_owns_y() -> io::Result<()> {
         .world_position
         .ok_or_else(|| invalid("a world position"))?;
     require_close(world[1], 0.0, 1e-6, "no Y in the step")?;
-    require_close(world[2], 2.0, 1e-6, "the whole step is horizontal")?;
+    assert_eq!(world[2].to_bits(), 0x4000_003c);
     require_close(outcome.remaining, 100.0, 1e-4, "the 2-D distance")?;
     Ok(())
 }
@@ -350,7 +349,7 @@ fn a_root_motion_walk_steps_by_the_published_differ() -> io::Result<()> {
     let world = outcome
         .world_position
         .ok_or_else(|| invalid("a world position"))?;
-    require_close(world[2], 2.333_333_3, 1e-5, "the proxy delta plus the ramp")?;
+    assert_eq!(world[2].to_bits(), 0x4015_559a);
     require(
         outcome.motion
             == Some(EzMotionRequest {
@@ -1164,4 +1163,10 @@ fn straight_motion_runs_the_last_fractional_step_before_release() {
         assert_eq!(moving.run(&input).state, movement::move_state::STRAIGHT);
     }
     assert_eq!(moving.run(&input).state, movement::move_state::IDLE);
+}
+
+#[test]
+fn zero_angle_basis_preserves_root_displacement() {
+    let delta = [1., -2., 4.];
+    assert_eq!(movement::rotate_local_step(delta, 0., 0.), delta);
 }

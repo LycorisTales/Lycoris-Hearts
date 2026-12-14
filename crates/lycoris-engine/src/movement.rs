@@ -848,15 +848,28 @@ pub fn lift_yaw(yaw: f32) -> f32 {
 }
 
 pub fn sin_cos(theta: f32) -> (f32, f32) {
-    let [cos, sin] = crate::particles::math::fast_sincos(theta);
-    (sin, cos)
+    theta.sin_cos()
 }
 
+/// Ordinary root displacement follows the object basis. Only the point
+/// controller evaluates the short sine polynomial for both rotations.
 pub fn rotate_local_step(step: [f32; 3], pitch: f32, yaw: f32) -> [f32; 3] {
-    let (sin_pitch, cos_pitch) = sin_cos(pitch);
+    rotate_step_with(step, pitch.sin_cos(), yaw.sin_cos())
+}
+
+fn rotate_point_step(step: [f32; 3], pitch: f32, yaw: f32) -> [f32; 3] {
+    let [cp, sp] = crate::particles::math::fast_sincos(pitch);
+    let [cy, sy] = crate::particles::math::fast_sincos(yaw);
+    rotate_step_with(step, (sp, cp), (sy, cy))
+}
+
+fn rotate_step_with(
+    step: [f32; 3],
+    (sin_pitch, cos_pitch): (f32, f32),
+    (sin_yaw, cos_yaw): (f32, f32),
+) -> [f32; 3] {
     let y = ee::sub(ee::mul(step[1], cos_pitch), ee::mul(step[2], sin_pitch));
     let z = ee::add(ee::mul(step[1], sin_pitch), ee::mul(step[2], cos_pitch));
-    let (sin_yaw, cos_yaw) = sin_cos(yaw);
     let x = ee::add(ee::mul(step[0], cos_yaw), ee::mul(z, sin_yaw));
     let z = ee::add(ee::mul(-step[0], sin_yaw), ee::mul(z, cos_yaw));
     [x, y, z]
@@ -2397,7 +2410,7 @@ impl CharacterMove {
 
         let committed_yaw = if turn { posture[1] } else { input.posture_yaw };
 
-        let rotated = rotate_local_step(step, pitch, yaw);
+        let rotated = rotate_point_step(step, pitch, yaw);
 
         let world = [
             ee::add(rotated[0], live[0]),
