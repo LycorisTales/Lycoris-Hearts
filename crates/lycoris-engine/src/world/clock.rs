@@ -1037,7 +1037,7 @@ impl super::World {
                 if self.transition_fade_working() == 1 {
                     return Ok(());
                 }
-                if self.script_files.pending() || self.tick < self.event_file_ready_tick {
+                if self.script_file_busy() {
                     return Ok(());
                 }
                 self.clock_environment.scripts_halted = false;
@@ -1139,7 +1139,7 @@ impl super::World {
                     }
                     return Ok(());
                 }
-                if self.script_files.pending() || self.tick < self.event_file_ready_tick {
+                if self.script_file_busy() {
                     return Ok(());
                 }
 

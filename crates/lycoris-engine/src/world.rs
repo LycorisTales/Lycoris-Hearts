@@ -396,7 +396,7 @@ impl PlaybackPolicy {
             },
             PolicyKnob {
                 name: "loading_wait_runs",
-                reason: "Runs an unowned script/storage-file readiness question is held before it reads idle. Every loading check asks whether an optical read has finished, and the map change's state 9 asks for the script runtime's selected file row. Unlike the type-1 countdown these waits have no authored length, so their duration is a session input. 0 is a host reading a local file; a disc read takes about 198 Runs over the two waits. unowned_loading_bits_hold supersedes type-2 waits",
+                reason: "Preview fallback for loading questions with no provider. Owned requests use the current completion state.",
                 default: "0",
             },
             PolicyKnob {
@@ -869,6 +869,17 @@ pub trait EventAssets {
 
     fn model_read_complete(&mut self, _disk: DiskIndex, _selector: u8) -> io::Result<Option<bool>> {
         Ok(None)
+    }
+
+    /// Asynchronous providers can return pending. A missing file is terminal.
+    fn script_file_status(&mut self, file: i32) -> io::Result<Option<script_files::Readiness>> {
+        Ok(self.script_file_ready(file)?.map(|ready| {
+            if ready {
+                script_files::Readiness::Ready
+            } else {
+                script_files::Readiness::Pending
+            }
+        }))
     }
 
     /// Actual selected-file readiness; None means no owner. No synthetic load ticks.
@@ -17885,31 +17896,15 @@ impl ScriptHost for WorldHost<'_> {
         self.world.script_files.seed(self.world.event_file);
         self.world.script_files.request(id);
         self.world.event_file = self.world.script_files.file();
-        let Some(file) = self.world.event_file else {
+        if id <= 0 {
             self.world.event_file_ready_tick = 0;
             return Ok(());
-        };
-        if self.world.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
-            let ready = self.assets.script_file_ready(file)?.ok_or_else(|| {
-                crate::accuracy::UnsupportedBehavior::new(
-                    "SC17",
-                    format!("script-file {file} readiness has no owner"),
-                    self.world.tick,
-                )
-                .into_error()
-            })?;
-            self.world.event_file_ready_tick = if ready { 0 } else { u64::MAX };
-            return Ok(());
         }
-        // Preview still goes through the same selection/replacement step. Its
-        // kept-byte loading policy does not bypass slot retirement.
-        // A literal zero cancels the queued load; the kept row is unchanged.
-        self.world.event_file_ready_tick = if id == 0 { 0 } else { self.world.tick + 1 };
-        Ok(())
+        self.world.refresh_script_file(self.assets)
     }
 
     fn script_file_pending(&self) -> bool {
-        self.world.script_files.pending() || self.world.tick < self.world.event_file_ready_tick
+        self.world.script_file_busy()
     }
 
     fn script_file_run_bank(&mut self) -> u8 {

@@ -6181,21 +6181,8 @@ impl PlaybackSession {
             probe.mark("task-and-model-resources");
         }
         self.world.storage_queue_idle = self.assets.storage_queue_idle();
-        if self.world.event_file_ready_tick == u64::MAX
-            && let Some(file) = self.world.event_file
-        {
-            match self.assets.script_file_ready(file)? {
-                Some(true) => self.world.event_file_ready_tick = 0,
-                Some(false) => {}
-                None => {
-                    return Err(crate::accuracy::UnsupportedBehavior::new(
-                        "SC17",
-                        format!("script-file {file} readiness has no owner"),
-                        self.tick().0 + 1,
-                    )
-                    .into_error());
-                }
-            }
+        if self.world.event_file_ready_tick == u64::MAX {
+            self.world.refresh_script_file(self.assets.as_mut())?;
         }
         // No readiness input commits until every pre-Sync provider operation
         // has succeeded. A transient IO retry cannot lose a ready map.

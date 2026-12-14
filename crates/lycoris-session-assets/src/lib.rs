@@ -5244,6 +5244,21 @@ impl EventAssets for SourceAssets {
         })
     }
 
+    fn script_file_status(
+        &mut self,
+        file: i32,
+    ) -> io::Result<Option<lycoris_engine::world::script_files::Readiness>> {
+        use lycoris_engine::world::script_files::Readiness;
+        // The lookup completes synchronously. An absent span cannot become ready by polling.
+        Ok(self.script_file_ready(file)?.map(|ready| {
+            if ready {
+                Readiness::Ready
+            } else {
+                Readiness::Missing
+            }
+        }))
+    }
+
     fn script_file_ready(&mut self, file: i32) -> io::Result<Option<bool>> {
         if file < 0 {
             return Ok(Some(false));

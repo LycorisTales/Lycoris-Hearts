@@ -282,3 +282,54 @@ fn time_change_waits_for_character_attachments() -> io::Result<()> {
     assert_eq!(world.map.time_transition.unwrap().sub_state, 12);
     Ok(())
 }
+
+#[test]
+fn preview_keeps_selected_file_pending_through_map_cleanup() -> io::Result<()> {
+    let mut world = preview(0);
+    world.script_files.request(7);
+    world.map.transition = Some(lycoris_engine::world::MapTransition {
+        from_slot: 1,
+        to_slot: 0,
+        map: 1,
+        started_tick: 0,
+        fade_frames: 0,
+        state: 9,
+        flags: 0,
+        script_file_wait_remaining: 0,
+        saved_model_fast: false,
+    });
+    let mut pending = record(0x100);
+    assert_eq!(check(&mut world, &mut pending), Some(true));
+    world.run_background(&mut NoAssets, 1.)?;
+    assert_eq!(world.map.transition.unwrap().state, 9);
+    world.script_files.commit(0, Some(7));
+    assert_eq!(check(&mut world, &mut pending), Some(false));
+    world.run_background(&mut NoAssets, 1.)?;
+    assert_eq!(world.map.transition.unwrap().state, 10);
+    Ok(())
+}
+
+#[test]
+fn missing_script_keeps_the_loaded_file() -> io::Result<()> {
+    struct Missing;
+    impl EventAssets for Missing {
+        fn script_file_status(
+            &mut self,
+            _: i32,
+        ) -> io::Result<Option<lycoris_engine::world::script_files::Readiness>> {
+            Ok(Some(
+                lycoris_engine::world::script_files::Readiness::Missing,
+            ))
+        }
+    }
+    let mut world = preview(0);
+    world.event_file = Some(5);
+    let mut host = WorldHost {
+        world: &mut world,
+        assets: &mut Missing,
+    };
+    host.load_script_file(7)?;
+    assert!(!host.script_file_pending());
+    assert_eq!(world.event_file, Some(5));
+    Ok(())
+}

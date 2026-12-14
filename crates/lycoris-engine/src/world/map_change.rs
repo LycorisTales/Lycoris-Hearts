@@ -667,28 +667,9 @@ pub(crate) fn process_with_scripts(
                 // set; the next normal map uses it to skip FadeIn.
                 clear_map_init_script_flags(world, interpreter.as_deref_mut(), 0);
                 advance(world);
-
-                let wait_runs = world.policy.loading_wait_runs;
-                if let Some(transition) = world.map.transition.as_mut() {
-                    transition.script_file_wait_remaining = wait_runs;
-                }
             }
             9 => {
-                let remaining = world
-                    .map
-                    .transition
-                    .map_or(0, |transition| transition.script_file_wait_remaining);
-                world.note_once(
-                    "session.map.script_file_queue_unowned",
-                    format!(
-                        "change map process state 9 waits on the load status of the script runtime's selected file row. This prepared session has no asynchronous script-file row, so PlaybackPolicy::loading_wait_runs supplied {remaining} remaining Run(s); zero is the synchronous-host answer"
-                    ),
-                    Some(0x44),
-                );
-                if remaining != 0 {
-                    if let Some(transition) = world.map.transition.as_mut() {
-                        transition.script_file_wait_remaining = remaining - 1;
-                    }
+                if world.script_file_busy() {
                     return Ok(());
                 }
                 publish_flag(world, interpreter.as_deref_mut(), 562, false);

@@ -341,7 +341,7 @@ impl World {
                 }
             }
             5 => {
-                if self.script_files.pending() || self.tick < self.event_file_ready_tick {
+                if self.script_file_busy() {
                     return Ok(());
                 }
                 let (_, script) = self

@@ -35,6 +35,11 @@ impl ScriptFiles {
         self.requested[usize::from(bank)] = (file != 0).then_some(file);
     }
 
+    pub fn cancel_selected(&mut self) {
+        self.requested[usize::from(self.selected)] = None;
+        self.switched = false;
+    }
+
     pub fn file(&self) -> Option<i32> {
         let index = usize::from(self.selected);
         self.requested[index]
@@ -72,5 +77,48 @@ impl ScriptFiles {
             word(u32::from(file.is_some()));
             word(file.unwrap_or(0) as u32);
         }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Readiness {
+    Ready,
+    Pending,
+    Missing,
+}
+
+impl super::World {
+    pub(crate) fn script_file_busy(&self) -> bool {
+        self.script_files.pending() || self.tick() < self.event_file_ready_tick
+    }
+
+    pub(crate) fn refresh_script_file(
+        &mut self,
+        assets: &mut dyn super::EventAssets,
+    ) -> std::io::Result<()> {
+        let Some(file) = self.event_file else {
+            self.event_file_ready_tick = 0;
+            return Ok(());
+        };
+        self.event_file_ready_tick = match assets.script_file_status(file)? {
+            Some(Readiness::Ready) => 0,
+            Some(Readiness::Pending) => u64::MAX,
+            Some(Readiness::Missing) => {
+                // A failed lookup leaves the selected bank's resident file intact.
+                self.script_files.cancel_selected();
+                self.event_file = self.script_files.file();
+                0
+            }
+            None if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Preview => 0,
+            None => {
+                return Err(crate::accuracy::UnsupportedBehavior::new(
+                    "SC17",
+                    format!("script-file {file} readiness has no owner"),
+                    self.tick(),
+                )
+                .into_error());
+            }
+        };
+        Ok(())
     }
 }

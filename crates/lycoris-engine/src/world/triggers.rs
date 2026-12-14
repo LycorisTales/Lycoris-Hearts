@@ -170,6 +170,7 @@ fn loading_mask(world: &mut World, record: &mut TriggerRecord) -> u16 {
             1 => Some(super::loading::dialogue_loading(world)),
             2 => Some(super::loading::textures_loading(world)),
             6 => super::loading::sound_loading(world),
+            8 => Some(world.script_file_busy()),
             9 => Some(super::loading::pafs_loading(world)),
             10 => super::loading::schedule_list_loading(world),
             _ => None,
@@ -258,13 +259,6 @@ fn loading_mask(world: &mut World, record: &mut TriggerRecord) -> u16 {
             if LOADING_BITS_RESERVED.contains(&bit) {
                 owned_bits |= 1 << bit;
                 residual |= 1 << bit;
-                continue;
-            }
-            if bit == 8 {
-                owned_bits |= 1 << bit;
-                if world.script_files.pending() || world.tick() < world.event_file_ready_tick {
-                    residual |= 1 << bit;
-                }
                 continue;
             }
             world.refuse_accuracy(
