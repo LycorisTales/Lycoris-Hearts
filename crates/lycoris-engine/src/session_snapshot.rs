@@ -130,6 +130,8 @@ pub struct SessionSnapshot {
     checkpoint: SessionCheckpoint,
     session: SessionCarry,
     world: WorldCarry,
+    #[serde(default)]
+    random: Option<RandomCheckpoint>,
 }
 
 /// The session's provider while a snapshot decodes, answering disc references.
@@ -225,6 +227,7 @@ impl PlaybackSession {
         let digest = self.bgm_current_digest();
         let snapshot = SessionSnapshot {
             version: crate::snapshot::SNAPSHOT_VERSION,
+            random: Some(RandomCheckpoint::capture(&self.interpreter, &self.world)),
             entry: SnapshotEntry::of(&self.prepared),
             tick,
             digest: digest.clone(),
@@ -315,6 +318,7 @@ impl PlaybackSession {
             checkpoint,
             session: carry,
             world: world_carry,
+            random,
             ..
         } = snapshot;
 
@@ -324,6 +328,14 @@ impl PlaybackSession {
         let mut world = self.world.clone();
         checkpoint.restore(&mut interpreter, &mut world)?;
         world_carry.apply(&mut world);
+        if let Some(saved) = random
+            && let Some(part) = saved.difference(&RandomCheckpoint::capture(&interpreter, &world))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("snapshot random state mismatch at tick {tick} ({part})"),
+            ));
+        }
         // The fresh start's reports describe a state that no longer exists.
         let _ = world.take_events();
         let _ = world.take_diagnostics();

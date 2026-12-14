@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn same_draw_count_with_different_recipients_is_observable() {
+    let walk = |owners: [usize; 2]| {
+        let mut rng = ParticleRandom::new(17, 91);
+        for id in owners {
+            let before = rng.counts();
+            let _ = rng.unit();
+            rng.record_draws(5, id, before);
+        }
+        (rng.parts(), rng.recipient_order())
+    };
+    let a = walk([7, 3]);
+    let b = walk([3, 7]);
+    assert_eq!(a.0, b.0);
+    assert_ne!(a.1, b.1);
+}
+
+#[test]
 fn zero_bound_does_not_advance_the_borrowed_state_or_accounting() {
     let table = std::array::from_fn(|index| index as u32 * 17);
     let mut shared = EngineRandom::from_state(table, 1).unwrap();

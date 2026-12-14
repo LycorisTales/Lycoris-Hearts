@@ -51,6 +51,26 @@ fn control_session() -> io::Result<PlaybackSession> {
     Ok(session)
 }
 
+#[test]
+fn replay_detects_a_changed_cursor_even_if_the_picture_digest_matches() -> io::Result<()> {
+    with_controls_stack(|| {
+        let mut original = control_session()?;
+        original.run()?;
+        let mut transcript = crate::session::test_replay::recorded(&mut original)?;
+        transcript.target_random.as_mut().unwrap().table.draw();
+        assert!(transcript.until(0)?.target_random.is_none());
+        let mut replay = control_session()?;
+        replay.world.policy.accuracy = crate::accuracy::AccuracyPolicy::Strict;
+        replay.install_replay_transcript(transcript)?;
+        let error = replay
+            .replay_transcript_step()
+            .err()
+            .ok_or_else(|| io::Error::other("cursor mismatch went undetected"))?;
+        assert!(error.to_string().contains("table or cursor"), "{error}");
+        Ok(())
+    })
+}
+
 fn press(session: &mut PlaybackSession, button: u16) {
     session.set_pad_state(crate::pad::Ps2PadState {
         connected: true,

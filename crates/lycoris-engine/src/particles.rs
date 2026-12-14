@@ -1171,6 +1171,7 @@ impl ParticleWorld {
                 .engines
                 .get(self.emitters[index].engine)
                 .is_some_and(|engine| engine.clip_out.holds_emission());
+            let prior = random.counts();
             let count = {
                 let emitter = &mut self.emitters[index];
                 let elapsed = if emitter.halt_flags_4a0 == 0 { dt } else { 0.0 };
@@ -1206,6 +1207,7 @@ impl ParticleWorld {
                     }
                 }
             };
+            random.record_draws(6, index, prior);
             self.spawn_batch(index, count, spawn::Overrides::default(), random);
             self.emitters[index].last_draws = random.counts();
         }
@@ -1460,9 +1462,10 @@ impl ParticleWorld {
                         .backwards
                         .map(|d| fp::div(fp::mul(d, ordinal as f32), count as f32));
                 }
-                let std::ops::ControlFlow::Continue(child) =
-                    self.spawn_one_with(index, &args, random)
-                else {
+                let prior = random.counts();
+                let result = self.spawn_one_with(index, &args, random);
+                random.record_draws(7, index, prior);
+                let std::ops::ControlFlow::Continue(child) = result else {
                     break;
                 };
                 if let Some((target, amount, child_args)) = child {
@@ -1764,12 +1767,14 @@ impl ParticleWorld {
             self.engines[index].pool.advance_trail(slot, alpha_step);
             let pool = &mut self.engines[index].pool;
             let stored = pool.acceleration[slot];
+            let before_wind = random.counts();
             for provider in winds {
                 let force = provider.sample(pool.position[slot], random);
                 for (lane, extra) in pool.acceleration[slot][..3].iter_mut().zip(force) {
                     *lane = fp::add(*lane, extra);
                 }
             }
+            random.record_draws(8, source, before_wind);
             // Rule 4 lives inside this call.
             let cause = step::step_motion(
                 &mut self.engines[index].pool,
@@ -1791,6 +1796,7 @@ impl ParticleWorld {
             if !contacts.is_empty() {
                 let emitter = self.engines[index].emitters[0];
                 let pool = &mut self.engines[index].pool;
+                let before_contact = random.counts();
                 let hit = deflector::apply(
                     contacts,
                     pool.previous[slot],
@@ -1800,6 +1806,7 @@ impl ParticleWorld {
                     random,
                     &mut self.impacts,
                 );
+                random.record_draws(9, source, before_contact);
                 if hit {
                     program::contact(&mut self.engines[index], slot);
                 }

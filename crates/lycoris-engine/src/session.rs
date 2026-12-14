@@ -3243,6 +3243,47 @@ pub struct VoiceSourceSwitch {
     pub plan: lycoris_formats::voice_cast::VoicePlan,
 }
 
+/// Exact generator values at a verification boundary. The recipient
+/// signature also distinguishes equal-count draws assigned to different tasks.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RandomCheckpoint {
+    table: EngineRandom,
+    fast: u32,
+    face: u32,
+    camera: u32,
+    recipients: u64,
+}
+
+impl RandomCheckpoint {
+    pub(super) fn capture(interpreter: &Interpreter, world: &World) -> Self {
+        let particles = world.particles.random();
+        Self {
+            table: interpreter.random.clone(),
+            fast: particles.parts().0.seed(),
+            face: world.faces.fast_random_state().seed(),
+            camera: world.camera_system.system.noise_seed(),
+            recipients: particles.recipient_order(),
+        }
+    }
+    fn difference(&self, current: &Self) -> Option<&'static str> {
+        if self.table.state() != current.table.state() {
+            Some("table or cursor")
+        } else if self.table.vector_state() != current.table.vector_state() {
+            Some("vector register")
+        } else if self.fast != current.fast {
+            Some("fast word")
+        } else if self.face != current.face {
+            Some("face handoff")
+        } else if self.camera != current.camera {
+            Some("camera handoff")
+        } else if self.recipients != current.recipients {
+            Some("recipient order")
+        } else {
+            None
+        }
+    }
+}
+
 /// Recorded inputs ([`PlaybackSession::take_recorded_inputs`]) that carry a
 /// session from `base_tick` to `target_tick`: from a fresh start of the same
 /// prepared event and launch options (base 0), or from a snapshot of the same
@@ -3271,6 +3312,8 @@ pub struct ReplayTranscript {
     pub initial_config_flags: Vec<(u32, bool)>,
     pub initial_playtime: Option<u32>,
     pub boundaries: Vec<ReplayBoundary>,
+    #[serde(default)]
+    pub target_random: Option<RandomCheckpoint>,
 }
 
 impl ReplayTranscript {
@@ -3313,6 +3356,7 @@ impl ReplayTranscript {
         cut.bgm_credits = spans;
         if tick != self.target_tick {
             cut.target_digest.clear();
+            cut.target_random = None;
         }
         cut.target_tick = tick;
         Ok(cut)
@@ -3337,6 +3381,7 @@ impl ReplayTranscript {
         self.accuracy_stop = next.accuracy_stop;
         self.target_tick = next.target_tick;
         self.target_digest = next.target_digest;
+        self.target_random = next.target_random;
         Ok(())
     }
 }
@@ -3359,7 +3404,7 @@ pub struct PlaybackSession {
     state: SessionState,
     accuracy_stop: Option<crate::accuracy::UnsupportedBehavior>,
     transcript_replay: bool,
-    replay_target: Option<(u64, String)>,
+    replay_target: Option<(u64, String, Option<RandomCheckpoint>)>,
     /// Transcript Runs short of the target skip their digest; callers that
     /// read only the target's (restore, research replays) opt in.
     skip_unread_replay_digests: bool,
@@ -6918,7 +6963,7 @@ impl PlaybackSession {
                         && self
                             .replay_target
                             .as_ref()
-                            .is_some_and(|(target, _)| tick < *target);
+                            .is_some_and(|(target, _, _)| tick < *target);
                     // An ordinary live Run's digest is read only if the host
                     // saves this tick before the next Run. The seeded fold is
                     // most of a field Run's publication cost, so a host that
@@ -7498,6 +7543,7 @@ impl PlaybackSession {
             generation: self.generation.0,
             target_tick: tick,
             target_digest: self.bgm_current_digest(),
+            target_random: Some(RandomCheckpoint::capture(&self.interpreter, &self.world)),
             seed_source_revision: self
                 .world
                 .session_seed
@@ -7653,6 +7699,15 @@ impl PlaybackSession {
             self.transcript_replay = false;
             held_result?;
             self.check_bgm_replay_delivery()?;
+            if let Some(expected) = &transcript.target_random
+                && let Some(part) =
+                    expected.difference(&RandomCheckpoint::capture(&self.interpreter, &self.world))
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("replay random state differs at base ({part})"),
+                ));
+            }
             if !transcript.target_digest.is_empty()
                 && transcript.target_digest != self.bgm_current_digest()
             {
@@ -7663,7 +7718,11 @@ impl PlaybackSession {
             }
             self.finish_transcript();
         } else {
-            self.replay_target = Some((transcript.target_tick, transcript.target_digest));
+            self.replay_target = Some((
+                transcript.target_tick,
+                transcript.target_digest,
+                transcript.target_random,
+            ));
         }
         Ok(())
     }
@@ -7705,7 +7764,7 @@ impl PlaybackSession {
     /// outcome. The target Run checks the recorded digest (when the transcript
     /// carries one) before control returns.
     pub fn replay_transcript_step(&mut self) -> io::Result<RunOutcome> {
-        let Some((target, expected)) = self.replay_target.clone() else {
+        let Some(target) = self.replay_target.as_ref().map(|t| t.0) else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "no replay transcript is installed",
@@ -7733,11 +7792,22 @@ impl PlaybackSession {
         self.check_bgm_replay_delivery()?;
         if outcome.tick.0 == target {
             outcome.digest = self.bgm_current_digest();
-            if !expected.is_empty() && outcome.digest != expected {
-                let message = format!(
-                    "replay transcript digest mismatch at tick {target}: expected {expected}, got {}",
-                    outcome.digest
-                );
+            let (_, expected, random) = self
+                .replay_target
+                .as_ref()
+                .ok_or_else(|| io::Error::other("replay target was cleared during playback"))?;
+            let mismatch = random.as_ref().and_then(|saved| {
+                saved.difference(&RandomCheckpoint::capture(&self.interpreter, &self.world))
+            });
+            if mismatch.is_some() || (!expected.is_empty() && outcome.digest != *expected) {
+                let message = if let Some(part) = mismatch {
+                    format!("replay random state mismatch at tick {target} ({part})")
+                } else {
+                    format!(
+                        "replay transcript digest mismatch at tick {target}: expected {expected}, got {}",
+                        outcome.digest
+                    )
+                };
                 if self.world.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
                     return Err(io::Error::new(io::ErrorKind::InvalidData, message));
                 }
@@ -7793,7 +7863,7 @@ impl PlaybackSession {
 
     #[must_use]
     pub fn replay_transcript_target(&self) -> Option<u64> {
-        self.replay_target.as_ref().map(|(tick, _)| *tick)
+        self.replay_target.as_ref().map(|(tick, _, _)| *tick)
     }
 }
 

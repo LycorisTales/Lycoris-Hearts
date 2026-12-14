@@ -67,6 +67,9 @@ pub struct ParticleRandom<K = EngineRandom> {
     fast: FastRandom,
     knuth: K,
     counts: DrawCounts,
+    /// Order-sensitive recipient history. Counts alone miss a permutation.
+    #[serde(default)]
+    recipients: u64,
 }
 
 impl ParticleRandom {
@@ -76,6 +79,7 @@ impl ParticleRandom {
             fast: FastRandom::from_seed(fast_seed),
             knuth: EngineRandom::from_seed(knuth_seed),
             counts: DrawCounts::default(),
+            recipients: 0,
         }
     }
     /// Restore both generators from checkpointed state.
@@ -84,6 +88,7 @@ impl ParticleRandom {
             fast,
             knuth,
             counts: DrawCounts::default(),
+            recipients: 0,
         }
     }
 }
@@ -104,11 +109,13 @@ impl<K> ParticleRandom<K> {
             fast: self.fast,
             knuth,
             counts: self.counts,
+            recipients: self.recipients,
         }
     }
     pub(crate) fn finish_borrow(&mut self, borrowed: ParticleRandom<&mut EngineRandom>) {
         self.fast = borrowed.fast;
         self.counts = borrowed.counts;
+        self.recipients = borrowed.recipients;
     }
     /// Replace the one engine-global `gdwFastRandomSeed` word between task
     /// consumers. Face and camera draws are not particle draws, so this does
@@ -127,6 +134,22 @@ impl<K> ParticleRandom<K> {
         let unit = self.unit();
         with_range(base, range, unit)
     }
+    pub(crate) fn recipient_order(&self) -> u64 {
+        self.recipients
+    }
+    pub(crate) fn record_draws(&mut self, tag: u8, owner: usize, before: DrawCounts) {
+        let fast = self.counts.fast.wrapping_sub(before.fast);
+        let table = self.counts.knuth.wrapping_sub(before.knuth);
+        if fast | table == 0 {
+            return;
+        }
+        let key =
+            (u64::from(tag) << 56) ^ (owner as u64).rotate_left(32) ^ u64::from(self.fast.seed());
+        let delta = (u64::from(fast) << 32) | u64::from(table);
+        self.recipients =
+            (self.recipients.rotate_left(17) ^ key).wrapping_mul(0x9e3779b185ebca87) ^ delta;
+    }
+
     pub fn counts(&self) -> DrawCounts {
         self.counts
     }
@@ -170,6 +193,7 @@ impl ParticleRandom<Option<EngineRandom>> {
             fast: FastRandom::from_seed(fast_seed),
             knuth: Some(EngineRandom::from_seed(knuth_seed)),
             counts: DrawCounts::default(),
+            recipients: 0,
         }
     }
     pub(crate) fn shared(fast_seed: u32) -> Self {
@@ -177,6 +201,7 @@ impl ParticleRandom<Option<EngineRandom>> {
             fast: FastRandom::from_seed(fast_seed),
             knuth: None,
             counts: DrawCounts::default(),
+            recipients: 0,
         }
     }
     pub(crate) fn take_standalone(&mut self) -> EngineRandom {

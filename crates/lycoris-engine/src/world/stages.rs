@@ -1466,6 +1466,7 @@ impl World {
                     }
                 }
             }
+            let prior = self.particles.random().counts();
             let produced = rig
                 .rig
                 .advance_with_world_lists(
@@ -1499,6 +1500,9 @@ impl World {
                     world_lists,
                 )
                 .len();
+            self.particles
+                .random_mut()
+                .record_draws(5, usize::from(id.index), prior);
             *dynamics_overrides = produced;
             let mut applied = 0usize;
             for index in 0..produced {
