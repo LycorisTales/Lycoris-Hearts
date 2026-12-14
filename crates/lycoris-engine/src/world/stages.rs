@@ -1647,36 +1647,57 @@ impl World {
     /// Slot 0 starts its emitters at attachment, before the packing file
     /// finishes loading. Secondary slots carry the no-render bit.
     pub(super) fn map_particles_stage(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
-        let primary = self.slot0_tree_map();
-        let staged = self.staged_map_trees(primary);
-        // A deleted staged tree takes its engines with it.
+        let trees = self.map.slots.slots().each_ref().map(|slot| {
+            let resource = slot.resource.filter(|_| slot.status & 0x40 != 0)?;
+            Some((
+                resource.map,
+                (resource.serial, self.object_registration.map(resource)),
+            ))
+        });
+        let primary = trees[0];
+        let held = |map, key| trees.contains(&Some((map, key)));
         let mut index = 0;
         while index < self.staged_particle_owners.len() {
-            let map = self.staged_particle_owners[index].0;
-            if staged.contains(&map) || Some(map) == primary {
+            let (map, owner) = &self.staged_particle_owners[index];
+            if held(*map, owner.tree_key) {
                 index += 1;
-                continue;
+            } else {
+                let (_, owner) = self.staged_particle_owners.remove(index);
+                self.retire_map_tree_emitters(&owner.emitters)?;
             }
-            let (_, owner) = self.staged_particle_owners.remove(index);
-            self.retire_map_tree_emitters(&owner.emitters)?;
         }
-        if primary != self.particle_observed_map {
-            self.change_primary_particle_tree(assets, primary, &staged)?;
-        }
-        for map in staged {
-            if self
-                .staged_particle_owners
-                .iter()
-                .any(|(held, _)| *held == map)
-            {
-                continue;
-            }
-            if let Some(pack) = self.resolve_map_particle_pack(assets, Some(map))? {
-                let mut particles = self.particles.clone();
-                if let Some(owner) = self.install_map_particle_tree(&mut particles, pack)? {
-                    self.particles = particles;
-                    self.staged_particle_owners.push((map, owner));
+        let observed = self.particle_observed_map.zip(self.particle_observed_tree);
+        if primary != observed || (primary.is_none() && self.map_particle_owner.is_some()) {
+            if let Some(owner) = self.map_particle_owner.take() {
+                if held(owner.pack.map, owner.tree_key) {
+                    self.staged_particle_owners.push((owner.pack.map, owner));
+                } else {
+                    self.retire_map_tree_emitters(&owner.emitters)?;
                 }
+            }
+            if let Some((map, key)) = primary {
+                if let Some(index) = self
+                    .staged_particle_owners
+                    .iter()
+                    .position(|(id, owner)| *id == map && owner.tree_key == key)
+                {
+                    self.map_particle_owner = Some(self.staged_particle_owners.remove(index).1);
+                } else {
+                    self.map_particle_owner = self.create_map_particle_owner(assets, map, key)?;
+                }
+            }
+            self.particle_observed_map = primary.map(|p| p.0);
+            self.particle_observed_tree = primary.map(|p| p.1);
+        }
+        for &(map, key) in trees[1..].iter().flatten() {
+            if Some((map, key)) != primary
+                && !self
+                    .staged_particle_owners
+                    .iter()
+                    .any(|(id, owner)| *id == map && owner.tree_key == key)
+                && let Some(owner) = self.create_map_particle_owner(assets, map, key)?
+            {
+                self.staged_particle_owners.push((map, owner));
             }
         }
         Ok(())
@@ -1711,69 +1732,16 @@ impl World {
         }
     }
 
-    fn change_primary_particle_tree(
+    fn create_map_particle_owner(
         &mut self,
         assets: &mut dyn EventAssets,
-        primary: Option<u32>,
-        staged: &[u32],
-    ) -> io::Result<()> {
-        // A tree that was staged already runs: swap it in.
-        let adopted = primary.and_then(|map| {
-            self.staged_particle_owners
-                .iter()
-                .position(|(held, _)| *held == map)
-        });
-        // Resolve before retiring anything; an I/O failure does not remove the
-        // old scene or mark an unanswered map as observed.
-        let pack = if adopted.is_some() {
-            None
-        } else {
-            self.resolve_map_particle_pack(assets, primary)?
-        };
-        // Retain the previous primary tree if it moved to a secondary slot.
-        if let Some(owner) = self.map_particle_owner.take() {
-            if staged.contains(&owner.pack.map) {
-                self.staged_particle_owners.push((owner.pack.map, owner));
-            } else {
-                self.retire_map_tree_emitters(&owner.emitters)?;
-            }
-        }
-        if let Some(index) = adopted {
-            let (_, owner) = self.staged_particle_owners.remove(index);
-            self.map_particle_owner = Some(owner);
-            self.particle_observed_map = primary;
-            return Ok(());
-        }
-        if let Some(pack) = pack {
-            self.note_once(
-                "session.particles.authored_map_frames",
-                format!(
-                    "PlaybackPolicy::particle_authored_map_frames={} (default true). {}",
-                    self.policy.particle_authored_map_frames,
-                    if self.policy.particle_authored_map_frames {
-                        "Using the live local hierarchy."
-                    } else {
-                        "Refusing map particle installation; no identity matrix is substituted."
-                    }
-                ),
-                None,
-            );
-            let mut particles = self.particles.clone();
-            if let Some(owner) = self.install_map_particle_tree(&mut particles, pack)? {
-                self.particles = particles;
-                self.map_particle_owner = Some(owner);
-            }
-        }
-        self.particle_observed_map = primary;
-        Ok(())
-    }
-
-    /// The particle engines of one map tree, added to `particles`.
-    fn install_map_particle_tree(
-        &mut self,
-        particles: &mut crate::particles::ParticleWorld,
-        pack: std::sync::Arc<super::MapParticlePack>,
+        map: u32,
+        tree_key: (u64, u64),
     ) -> io::Result<Option<super::MapParticleOwner>> {
+        let Some(pack) = self.resolve_map_particle_pack(assets, Some(map))? else {
+            return Ok(None);
+        };
+        let mut particles = self.particles.clone();
         if !self.policy.particle_authored_map_frames {
             return Ok(None);
         }
@@ -1814,7 +1782,9 @@ impl World {
             );
         }
         let hidden = vec![false; pack.tree.len()];
+        self.particles = particles;
         Ok(Some(super::MapParticleOwner {
+            tree_key,
             pack,
             emitters,
             locals: Vec::new(),

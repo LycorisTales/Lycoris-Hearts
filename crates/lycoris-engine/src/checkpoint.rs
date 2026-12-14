@@ -196,6 +196,8 @@ pub struct WorldState {
 
     pub actor_particle_owners: Vec<crate::world::ActorParticleOwner>,
     pub particle_observed_map: Option<u32>,
+    #[serde(default)]
+    pub particle_observed_tree: Option<(u64, u64)>,
     /// The Dynamics and Particles counters, so a restored world does not
     /// double-count a replayed tick.
     pub subsystems: crate::world::SubsystemStats,
@@ -323,6 +325,7 @@ impl WorldState {
             dynamics_world: world.dynamics_world.clone(),
             actor_particle_owners: world.actor_particle_owners.clone(),
             particle_observed_map: world.particle_observed_map,
+            particle_observed_tree: world.particle_observed_tree,
             subsystems: world.subsystems,
         }
     }
@@ -462,6 +465,7 @@ impl WorldState {
         world.dynamics_world = self.dynamics_world.clone();
         world.actor_particle_owners = self.actor_particle_owners.clone();
         world.particle_observed_map = self.particle_observed_map;
+        world.particle_observed_tree = self.particle_observed_tree;
         world.subsystems = self.subsystems;
         world.reset_run_latches_after_checkpoint_restore();
         Ok(())

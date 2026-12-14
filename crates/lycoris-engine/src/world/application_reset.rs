@@ -461,6 +461,7 @@ impl World {
                     // entries with them.
                     self.dynamics_world.remove_map_trees();
                     self.particle_observed_map = None;
+                    self.particle_observed_tree = None;
                     // The config reset preserves config bytes 0..1, including
                     // widescreen bit 1. Display configuration survives scene
                     // teardown.

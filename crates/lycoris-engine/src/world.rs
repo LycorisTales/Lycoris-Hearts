@@ -2581,6 +2581,9 @@ impl MapParticlePack {
 #[serde_with::serde_as]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MapParticleOwner {
+    /// Resource allocation and the particular tree created from it.
+    #[serde(default)]
+    pub tree_key: (u64, u64),
     #[serde_as(as = "crate::snapshot::Shared")]
     pub pack: Arc<MapParticlePack>,
     /// Absolute ParticleWorld emitter indices corresponding to pack.tree.
@@ -3469,6 +3472,7 @@ pub struct World {
     /// (`world/occlusion.rs`). A cache: rebuilt from the provider on demand.
     pub(crate) occluder_cache: Vec<occlusion::OccluderCacheEntry>,
     pub particle_observed_map: Option<u32>,
+    pub(crate) particle_observed_tree: Option<(u64, u64)>,
     /// What the Dynamics and Particles stages produced.
     pub subsystems: SubsystemStats,
     pub audio: AudioState,
@@ -3920,6 +3924,7 @@ impl World {
             hit_pose_memo: Vec::new(),
             occluder_cache: Vec::new(),
             particle_observed_map: None,
+            particle_observed_tree: None,
             subsystems: SubsystemStats::default(),
             audio: AudioState::default(),
             vibration: crate::vibration::VibrationRuntime::default(),

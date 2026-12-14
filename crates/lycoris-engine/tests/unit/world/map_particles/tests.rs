@@ -450,6 +450,7 @@ fn a_staged_tree_draws_no_random_while_staged() -> io::Result<()> {
     world.staged_particle_owners.push((
         MAP,
         crate::world::MapParticleOwner {
+            tree_key: (1, 0),
             pack,
             emitters: emitters.clone(),
             locals: Vec::new(),
@@ -473,5 +474,54 @@ fn a_staged_tree_draws_no_random_while_staged() -> io::Result<()> {
     }
     assert_ne!(world.particles.random().parts(), random);
     assert!(world.particles.live_elements() > 0);
+    Ok(())
+}
+
+#[test]
+fn same_number_trees_keep_independent_particle_lifetimes() -> io::Result<()> {
+    let mut assets = MapAssets::default();
+    let mut world = particle_world(0);
+    let mut slots = world.map.slots.slots().clone();
+    slots[0].status = 0x40;
+    slots[1] = slots[0].clone();
+    slots[1].resource.as_mut().unwrap().serial = 2;
+    world.map.slots = crate::background::BackgroundSlots::from_slots(slots);
+    world.map_particles_stage(&mut assets)?;
+    assert_eq!(world.particles.emitters.len(), 2);
+    assert_eq!(assets.installs, 2);
+    let first = world.map_particle_owner.as_ref().unwrap().emitters[0];
+    world.particles.emitters[first].age = 7.;
+    world.map.slots.swap(0, 1);
+    world.map_particles_stage(&mut assets)?;
+    assert_eq!(assets.installs, 2);
+    assert_eq!(world.map_particle_owner.as_ref().unwrap().tree_key.0, 2);
+    assert_eq!(world.particles.emitters[first].age, 7.);
+    let resource = world.map.slots.slots()[0].resource.unwrap();
+    world
+        .object_registration
+        .register_map_tree(resource, true)?;
+    world.map_particles_stage(&mut assets)?;
+    assert_eq!(assets.installs, 3);
+    assert_eq!(world.particles.emitters.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn clearing_live_particles_preserves_clock_cursor_and_other_owners() -> io::Result<()> {
+    let mut particles = crate::particles::ParticleWorld::new(1, 2);
+    let a = particles.add_tree(&[tree_entry(1)?])?;
+    let b = particles.add_tree(&[tree_entry(2)?])?;
+    let engine = particles.emitters[a[0]].engine;
+    let other = particles.emitters[b[0]].engine;
+    particles.emitters[a[0]].age = 4.;
+    particles.emitters[a[0]].accumulator = 0.25;
+    particles.engines[engine].pool.allocate().unwrap();
+    particles.engines[other].pool.allocate().unwrap();
+    particles.clear_live_particles(&a)?;
+    assert_eq!(particles.engines[engine].pool.live(), 0);
+    assert_eq!(particles.engines[engine].pool.cursor(), 1);
+    assert_eq!(particles.engines[other].pool.live(), 1);
+    assert_eq!(particles.emitters[a[0]].age, 4.);
+    assert_eq!(particles.emitters[a[0]].accumulator, 0.25);
     Ok(())
 }
