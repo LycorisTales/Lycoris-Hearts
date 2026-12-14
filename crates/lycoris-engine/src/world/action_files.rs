@@ -464,6 +464,8 @@ impl World {
             self.chara_put_character_released(target);
             self.faces.detach_model(target);
             if self.talk.participants.contains(&target) && self.talk.runtime.window_open() {
+                // Speaker release lowers the bars even when the packet suppresses them.
+                self.raise_obi(false);
                 self.release_talk_window(assets);
                 self.talk_resources.close_window();
             }

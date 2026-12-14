@@ -223,11 +223,13 @@ fn releasing_a_bound_speaker_closes_dialogue_but_a_different_variant_does_not() 
         let id = world.actors.find(7, variant).unwrap();
         world.actors.get_mut(id).unwrap().data_attached = true;
     }
+    world.talk.runtime.config.suppress_obi = true;
     world.calc_cam_side();
     for variant in [1, 0] {
         let id = world.actors.find(7, variant).unwrap();
         world.remove_actor_with_scripts(&mut Assets, Some(&mut interpreter), id)?;
         assert_eq!(world.talk.runtime.window_open(), variant != 0);
+        assert_eq!(world.messages.obi.running, variant == 0);
     }
     Ok(())
 }

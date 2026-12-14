@@ -13069,13 +13069,8 @@ impl World {
                 crate::placement::Placement::default().posture,
             );
             actor.display_world = None;
-            actor.render.differential_motion = false;
-            actor.render.hierarchy_transform = true;
-
-            actor.floor.attribute = u32::MAX;
-            actor.floor.landscape_follow = false;
         }
-        self.configure_bustup_clone_tree(clone, slot, variant);
+        self.initialize_bustup_clone(clone, slot, variant);
         // The bust-up init reads the new clone's no-render flag as clone
         // creation leaves it.
         let no_render = self
@@ -13087,6 +13082,16 @@ impl World {
             offsets,
             no_render,
         })
+    }
+
+    fn initialize_bustup_clone(&mut self, clone: ActorId, slot: u8, variant: u8) {
+        if let Some(actor) = self.actors.get_mut(clone) {
+            actor.render.differential_motion = false;
+            actor.render.hierarchy_transform = true;
+            actor.floor.attribute = u32::MAX;
+            actor.floor.landscape_follow = false;
+        }
+        self.configure_bustup_clone_tree(clone, slot, variant);
     }
 
     fn configure_bustup_clone_tree(&mut self, root: ActorId, slot: u8, variant: u8) {

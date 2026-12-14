@@ -77,6 +77,9 @@ impl World {
                 let child = if let Some(copy) = copies[id.index as usize] {
                     copy
                 } else {
+                    if !actor.data_attached || actor.clone_of.is_some() {
+                        continue;
+                    }
                     let CloneOutcome::Created(copy) =
                         self.actors.create_clone(id, 0, CLONE_ID, self.tick)?
                     else {
@@ -85,7 +88,7 @@ impl World {
                     self.object_registration.register_actor(copy)?;
                     self.clone_tree_created(copy, Some(&mut *random));
                     self.equipment_character_created(copy)?;
-                    self.configure_bustup_clone_tree(copy, portrait.slot(), portrait.variant);
+                    self.initialize_bustup_clone(copy, portrait.slot(), portrait.variant);
                     copies[id.index as usize] = Some(copy);
                     copy
                 };
