@@ -4305,6 +4305,7 @@ impl PlaybackSession {
             let sync = world.latch_frame_sync();
             world.advance_world_clock_gated(sync, &interpreter.flags);
             world.set_tick(interpreter.tick().saturating_add(1));
+            world.begin_task_dispatch(self.assets.as_mut())?;
             world.run_movie_boundary(sync, MovieInput::default(), None);
             {
                 let mut host = WorldHost {
@@ -6573,6 +6574,7 @@ impl PlaybackSession {
                     self.world.run_movie_boundary(sync, input, feedback);
                     self.world
                         .run_battle_task_watcher(self.assets.as_mut(), &mut self.interpreter)?;
+                    self.world.begin_task_dispatch(self.assets.as_mut())?;
                     if simulation_held {
                         // The pad read still samples and repeats during a scene
                         // pause, but the frozen window owners cannot buffer

@@ -1345,6 +1345,12 @@ impl World {
         };
         for id in &ids {
             let id = *id;
+            if !self
+                .object_registration
+                .admitted(self.object_registration.actor(id))
+            {
+                continue;
+            }
             // One ask per actor. `EventAssets::dynamics_rig` reads the entity
             // package's FSS tree and its `NDNC` nodes; a package that carries
             // neither answers nothing, which is a fact about the package.

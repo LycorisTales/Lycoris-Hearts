@@ -3340,6 +3340,12 @@ pub struct World {
     pub model_resources: crate::model_resources::ModelResources,
     pub tails: tail_effects::TailRuntime,
     pub object_registration: object_registration::ObjectRegistration,
+    // These are transient outer-list cursors. A restored session collects
+    // fresh membership at the next dispatch.
+    scheduled_visuals: Option<Vec<ActorId>>,
+    scheduled_hitmarks: usize,
+    scheduled_falls: usize,
+    scheduled_formation: Option<ActorId>,
     pub equipment_lists: crate::equipment_list::EquipmentSlots<ActorId>,
     pub(crate) equipment_fades: equipment_fade::EquipmentFadeState,
     pub(crate) action_bindings: std::collections::BTreeMap<ActorId, action_files::ActionBinding>,
@@ -3840,6 +3846,10 @@ impl World {
             model_resources: crate::model_resources::ModelResources::default(),
             tails: tail_effects::TailRuntime::default(),
             object_registration: object_registration::ObjectRegistration::default(),
+            scheduled_visuals: None,
+            scheduled_hitmarks: usize::MAX,
+            scheduled_falls: usize::MAX,
+            scheduled_formation: None,
             equipment_lists: crate::equipment_list::EquipmentSlots::default(),
             equipment_fades: equipment_fade::EquipmentFadeState::default(),
             action_bindings: std::collections::BTreeMap::new(),
@@ -6403,6 +6413,34 @@ impl World {
         Ok(())
     }
 
+    /// Freeze scheduled tree tasks, leaving immediate attachment and explicit
+    /// emission available to script callbacks throughout the update.
+    pub(crate) fn begin_task_dispatch(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
+        self.map_particles_stage(assets)?;
+        self.actor_particle_trees_stage(assets)?;
+        self.particles.begin_dispatch();
+        self.object_registration.begin_dispatch();
+        let ids = self.scheduled_visuals.get_or_insert_with(Vec::new);
+        ids.clear();
+        ids.extend(
+            self.battle
+                .visual_effects
+                .effects
+                .iter()
+                .filter_map(|(&id, effect)| effect.synchronizer.is_some().then_some(id)),
+        );
+        ids.sort_by_key(|&id| self.object_registration.actor(id));
+        self.scheduled_hitmarks = self.battle.visual_effects.hitmark_rotation_tasks.len();
+        self.scheduled_falls = self.battle.ailment_visuals.confusion_falls.len();
+        self.scheduled_formation = self
+            .battle
+            .progression
+            .formation_pause
+            .as_ref()
+            .map(|p| p.leader);
+        Ok(())
+    }
+
     pub fn run_actors(&mut self, assets: &mut dyn EventAssets, sync: f32) -> io::Result<()> {
         self.run_actors_with_scripts(assets, sync, None)
     }
@@ -6455,6 +6493,7 @@ impl World {
         sync: f32,
         interpreter: Option<&mut crate::interpreter::Interpreter>,
     ) -> io::Result<()> {
+        self.begin_task_dispatch(assets)?;
         self.run_actor_stages(
             assets,
             sync,
@@ -6556,7 +6595,7 @@ impl World {
                         }
                     }
                     if let Some(interpreter) = interpreter.as_deref_mut() {
-                        for index in 0..crate::actors::ACTOR_SLOTS {
+                        for index in 0..self.actors.high_water() {
                             let Some(id) = self.actors.id_at_index(index) else {
                                 continue;
                             };

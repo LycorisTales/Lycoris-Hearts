@@ -812,12 +812,14 @@ impl World {
         assets: &mut dyn EventAssets,
         random: &mut crate::rng::EngineRandom,
     ) -> io::Result<()> {
-        while let Some(actor) = self
-            .battle
-            .visual_effects
-            .hitmark_rotation_tasks
-            .first()
-            .copied()
+        let mut remaining = self.scheduled_hitmarks;
+        while remaining != 0
+            && let Some(actor) = self
+                .battle
+                .visual_effects
+                .hitmark_rotation_tasks
+                .first()
+                .copied()
         {
             if let Some(entry) = self.actors.get(actor).filter(|actor| actor.data_attached) {
                 let file = entry
@@ -854,6 +856,7 @@ impl World {
                 }
             }
             self.battle.visual_effects.hitmark_rotation_tasks.remove(0);
+            remaining -= 1;
         }
         Ok(())
     }
@@ -2729,7 +2732,10 @@ impl World {
         &mut self,
         assets: &mut dyn EventAssets,
     ) -> io::Result<()> {
-        let actors: Vec<_> = self.battle.visual_effects.effects.keys().copied().collect();
+        let actors = self
+            .scheduled_visuals
+            .clone()
+            .unwrap_or_else(|| self.battle.visual_effects.effects.keys().copied().collect());
         for effect in actors {
             let Some(state) = self.battle.visual_effects.effects.get(&effect) else {
                 continue;

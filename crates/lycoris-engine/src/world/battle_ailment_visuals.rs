@@ -418,7 +418,11 @@ impl World {
         sync: f32,
     ) -> io::Result<()> {
         let tasks = std::mem::take(&mut self.battle.ailment_visuals.confusion_falls);
-        for mut task in tasks {
+        for (index, mut task) in tasks.into_iter().enumerate() {
+            if index >= self.scheduled_falls {
+                self.battle.ailment_visuals.confusion_falls.push(task);
+                continue;
+            }
             let Some(actor) = self.actors.get(task.effect) else {
                 continue;
             };

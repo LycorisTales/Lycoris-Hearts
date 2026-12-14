@@ -348,6 +348,10 @@ pub struct ParticleTreeEmitter {
 /// Every emitter and engine of one scene, and the generators they share.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ParticleWorld {
+    // Only the tasks already linked at the outer dispatch can run.
+    // The vectors append new entries and compact on tree removal.
+    #[serde(skip)]
+    dispatch_end: Option<(usize, usize)>,
     pub emitters: Vec<Emitter>,
     pub engines: Vec<Engine>,
     random: ParticleRandom<Option<crate::rng::EngineRandom>>,
@@ -373,6 +377,7 @@ impl ParticleWorld {
 
     fn from_random(random: ParticleRandom<Option<crate::rng::EngineRandom>>) -> Self {
         Self {
+            dispatch_end: None,
             emitters: Vec::new(),
             engines: Vec::new(),
             random,
@@ -402,6 +407,10 @@ impl ParticleWorld {
     /// not grow for the life of the run.
     pub fn take_diagnostics(&mut self) -> Vec<Diagnostic> {
         std::mem::take(&mut self.diagnostics)
+    }
+
+    pub(crate) fn begin_dispatch(&mut self) {
+        self.dispatch_end = Some((self.emitters.len(), self.engines.len()));
     }
 
     pub fn add_tree(&mut self, tree: &[ParticleTreeEmitter]) -> io::Result<Vec<usize>> {
@@ -665,6 +674,10 @@ impl ParticleWorld {
                 }
             })
             .collect();
+        if let Some((emitters_end, engines_end)) = &mut self.dispatch_end {
+            *emitters_end -= removed.range(..*emitters_end).count();
+            *engines_end -= engines.range(..*engines_end).count();
+        }
         let mut index = 0;
         self.emitters.retain(|_| {
             let keep = !removed.contains(&index);
@@ -1089,7 +1102,11 @@ impl ParticleWorld {
         self.report.draws = DrawCounts::default();
         let _ = random.take_counts();
 
-        for index in 0..self.emitters.len() {
+        let (emitters_end, engines_end) = self
+            .dispatch_end
+            .take()
+            .unwrap_or((self.emitters.len(), self.engines.len()));
+        for index in 0..emitters_end {
             // The emitter returns before its clock with no engine.
             if !self.emitters[index].alive || self.emitters[index].engine == NO_ENGINE {
                 continue;
@@ -1149,7 +1166,7 @@ impl ParticleWorld {
             self.emitters[index].last_draws = random.counts();
         }
 
-        for engine in 0..self.engines.len() {
+        for engine in 0..engines_end {
             let elapsed = if self.engines[engine].halt_flags_b28 == 0 {
                 dt
             } else {

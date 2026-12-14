@@ -503,6 +503,12 @@ impl World {
                 .effects
                 .effects()
                 .iter()
+                .filter(|effect| {
+                    self.tails
+                        .registrations
+                        .get(&effect.serial)
+                        .is_none_or(|&serial| self.object_registration.admitted(serial))
+                })
                 .map(|effect| (effect.serial, effect.owner, effect.anchors))
                 .collect::<Vec<_>>();
             let mut frames = Vec::with_capacity(requests.len());

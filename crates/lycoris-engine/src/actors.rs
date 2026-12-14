@@ -1406,7 +1406,7 @@ impl ActorStore {
     /// Creating raises it to index + 1 and deleting recomputes it as the last
     /// occupied index + 1 when the top slot goes, so it always equals that
     /// bound here.
-    fn high_water(&self) -> usize {
+    pub(crate) fn high_water(&self) -> usize {
         self.slots
             .iter()
             .rposition(|slot| slot.actor.is_some())

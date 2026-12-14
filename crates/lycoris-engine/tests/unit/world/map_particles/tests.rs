@@ -525,3 +525,20 @@ fn clearing_live_particles_preserves_clock_cursor_and_other_owners() -> io::Resu
     assert_eq!(particles.emitters[a[0]].accumulator, 0.25);
     Ok(())
 }
+
+#[test]
+fn task_snapshot_survives_removal_and_index_reuse() -> io::Result<()> {
+    let mut particles = crate::particles::ParticleWorld::new(1, 2);
+    let first = particles.add_tree(&[tree_entry(1)?])?;
+    particles.add_tree(&[tree_entry(2)?])?;
+    particles.begin_dispatch();
+    particles.remove_tree(&first)?;
+    let later = particles.add_tree(&[tree_entry(3)?])?[0];
+    particles.tick_frames(1., None);
+    assert!(particles.emitters[0].age > 0.);
+    assert_eq!(particles.emitters[later].age, 0.);
+    particles.begin_dispatch();
+    particles.tick_frames(1., None);
+    assert!(particles.emitters[later].age > 0.);
+    Ok(())
+}

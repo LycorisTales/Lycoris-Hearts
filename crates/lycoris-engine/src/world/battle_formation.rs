@@ -1019,7 +1019,10 @@ impl World {
             return Err(invalid("invalid formation pause sync"));
         }
         if let Some(mut pause) = self.battle.progression.formation_pause.take() {
-            if !self.in_game_pause.holds_simulation() {
+            if !self.in_game_pause.holds_simulation()
+                && (self.scheduled_visuals.is_none()
+                    || self.scheduled_formation == Some(pause.leader))
+            {
                 pause.remaining -= sync;
                 if pause.remaining <= 0.0 {
                     pause.restore(self)?;
@@ -1035,6 +1038,7 @@ impl World {
                 return Err(invalid("formation pause task already running"));
             }
             self.battle.progression.formation_pause = Some(FormationPause::new(self, leader)?);
+            self.scheduled_formation = None;
         } else if let Some(mut pause) = self.battle.progression.formation_pause.take() {
             if pause.leader != leader {
                 self.battle.progression.formation_pause = Some(pause);

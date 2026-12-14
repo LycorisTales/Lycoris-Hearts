@@ -17,6 +17,8 @@ struct ActorRegistration {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ObjectRegistration {
     next: u64,
+    #[serde(skip)]
+    dispatch_end: Option<u64>,
     #[serde_as(as = "[_; crate::actors::ACTOR_SLOTS]")]
     actors: [Option<ActorRegistration>; crate::actors::ACTOR_SLOTS],
     maps: BTreeMap<u64, u64>,
@@ -26,6 +28,7 @@ impl Default for ObjectRegistration {
     fn default() -> Self {
         Self {
             next: 1,
+            dispatch_end: None,
             actors: [None; crate::actors::ACTOR_SLOTS],
             maps: BTreeMap::new(),
             map_renderer_constructor_flags: BTreeMap::new(),
@@ -40,6 +43,14 @@ impl ObjectRegistration {
         self.maps.clear();
         self.map_renderer_constructor_flags.clear();
     }
+    pub(super) fn begin_dispatch(&mut self) {
+        self.dispatch_end = Some(self.next);
+    }
+
+    pub(super) fn admitted(&self, serial: u64) -> bool {
+        self.dispatch_end.is_none_or(|end| serial < end)
+    }
+
     pub(super) fn allocate(&mut self) -> io::Result<u64> {
         let serial = self.next;
         self.next = serial
