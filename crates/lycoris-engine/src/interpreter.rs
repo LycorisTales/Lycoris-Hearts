@@ -489,6 +489,9 @@ pub trait ScriptHost {
     fn character_halt(&self, _character: u16, _variant: u16) -> Option<u8> {
         None
     }
+    fn slot_character_halt(&self, slot: &ScriptSlot) -> Option<u8> {
+        self.character_halt(slot.defaults.character, slot.defaults.variant)
+    }
     fn slot_defaults(&mut self, character: u16, variant: u16) {
         let _ = (character, variant);
     }
@@ -1525,9 +1528,7 @@ impl Interpreter {
             if self.slots[index].values.mode & 16 != 0 {
                 let slot = &mut self.slots[index];
                 // A character that is not found leaves the pause byte as it was.
-                if let Some(halt) =
-                    host.character_halt(slot.defaults.character, slot.defaults.variant)
-                {
+                if let Some(halt) = host.slot_character_halt(slot) {
                     slot.pause_mask = halt;
                 }
             }

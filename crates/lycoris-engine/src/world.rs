@@ -18186,6 +18186,21 @@ impl ScriptHost for WorldHost<'_> {
     fn scripts_halted(&self) -> bool {
         self.world.clock_environment.scripts_halted
     }
+    fn slot_character_halt(&self, slot: &crate::interpreter::ScriptSlot) -> Option<u8> {
+        let defaults = &slot.defaults;
+        let (number, variant) = self
+            .world
+            .resolve_script_character(
+                u32::from(defaults.character),
+                u32::from(defaults.variant),
+                defaults,
+                &slot.values,
+            )
+            .ok()?;
+        let number = self.native_character_number(number)?;
+        let id = self.world.actors.find(number, variant)?;
+        Some(self.world.actors.get(id)?.halt_mask)
+    }
     fn character_halt(&self, character: u16, variant: u16) -> Option<u8> {
         self.world
             .actors

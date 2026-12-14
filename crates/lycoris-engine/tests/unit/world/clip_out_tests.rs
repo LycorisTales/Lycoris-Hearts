@@ -53,6 +53,20 @@ fn an_armed_character_halts_off_screen_and_resumes_in_view() -> io::Result<()> {
     assert_eq!(world.actors.get(armed).unwrap().halt_mask, 1);
     assert_eq!(world.actors.get(plain).unwrap().halt_mask, 0);
     assert_eq!(interpreter.slots()[3].pause_mask, 1);
+    // A synchronized slot resolves its own locals. Explicit pause lookup
+    // above still matches the stored pair literally.
+    let mut indirect = interpreter.slots()[3].clone();
+    indirect.defaults.character = 9953;
+    indirect.values.local[0] = 1062;
+    let host = WorldHost {
+        world: &mut world,
+        assets: &mut NoAssets,
+    };
+    assert_eq!(host.slot_character_halt(&indirect), Some(1));
+    indirect.values.local[0] = 1063;
+    assert_eq!(host.slot_character_halt(&indirect), Some(0));
+    indirect.values.local[0] = 65534;
+    assert_eq!(host.slot_character_halt(&indirect), None);
     assert!(world.actors.get(armed).unwrap().clip_out_skips_managers());
 
     for id in [armed, plain] {
