@@ -633,6 +633,9 @@ pub struct EmitterParameters {
     pub rotation: [f32; 2],
     pub rotation_speed_mode: RangeMode,
     pub rotation_speed: [f32; 2],
+    /// Independent first axis for a three-dimensional sprite, then its speed.
+    #[serde(default)]
+    pub independent_axis: [(f32, bool); 2],
     pub scale_mode: RangeMode,
     pub scale: [f32; 2],
     pub scale_speed_mode: RangeMode,
@@ -909,7 +912,20 @@ pub fn decode(
             Ok(0.0)
         }
     };
+    let mut independent_axis = [(0., false); 2];
+    if renderer == 6 {
+        for (i, axis) in independent_axis.iter_mut().enumerate() {
+            // The ranged setter writes both operands into the same base
+            // lane. Its delay slot replaces the base, leaving spread zero.
+            match byte_at(reader, 0x24b + i)? {
+                0 => *axis = (f32_at(reader, 0x230 + 8 * i)?, false),
+                1 => *axis = (f32_at(reader, 0x234 + 8 * i)?, true),
+                _ => {}
+            }
+        }
+    }
     Ok(Some(EmitterParameters {
+        independent_axis,
         linked_birth: inherit_at(
             reader,
             offsets::LINK_NODE,

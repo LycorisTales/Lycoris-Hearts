@@ -171,10 +171,20 @@ pub fn spawn_fast_draws(parameters: &EmitterParameters) -> u32 {
         }
         + if class.texture {
             scalar_draws(parameters.rotation_mode)
-                + scale_draws(parameters.scale_mode)
+                + (if class.renderer == 6 {
+                    scalar_draws(parameters.scale_mode)
+                        + u32::from(parameters.independent_axis[0].1)
+                } else {
+                    scale_draws(parameters.scale_mode)
+                })
                 + u32::from(parameters.renderer == 5 && parameters.filter.size_mode == 1)
                 + scalar_draws(parameters.rotation_speed_mode)
-                + scale_draws(parameters.scale_speed_mode)
+                + (if class.renderer == 6 {
+                    scalar_draws(parameters.scale_speed_mode)
+                        + u32::from(parameters.independent_axis[1].1)
+                } else {
+                    scale_draws(parameters.scale_speed_mode)
+                })
         } else {
             0
         }
@@ -584,6 +594,25 @@ fn attenuate_colour(parameters: &EmitterParameters, local: Vector, colour: &mut 
     }
 }
 
+fn texture_axes(
+    class: PoolClass,
+    mode: RangeMode,
+    values: [f32; 2],
+    axis: (f32, bool),
+    random: &mut ParticleRandom<impl AsMut<crate::rng::EngineRandom>>,
+) -> [f32; 2] {
+    if class.renderer != 6 {
+        return scale_pair(mode, values, random);
+    }
+    let second = scalar_pair(mode, values, random);
+    let first = if axis.1 {
+        random.ranged(axis.0, 0.)
+    } else {
+        axis.0
+    };
+    [first, second]
+}
+
 fn scale_pair(
     mode: RangeMode,
     values: [f32; 2],
@@ -936,7 +965,13 @@ pub(super) fn finish_for_pool(
     // 11..16: the texture parameter pairs, in the engine's order.
     let (theta, scale, filter_size, theta_speed, scale_speed) = if class.texture {
         let theta = scalar_pair(parameters.rotation_mode, parameters.rotation, random);
-        let scale = scale_pair(parameters.scale_mode, parameters.scale, random);
+        let scale = texture_axes(
+            class,
+            parameters.scale_mode,
+            parameters.scale,
+            parameters.independent_axis[0],
+            random,
+        );
         // Between the scale and the angle speed.
         let filter_size = if parameters.renderer == 5 {
             filter_sprite_size(parameters.filter, random)
@@ -948,7 +983,13 @@ pub(super) fn finish_for_pool(
             parameters.rotation_speed,
             random,
         );
-        let scale_speed = scale_pair(parameters.scale_speed_mode, parameters.scale_speed, random);
+        let scale_speed = texture_axes(
+            class,
+            parameters.scale_speed_mode,
+            parameters.scale_speed,
+            parameters.independent_axis[1],
+            random,
+        );
         (theta, scale, filter_size, theta_speed, scale_speed)
     } else {
         (0., [0.; 2], None, 0., [0.; 2])

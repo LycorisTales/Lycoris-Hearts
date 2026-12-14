@@ -705,6 +705,33 @@ fn attached_emitters_emit_in_creation_order_before_the_shared_integration() -> i
 // ---------------------------------------------------------------------------
 
 #[test]
+fn three_dimensional_sprite_samples_independent_axis_even_at_zero_spread() -> io::Result<()> {
+    let p = point_emitter()
+        .byte(off::RENDERER, 6)
+        .byte(off::ROTATION_MODE, 1)
+        .byte(off::ROTATION_SPEED_MODE, 1)
+        .byte(off::SCALE_MODE, 2)
+        .byte(off::SCALE_SPEED_MODE, 2)
+        .byte(0x24c, 1)
+        .float(0x238, 3.)
+        .float(0x23c, 0.875)
+        .decode()?;
+    let mut rng = ParticleRandom::new(0, 7);
+    let result = spawn::finish(
+        &p,
+        &Default::default(),
+        [0.; 4],
+        [0.; 4],
+        &mut rng,
+        &mut Vec::new(),
+    );
+    assert_eq!(result.rotation_speed[1], 0.875);
+    assert_eq!(rng.take_counts(), DrawCounts { fast: 5, knuth: 0 });
+    assert_eq!(spawn::spawn_fast_draws(&p), 5);
+    Ok(())
+}
+
+#[test]
 fn sprite_line_keeps_record_draw_but_skips_uninstalled_transform_ranges() -> io::Result<()> {
     let p = point_emitter()
         .byte(off::RENDERER, 4)

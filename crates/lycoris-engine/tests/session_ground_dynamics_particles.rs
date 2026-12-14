@@ -296,6 +296,7 @@ fn synthetic_emitter() -> EmitterParameters {
         rotation: [0.0; 2],
         rotation_speed_mode: RangeMode::Constant,
         rotation_speed: [0.0; 2],
+        independent_axis: Default::default(),
         scale_mode: RangeMode::Constant,
         scale: [1.0, 1.0],
         scale_speed_mode: RangeMode::Constant,
