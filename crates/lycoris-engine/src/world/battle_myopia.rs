@@ -134,7 +134,9 @@ impl World {
             .filters
             .retain(|filter| self.actors.get(filter.owner).is_some());
         for filter in &mut self.battle.myopia.filters {
-            filter.mosaic.run(paused);
+            if self.object_registration.admitted(filter.registration) {
+                filter.mosaic.run(paused);
+            }
         }
     }
     pub fn battle_myopia_frame(&self) -> Option<MyopiaFrame> {
@@ -278,6 +280,9 @@ impl World {
             .myopia
             .cures
             .iter()
+            .filter(|task| {
+                self.scheduled_visuals.is_none() || self.scheduled_cures.contains(&task.effect)
+            })
             .map(|task| task.effect)
             .collect::<Vec<_>>();
         for effect in effects {

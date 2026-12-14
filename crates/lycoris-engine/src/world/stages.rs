@@ -1347,7 +1347,7 @@ impl World {
             let id = *id;
             if !self
                 .object_registration
-                .admitted(self.object_registration.actor(id))
+                .admitted(self.object_registration.actor_task(id))
             {
                 continue;
             }

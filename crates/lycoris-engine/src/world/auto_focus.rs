@@ -986,7 +986,7 @@ impl super::World {
 
     pub(crate) fn run_auto_focus(&mut self, assets: &mut dyn super::EventAssets, sync: f32) {
         let mut auto_focus = self.camera_system.system.auto_focus;
-        let written = if auto_focus.enabled {
+        let written = if self.scheduled_focus && auto_focus.enabled {
             let projection = self
                 .camera_system
                 .frame

@@ -1457,3 +1457,40 @@ fn camp_load_cancel_returns_from_black_through_state_init() -> io::Result<()> {
     assert_eq!(world.fade.get(0).map(|fade| fade.working()), Some(0));
     Ok(())
 }
+
+#[test]
+fn camp_input_observes_the_same_updates_completed_fade() -> io::Result<()> {
+    let mut seed = crate::game_state::SessionSeed::blank(
+        GameBuild::Debug,
+        "camp-fade".into(),
+        std::sync::Arc::from(vec![0u8; crate::game_state::ITEM_PARAMETER_BYTES]),
+    )?;
+    let ready = seed.ready_mut().unwrap();
+    ready.state.config.set_current_character(1);
+    let mut world = World::new_session(GameBuild::Debug, PlaybackPolicy::default());
+    world.install_session_seed(ready.clone());
+    assert!(world.game_mode.menu.start(3));
+    let mut scripts = Interpreter::new(
+        ready.state.flags.clone(),
+        crate::rng::EngineRandom::from_seed(1),
+    );
+    for _ in 0..9 {
+        world.run_camp_task(&mut scripts, Default::default(), 0, 0, 1.)?;
+    }
+    world
+        .fade
+        .replace(0, ColorFade::new(0, 0x80000000, 1., 17, 0)?)?;
+    let down = crate::pad::DOWN;
+    let pad = Ps2PadState {
+        connected: true,
+        pressed: down,
+        ..Default::default()
+    };
+    let mut early = world.clone();
+    early.run_camp_task(&mut scripts.clone(), pad, down, down, 1.)?;
+    assert_eq!(early.game_mode.menu.selection, 1);
+    world.run_fade(1.)?;
+    world.run_camp_task(&mut scripts, pad, down, down, 1.)?;
+    assert_eq!(world.game_mode.menu.selection, 2);
+    Ok(())
+}

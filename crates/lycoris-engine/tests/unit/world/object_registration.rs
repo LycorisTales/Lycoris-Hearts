@@ -66,3 +66,34 @@ fn registration_bounds_map_lifetimes_without_recycling_serials() -> io::Result<(
     assert_eq!(registrations.next, u64::MAX);
     Ok(())
 }
+
+#[test]
+fn shadow_sort_does_not_change_dynamic_task_admission() -> std::io::Result<()> {
+    use crate::{
+        actors::ActorId,
+        world::{MapResource, object_registration::ObjectRegistration},
+    };
+    let mut tasks = ObjectRegistration::default();
+    let actor = ActorId {
+        index: 0,
+        generation: 1,
+    };
+    tasks.register_actor(actor)?;
+    tasks.begin_dispatch();
+    tasks.register_map_tree(
+        MapResource {
+            map: 1,
+            serial: 1,
+            disk: None,
+        },
+        true,
+    )?;
+    assert!(tasks.admitted(tasks.actor_task(actor)));
+    assert!(!tasks.admitted(tasks.actor(actor)));
+    tasks.retire_actor(actor);
+    tasks.register_actor(actor)?;
+    assert!(!tasks.admitted(tasks.actor_task(actor)));
+    tasks.begin_dispatch();
+    assert!(tasks.admitted(tasks.actor_task(actor)));
+    Ok(())
+}

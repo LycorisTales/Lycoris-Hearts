@@ -559,6 +559,9 @@ impl World {
         let eye = self.camera_system.frame.as_ref().map(|frame| frame.eye);
         for index in 0..self.tails.mosaics.len() {
             let mosaic = self.tails.mosaics[index];
+            if !self.object_registration.admitted(mosaic.registration) {
+                continue;
+            }
             // The lone root object has no parent: its world translation is its
             // own matrix, the kept hierarchy root the tail run reads. Without a
             // model, positioning the character still moves the root object.

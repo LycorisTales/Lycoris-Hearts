@@ -692,7 +692,7 @@ impl super::World {
         // The model's registration serial (register_actor, issued at the same
         // attach); kept, since a later shadow sort re-registers objects but
         // never re-orders the task list.
-        let serial = self.object_registration.actor(id);
+        let serial = self.object_registration.actor_task(id);
         let mut waves = crate::wave_modifier::WaveRuntime::new(file.disk, selector, layout, random);
         waves.task_serial = serial;
         if let Some(actor) = self.actors.get_mut(id) {

@@ -3343,6 +3343,8 @@ pub struct World {
     // These are transient outer-list cursors. A restored session collects
     // fresh membership at the next dispatch.
     scheduled_visuals: Option<Vec<ActorId>>,
+    scheduled_focus: bool,
+    scheduled_cures: Vec<ActorId>,
     scheduled_hitmarks: usize,
     scheduled_falls: usize,
     scheduled_formation: Option<ActorId>,
@@ -3847,6 +3849,8 @@ impl World {
             tails: tail_effects::TailRuntime::default(),
             object_registration: object_registration::ObjectRegistration::default(),
             scheduled_visuals: None,
+            scheduled_focus: true,
+            scheduled_cures: Vec::new(),
             scheduled_hitmarks: usize::MAX,
             scheduled_falls: usize::MAX,
             scheduled_formation: None,
@@ -5926,7 +5930,10 @@ impl World {
             }
         }
         tasks.sort_by_key(|(serial, _)| *serial);
-        for (_, owner) in tasks {
+        for (serial, owner) in tasks {
+            if !self.object_registration.admitted(serial) {
+                continue;
+            }
             match owner {
                 None => {
                     let Some(pack) = &pack else {
@@ -6429,7 +6436,11 @@ impl World {
                 .iter()
                 .filter_map(|(&id, effect)| effect.synchronizer.is_some().then_some(id)),
         );
-        ids.sort_by_key(|&id| self.object_registration.actor(id));
+        ids.sort_by_key(|&id| self.object_registration.actor_task(id));
+        self.scheduled_focus = self.camera_system.system.auto_focus.exists;
+        self.scheduled_cures.clear();
+        self.scheduled_cures
+            .extend(self.battle.myopia.cures.iter().map(|task| task.effect));
         self.scheduled_hitmarks = self.battle.visual_effects.hitmark_rotation_tasks.len();
         self.scheduled_falls = self.battle.ailment_visuals.confusion_falls.len();
         self.scheduled_formation = self

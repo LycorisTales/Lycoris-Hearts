@@ -9,6 +9,9 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct ActorRegistration {
     actor: ActorId,
+    // Sorting the render objects does not recreate simulation tasks.
+    #[serde(default)]
+    task_serial: u64,
     serial: u64,
     shadow_sorted: bool,
 }
@@ -68,6 +71,7 @@ impl ObjectRegistration {
         let serial = self.allocate()?;
         self.actors[usize::from(actor.index)] = Some(ActorRegistration {
             actor,
+            task_serial: serial,
             serial,
             shadow_sorted: false,
         });
@@ -80,6 +84,20 @@ impl ObjectRegistration {
             *slot = None;
         }
     }
+    pub(super) fn actor_task(&self, actor: ActorId) -> u64 {
+        self.actors
+            .get(usize::from(actor.index))
+            .and_then(|entry| *entry)
+            .filter(|entry| entry.actor == actor)
+            .map_or(0, |entry| {
+                if entry.task_serial == 0 {
+                    entry.serial
+                } else {
+                    entry.task_serial
+                }
+            })
+    }
+
     pub fn actor(&self, actor: ActorId) -> u64 {
         self.actors
             .get(usize::from(actor.index))

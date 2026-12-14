@@ -314,3 +314,49 @@ fn an_ungated_object_reads_no_animation_inputs() -> io::Result<()> {
     assert_eq!(assets.inputs, 1);
     Ok(())
 }
+
+#[test]
+fn voice_source_uses_the_late_speaker_position_without_advancing_listener_again() -> io::Result<()>
+{
+    let mut seed = crate::game_state::SessionSeed::blank(
+        lycoris_core::GameBuild::Debug,
+        "moving speaker".into(),
+        std::sync::Arc::from(vec![0u8; crate::game_state::ITEM_PARAMETER_BYTES]),
+    )?;
+    let ready = seed.ready_mut().unwrap();
+    ready.state.config.set_sound_output(2);
+    let mut world = World::new(lycoris_core::GameBuild::Debug, Default::default());
+    world.install_session_seed(ready.clone());
+    let mut assets = crate::world::NoAssets;
+    world.run_camera(&mut assets, 1.)?;
+    world.map.displayed = Some(1);
+    world.actors.create(7, 0, None, 1)?;
+    let id = world.actors.find(7, 0).unwrap();
+    let frame = world.camera_system.frame.unwrap();
+    let listener = world.voice_listener().unwrap();
+    let place = |w: &mut World, x| {
+        let [x, y, z] = transform_point(&frame.world, [x, 0., 1000.]);
+        let actor = w.actors.get_mut(id).unwrap();
+        actor.placement.position = crate::placement::Vector3::new(x, y, z);
+        actor.run_display_matrix();
+    };
+    place(&mut world, -500.);
+    let volume = world.voice_pan(&listener, id, 42).unwrap();
+    world.audio.spatial.sources.push(Some(Source {
+        map: 1,
+        actor: Some(id),
+        name: [0; 16],
+        root: true,
+        key: 1,
+        volume,
+        expires: u64::MAX,
+        voice: true,
+    }));
+    world.capture_sound_listener(&mut assets)?;
+    place(&mut world, 500.);
+    let expected = world.voice_pan(&listener, id, 42).unwrap();
+    assert_ne!(volume, expected);
+    world.update_spatial_sources(&mut assets)?;
+    assert_eq!(world.audio.spatial.sources[0].unwrap().volume, expected);
+    Ok(())
+}
