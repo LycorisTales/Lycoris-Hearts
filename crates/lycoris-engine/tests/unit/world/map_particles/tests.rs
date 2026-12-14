@@ -82,6 +82,9 @@ fn additional_scalar_particle_writes_reach_spawn_and_pool_consumers() -> io::Res
         .apply(&mut p)
     );
     assert_eq!(p.record, [3, 1, 0]);
+    // Setting a span alone cannot add a texture record to a dot pool.
+    assert_eq!(crate::particles::spawn::spawn_knuth_draws(&p), 0);
+    p.renderer = 3;
     assert_eq!(crate::particles::spawn::spawn_knuth_draws(&p), 1);
     assert!(
         ParticleWrite::Scalar {
