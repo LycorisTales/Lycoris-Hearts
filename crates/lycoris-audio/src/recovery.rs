@@ -412,6 +412,18 @@ impl DeviceSession {
             return self.origin;
         };
         let consumed = live.device.stats.generation_rendered(live.generation);
+        self.timeline_position(consumed)
+    }
+
+    pub(crate) fn callback_anchor(&self) -> (u64, u64) {
+        let Some(live) = self.live.as_ref() else {
+            return (self.origin, 0);
+        };
+        let (start, delay) = live.device.stats.callback_anchor(live.generation);
+        (self.timeline_position(start), delay)
+    }
+
+    fn timeline_position(&self, consumed: u64) -> u64 {
         let source = self.ratio.source_at(consumed).unwrap_or(0);
         self.origin + source.saturating_sub(self.converter.group_delay_frames())
     }

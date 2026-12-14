@@ -198,6 +198,8 @@ pub struct DeviceStats {
     /// Frames rendered for one transport generation: its low 16 bits in the
     /// top 16, the count in the low 48. Written by the callback alone.
     generation_frames: AtomicU64,
+    callback_sequence: AtomicU64,
+    callback_start: AtomicU64,
     pub timestamp_observations: AtomicU64,
     pub playback_delay_micros: AtomicU64,
     pub invalid_timestamps: AtomicU64,
@@ -216,6 +218,32 @@ pub struct DeviceStats {
 const GENERATION_FRAMES_MASK: u64 = (1 << 48) - 1;
 
 impl DeviceStats {
+    // A single callback writer publishes the first frame and its delay
+    // together. The rendered counter continues to track the end for capacity
+    // and drain accounting, including callbacks split across scratch chunks.
+    fn publish_callback(&self, before: u64, delay: u64) {
+        self.callback_sequence.fetch_add(1, Ordering::SeqCst);
+        self.callback_start.store(before, Ordering::SeqCst);
+        self.playback_delay_micros.store(delay, Ordering::SeqCst);
+        self.callback_sequence.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn callback_anchor(&self, generation: Generation) -> (u64, u64) {
+        loop {
+            let seq = self.callback_sequence.load(Ordering::SeqCst);
+            let before = self.callback_start.load(Ordering::SeqCst);
+            let delay = self.playback_delay_micros.load(Ordering::SeqCst);
+            if seq & 1 == 0 && seq == self.callback_sequence.load(Ordering::SeqCst) {
+                return if before >> 48 == generation.value() & 0xFFFF {
+                    (before & GENERATION_FRAMES_MASK, delay)
+                } else {
+                    (0, 0)
+                };
+            }
+            std::hint::spin_loop();
+        }
+    }
+
     /// Stats with room for `capacity` per-callback timestamp observations. The
     /// log is allocated here, off the callback, and never grows.
     pub fn with_timestamp_capacity(capacity: usize) -> Self {
@@ -902,14 +930,12 @@ fn build<T: DeviceSample>(
             move |output: &mut [T], info: &cpal::OutputCallbackInfo| {
                 callback_stats.callbacks.fetch_add(1, Ordering::Relaxed);
                 let timestamp = info.timestamp();
-                if let Some(delay) = timestamp
+                let before = callback_stats.generation_frames.load(Ordering::Relaxed);
+                let delay = timestamp
                     .playback
                     .checked_duration_since(timestamp.callback)
-                    .and_then(|value| u64::try_from(value.as_micros()).ok())
-                {
-                    callback_stats
-                        .playback_delay_micros
-                        .store(delay, Ordering::Relaxed);
+                    .and_then(|value| u64::try_from(value.as_micros()).ok());
+                if delay.is_some() {
                     callback_stats
                         .timestamp_observations
                         .fetch_add(1, Ordering::Relaxed);
@@ -946,6 +972,13 @@ fn build<T: DeviceSample>(
                         completion.observe(&callback_stats.drain_fence, generation, deadline);
                     },
                 );
+                let after = callback_stats.generation_frames.load(Ordering::Relaxed);
+                let start = if before >> 48 == after >> 48 {
+                    before
+                } else {
+                    after & !GENERATION_FRAMES_MASK
+                };
+                callback_stats.publish_callback(start, delay.unwrap_or(0));
             },
             move |error| {
                 error_stats.errors.fetch_add(1, Ordering::Relaxed);

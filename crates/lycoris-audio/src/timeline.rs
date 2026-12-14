@@ -252,6 +252,19 @@ impl AudioTimeline {
     pub fn clock(&self) -> AudioClock {
         self.clock
     }
+
+    /// A snapshot or entry picture already owns the current tick. The first
+    /// ordinary sound block can belong to its successor. Move the time label
+    /// without rendering a silent block or consuming a second sound credit.
+    pub(crate) fn start_native_tick(&mut self, tick: u64) -> io::Result<u64> {
+        let before = self.clock.sample();
+        if self.clock.tick().checked_add(1) == Some(tick) {
+            self.clock
+                .seek_tick(tick)
+                .map_err(|e| io::Error::other(e.to_string()))?;
+        }
+        Ok(self.clock.sample() - before)
+    }
     pub fn block_frames(&self) -> usize {
         self.block_frames
     }

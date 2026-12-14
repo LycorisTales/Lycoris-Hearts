@@ -2,6 +2,23 @@ use super::*;
 use crate::transport;
 
 #[test]
+fn callback_anchor_stays_at_the_first_frame_across_chunks_and_underruns()
+-> Result<(), transport::Error> {
+    let (mut tx, mut rx, mut control) = transport::channel(1024)?;
+    let generation = control.generation();
+    let stats = DeviceStats::default();
+    tx.try_push(generation, &[[42, 42]; 700])?;
+    fill(&mut rx, &mut [0i16; 960], &stats);
+    let before = stats.generation_frames.load(Ordering::Acquire);
+    fill(&mut rx, &mut [0i16; 960], &stats);
+    stats.publish_callback(before, 12_000);
+    assert_eq!(stats.generation_rendered(generation), 700);
+    assert_eq!(stats.callback_anchor(generation), (480, 12_000));
+    assert_eq!(stats.callback_anchor(control.invalidate()?), (0, 0));
+    Ok(())
+}
+
+#[test]
 fn listener_preview_changes_already_queued_pcm_without_moving_completion_or_clock()
 -> Result<(), transport::Error> {
     let (mut tx, mut rx, control) = transport::channel(32)?;

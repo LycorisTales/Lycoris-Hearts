@@ -1178,6 +1178,30 @@ fn native_sound_startup_hold_primes_and_drains_before_the_first_ordinary_waterma
     Ok(())
 }
 
+#[test]
+fn first_native_update_names_its_own_samples_and_drains_exactly_once() -> io::Result<()> {
+    let (sender, source, _) = session_publication_channel(1);
+    let (sink, pcm) =
+        RecordingSink::new(SimulatedSink::try_new(48_000, 48_000, 8_192)?.with_consume_speed(5));
+    for tick in 1..=16 {
+        sender.publish(&native_transport_publication(
+            1,
+            startup_sound_transport_batch(tick, tick)?,
+        ))?;
+    }
+    sender.close();
+    let report = AudioPlaybackService::start(fast_config(800), source, sink)?.join()?;
+    assert_eq!(report.ticks.len(), 16);
+    assert_eq!(locked(&pcm)?.len(), 16);
+    for (index, record) in report.ticks.iter().enumerate() {
+        let tick = index as u64 + 1;
+        assert_eq!((record.tick, record.start_sample), (tick, tick * 800));
+    }
+    assert_eq!(report.final_clock.playback_sample, 17 * 800);
+    assert_eq!(report.diagnostics.timeline_frames_submitted, 16 * 800);
+    Ok(())
+}
+
 /// A refused primary block is offered again with the recording lane's block
 /// kept beside it, so both lanes receive every tick exactly once.
 #[test]

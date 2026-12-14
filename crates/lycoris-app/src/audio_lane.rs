@@ -378,6 +378,9 @@ impl<K: BlockSink, S: BlockSink> BlockSink for TrackSink<K, S> {
     fn playback_delay_micros(&self) -> u64 {
         self.primary.playback_delay_micros()
     }
+    fn playback_anchor(&self) -> (u64, u64) {
+        self.primary.playback_anchor()
+    }
     fn describe(&self) -> String {
         let mut text = self.primary.describe();
         for (track, follower) in (2..).zip(&self.followers) {

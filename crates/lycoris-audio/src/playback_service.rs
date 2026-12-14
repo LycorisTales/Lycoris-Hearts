@@ -1213,6 +1213,13 @@ pub trait BlockSink: Send {
     /// Zero when the backend produced none. A device-clock prediction: it
     /// measures the endpoint buffer's fill in time and nothing downstream.
     fn playback_delay_micros(&self) -> u64;
+    /// Timeline position and the output delay measured for that position.
+    fn playback_anchor(&self) -> (u64, u64) {
+        (
+            self.consumed_timeline_sample(),
+            self.playback_delay_micros(),
+        )
+    }
     /// Device frames per callback, averaged. Bounds clock uncertainty and the
     /// reserve needed while the host has not committed its next tick.
     fn frames_per_callback(&self) -> u64 {
@@ -1313,6 +1320,9 @@ impl BlockSink for DeviceSession {
         self.stats().map_or(0, |stats| {
             stats.playback_delay_micros.load(Ordering::Relaxed)
         })
+    }
+    fn playback_anchor(&self) -> (u64, u64) {
+        self.callback_anchor()
     }
     fn describe(&self) -> String {
         format!(
@@ -2111,6 +2121,10 @@ struct HostAudioState {
 /// translation stays exact while the list stays short over a long session.
 #[derive(Debug, Default)]
 struct HostOutput {
+    // The device counts submitted frames from zero. The first ordinary
+    // publication can start one tick after the entry picture. Startup holds
+    // before this physical cursor must still report the entry position.
+    first_block: Option<(u64, u64)>,
     folded_frames: u64,
     spans: Vec<(u64, u64)>,
 }
@@ -2138,14 +2152,22 @@ impl HostAudioState {
             .output
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        physical.saturating_sub(
-            output.folded_frames
-                + output
-                    .spans
-                    .iter()
-                    .map(|(start, frames)| physical.saturating_sub(*start).min(*frames))
-                    .sum::<u64>(),
-        )
+        let origin = output.first_block.map_or(
+            0,
+            |(start, offset)| {
+                if physical >= start { offset } else { 0 }
+            },
+        );
+        physical
+            .saturating_sub(
+                output.folded_frames
+                    + output
+                        .spans
+                        .iter()
+                        .map(|(start, frames)| physical.saturating_sub(*start).min(*frames))
+                        .sum::<u64>(),
+            )
+            .saturating_add(origin)
     }
 
     /// Fold every held span that ends at or before `physical`.
@@ -2165,6 +2187,7 @@ impl HostAudioState {
         let HostOutput {
             folded_frames,
             spans,
+            ..
         } = &mut *output;
         for (_, frames) in spans.drain(..ended) {
             *folded_frames = folded_frames.saturating_add(frames);
@@ -3658,6 +3681,21 @@ where
                     pending_tick_batch = Some(batch);
                     break;
                 }
+                if published_through.is_none()
+                    && let BgmDispatch::NativeCommitted(native) = &batch.bgm_dispatch
+                    && native.sound_output.is_some()
+                    && native.ee_tick == batch.tick
+                {
+                    let offset = timeline.start_native_tick(batch.tick)?;
+                    if offset != 0 {
+                        shared
+                            .host
+                            .output
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .first_block = Some((sink.cursor(), offset));
+                    }
+                }
                 // The published tick never moves back: an out-of-order batch
                 // is a late request, not a rewind.
                 published_through =
@@ -4402,15 +4440,15 @@ fn publish_clock<K: BlockSink>(
     state: ServiceState,
     monotonic: &mut u64,
 ) -> AudioClockReading {
+    let (anchor, delay_micros) = sink.playback_anchor();
     let consumed = sink.consumed_timeline_sample();
-    let delay_micros = sink.playback_delay_micros();
     let delay_frames =
         u64::try_from(u128::from(delay_micros) * u128::from(config.timeline_rate) / 1_000_000u128)
             .unwrap_or(0);
     // Held spans long behind every reading collapse into one count, so the
     // translation below stays short however many holds a session has had.
     shared.host.fold_output_before(
-        consumed
+        anchor
             .saturating_sub(delay_frames)
             .saturating_sub(u64::from(config.timeline_rate) * HOST_OUTPUT_FOLD_SECONDS),
     );
@@ -4420,13 +4458,13 @@ fn publish_clock<K: BlockSink>(
     // uncertainty stated below, not a correction hidden from it.
     let playback = shared
         .host
-        .logical_sample(consumed.saturating_sub(delay_frames))
+        .logical_sample(anchor.saturating_sub(delay_frames))
         .max(*monotonic);
     *monotonic = playback;
     crate::haptic_tap::HapticTap::shared().playhead(
         shared.haptic_owner,
         sink.generation(),
-        consumed.saturating_sub(delay_frames),
+        anchor.saturating_sub(delay_frames),
         matches!(state, ServiceState::Running),
         config.timeline_rate,
     );

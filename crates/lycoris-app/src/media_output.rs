@@ -1129,8 +1129,9 @@ impl MediaOutputClient {
             // The final sample has played once the endpoint took it and its
             // predicted callback-to-playback delay has passed.
             let sink = core.sink_ref()?;
-            let delay = sink.playback_delay_micros().saturating_mul(48_000) / 1_000_000;
-            return Ok(sink.consumed_timeline_sample() >= end.saturating_add(delay));
+            let (anchor, delay) = sink.playback_anchor();
+            let delay = delay.saturating_mul(48_000) / 1_000_000;
+            return Ok(anchor >= end.saturating_add(delay));
         }
         core.sink_ref()?.drained()
     }
@@ -1293,6 +1294,28 @@ impl MediaEventSink {
 }
 
 impl BlockSink for MediaEventSink {
+    fn playback_anchor(&self) -> (u64, u64) {
+        self.with_core(|core| {
+            let Some(route) = Self::route(core, self.token) else {
+                return (0, 0);
+            };
+            if core.selected == (MediaSelector::Event { token: self.token }) {
+                core.sink
+                    .as_ref()
+                    .map_or((route.cursor, 0), |sink| sink.playback_anchor())
+            } else if matches!(core.selected, MediaSelector::Movie { .. }) {
+                let (sample, delay) = core
+                    .sink
+                    .as_ref()
+                    .map_or((core.movie_sample_base, 0), |sink| sink.playback_anchor());
+                (core.movie_event_sample(sample), delay)
+            } else {
+                (route.cursor, 0)
+            }
+        })
+        .unwrap_or((0, 0))
+    }
+
     fn listener_control(&self) -> Option<ListenerControl> {
         self.shared
             .core
