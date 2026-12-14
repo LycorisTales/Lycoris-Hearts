@@ -3086,6 +3086,45 @@ impl World {
         if self.battle.plugins[&id].loader_status == 3 {
             self.battle_loader_action_run(assets, interpreter.as_deref_mut(), id)?;
             self.battle_set_stand_position(assets, id, -1)?;
+            if ambush {
+                let member = self
+                    .battle
+                    .character(id)
+                    .ok_or_else(|| absent("ambush actor absent"))?;
+                let hero = self
+                    .session_seed
+                    .as_ref()
+                    .map_or(u32::from(self.policy.current_character), |seed| {
+                        u32::from(seed.state.config.current_character())
+                    });
+                // The loader excludes only instance zero of the active hero.
+                // Parameter attachment below has its own susceptibility test.
+                if member.action.revive_state == 0
+                    && member.team == 0
+                    && (member.order.character != hero || member.order.instance as u8 != 0)
+                    && self.battle_can_ever_inflict_ailment(id, 2)?
+                {
+                    let random = &mut interpreter
+                        .as_deref_mut()
+                        .ok_or_else(|| absent("ambush posture requires shared random state"))?
+                        .random;
+                    let actor = self
+                        .actors
+                        .get_mut(id)
+                        .ok_or_else(|| absent("ambush model absent"))?;
+                    let posture = Posture {
+                        yaw: crate::fall_control::ee::mul(
+                            f32::from_bits(0x40c9_0fdb),
+                            random.draw_float(),
+                        ),
+                        ..actor.local_posture()
+                    };
+                    actor.rotate.set_chara_posture(posture);
+                    actor.set_local_posture(actor.rotate.current);
+                    actor.display_world = Some(actor.placement);
+                    self.battle_sync_actor_facts(id)?;
+                }
+            }
         }
         if self.battle.plugins[&id].parameter_status == 3 {
             let snapshot = self

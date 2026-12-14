@@ -290,6 +290,30 @@ fn runtime(condition: FinishCondition) -> BattleRuntime {
     BattleRuntime::new(setup, false)
 }
 
+#[test]
+fn successful_negation_precedes_the_loader_and_parameter_callbacks() {
+    let mut battle = runtime(FinishCondition::new(4, 600));
+    battle.setup.settings.flags |= 1;
+    let mut host = Host::ready();
+    for _ in 0..40 {
+        let frame = battle.run_host(1., &mut host).unwrap();
+        if let Some(roll) = frame
+            .effects
+            .iter()
+            .position(|e| matches!(e, BattleEffect::RollAmbushNegation))
+        {
+            assert!(
+                frame.effects[roll + 1..].iter().any(|e| matches!(
+                    e,
+                    BattleEffect::AttachCharacterSecond { ambush: false, .. }
+                ))
+            );
+            return;
+        }
+    }
+    panic!("party attachment did not run");
+}
+
 fn loop_runtime() -> (BattleRuntime, Host) {
     let mut runtime = runtime(FinishCondition::new(4, 600));
     let mut host = Host::ready();
