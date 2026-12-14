@@ -6275,6 +6275,7 @@ impl PlaybackSession {
             if self.world.in_game_pause.holds_simulation() {
                 match phase {
                     RunPhase::DynamicsParticles => {
+                        self.world.held_dynamics_tasks(sync);
                         self.world.held_particle_tasks(
                             self.assets.as_mut(),
                             sync,

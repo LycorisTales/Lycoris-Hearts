@@ -2157,6 +2157,27 @@ impl Rig {
         self.friction_written
     }
 
+    fn apply_blend_command(&mut self, serial: u32, frames: f32) {
+        if self.command_serial != serial {
+            for state in &mut self.managers {
+                state.timer = frames;
+            }
+            self.command_serial = serial;
+        }
+    }
+
+    /// The base integrator returns at zero elapsed. Its wrapper still
+    /// spends sync on an active blend and then promotes the pending halt.
+    pub(crate) fn held_update(&mut self, sync: f32, serial: u32, frames: f32) {
+        self.apply_blend_command(serial, frames);
+        for manager in &mut self.managers {
+            if manager.halt_flags_54 == 0 && manager.timer != 0. {
+                manager.timer = (manager.timer - sync).max(0.);
+            }
+            manager.halt_flags_54 = manager.halt_flags_55;
+        }
+    }
+
     /// The named dynamics halt writes the next frame's pending halt byte; the
     /// manager's run copies it to the live byte after processing.
     pub fn set_native_halt(&mut self, value: u8, mask: u8) {
@@ -2309,12 +2330,7 @@ impl Rig {
                 local: self.skeleton.local[node],
             });
         }
-        if self.command_serial != tick.command_serial {
-            for state in &mut self.managers {
-                state.timer = tick.strong_frames;
-            }
-            self.command_serial = tick.command_serial;
-        }
+        self.apply_blend_command(tick.command_serial, tick.strong_frames);
         let dt = crate::timing::seconds(tick.sync);
         for index in 0..self.managers.len() {
             let state = self.managers[index];

@@ -1850,6 +1850,22 @@ impl World {
         self.collect_particle_events();
     }
 
+    pub(crate) fn held_dynamics_tasks(&mut self, sync: f32) {
+        for actor in self.actors.iter_mut() {
+            if let Some(binding) = actor.dynamics.as_mut()
+                && self
+                    .object_registration
+                    .admitted(self.object_registration.actor_task(actor.id))
+            {
+                binding.rig.held_update(
+                    sync,
+                    actor.dynamics_blend_serial,
+                    actor.dynamics_blend_frames,
+                );
+            }
+        }
+    }
+
     /// The scene clears elapsed seconds but leaves the task clock running.
     /// Emitter motion sampling and conditional rate draws precede integration.
     pub(crate) fn held_particle_tasks(

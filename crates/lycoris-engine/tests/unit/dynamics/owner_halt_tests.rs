@@ -58,6 +58,21 @@ fn string_rig(owner: Option<u32>) -> io::Result<Rig> {
 /// A hidden owner's manager snaps each joint to its animated world position
 /// and keeps the velocity; a shown one carries the tip on its momentum.
 #[test]
+fn held_blend_uses_live_halt_then_promotes_the_pending_byte() -> io::Result<()> {
+    let mut rig = string_rig(None)?;
+    rig.set_native_halt(8, 8);
+    rig.held_update(1., 1, 3.);
+    assert_eq!(rig.managers[0].timer, 2.);
+    assert_eq!(rig.managers[0].halt_flags_54, 8);
+    rig.set_native_halt(0, 8);
+    rig.held_update(1., 1, 3.);
+    assert_eq!(rig.managers[0].timer, 2.);
+    rig.held_update(2., 1, 3.);
+    assert_eq!(rig.managers[0].timer, 0.);
+    Ok(())
+}
+
+#[test]
 fn a_hidden_owner_snaps_its_manager_and_keeps_the_velocity() -> io::Result<()> {
     let mut hidden = string_rig(Some(0))?;
     hidden.advance(Tick {
