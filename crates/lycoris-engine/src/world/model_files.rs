@@ -56,7 +56,7 @@ impl World {
         })();
         self.model_resources.set_fast(previous);
         result?;
-        self.hero_loading(assets)
+        Ok(())
     }
     pub(super) fn load_shared_actor_model_with_scripts(
         &mut self,

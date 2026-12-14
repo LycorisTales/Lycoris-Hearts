@@ -1205,17 +1205,13 @@ impl super::World {
                 // Scene-environment destruction restores surviving actors.
                 self.restore_clock_actor_halts();
                 if let Some(assets) = assets.as_deref_mut() {
-                    self.hero_loading(assets)?;
+                    self.request_field_hero(assets)?;
                 }
                 self.set_transition_sub_state(9);
             }
             9 => {
                 if let Some(assets) = assets.as_deref_mut() {
-                    self.hero_loading(assets)?;
-                    if self.actors.iter().any(|actor| {
-                        actor.number == u32::from(self.policy.current_character)
-                            && !actor.data_attached
-                    }) {
+                    if !self.finish_field_hero(assets)? {
                         return Ok(());
                     }
                 }

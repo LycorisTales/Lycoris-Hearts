@@ -249,7 +249,7 @@ impl World {
                             seed.state.set_config_event_flag(0, boot.event_route);
                         }
                     }
-                    self.hero_loading(assets)?;
+                    self.request_field_hero(assets)?;
                     if tag == 2 {
                         // Re-arm every scheduled person; the talk primitives
                         // load as PAF file (3, 2).
@@ -281,13 +281,7 @@ impl World {
                 boot.stage = 2;
             }
             2 => {
-                self.hero_loading(assets)?;
-                let hero = u32::from(self.policy.current_character);
-                if self
-                    .actors
-                    .iter()
-                    .any(|actor| actor.number == hero && actor.data_attached)
-                {
+                if self.finish_field_hero(assets)? {
                     boot.stage = 3;
                 }
             }

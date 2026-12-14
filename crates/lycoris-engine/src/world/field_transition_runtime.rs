@@ -423,7 +423,7 @@ impl World {
             }
             2 => {
                 if self.map.transition.is_none_or(|map| map.state >= 6) {
-                    self.hero_loading(assets)?;
+                    self.request_field_hero(assets)?;
                     for slot in 0..5 {
                         self.clear_field_party_weapon_slot(slot);
                     }
@@ -431,13 +431,7 @@ impl World {
                 }
             }
             3 => {
-                self.hero_loading(assets)?;
-                let hero = u32::from(self.policy.current_character);
-                if self
-                    .actors
-                    .iter()
-                    .any(|actor| actor.number == hero && actor.data_attached)
-                {
+                if self.finish_field_hero(assets)? {
                     self.preload_field_party_weapons(assets)?;
 
                     transition.attach_data_held = false;

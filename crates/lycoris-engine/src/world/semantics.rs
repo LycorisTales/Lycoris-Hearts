@@ -438,6 +438,12 @@ impl World {
     }
 
     pub fn hero_loading(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
+        self.request_field_hero(assets)?;
+        self.finish_field_hero(assets)?;
+        Ok(())
+    }
+
+    pub(super) fn request_field_hero(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
         if !self.policy.hero_loaded_at_entry {
             return Ok(());
         }
@@ -468,7 +474,10 @@ impl World {
             }
         };
         let state = {
-            let live = self.actors.iter().find(|actor| actor.number == number);
+            let live = self
+                .actors
+                .find(number, 0)
+                .and_then(|id| self.actors.get(id));
             actor_semantics::HeroState {
                 live: live.map(|actor| ActorRef {
                     index: actor.id.index,
@@ -486,66 +495,72 @@ impl World {
         };
         // Every pass-0 hero loading clears the bit.
         self.application.flags_175 &= !1;
-        let mutation = actor_semantics::hero_loading(state, number, selector);
+        let (mutation, _) = actor_semantics::hero_request(state, number, selector);
         let origin = RequestOrigin {
-            tick: 0,
+            tick: self.tick,
             slot: 0,
             mode: 0,
             script: 0,
         };
-        if assets.character_file_source_owned() {
-            let mut created = None;
-            for effect in mutation.effects {
-                match effect {
-                    Effect::Call(call) => {
-                        if matches!(call, Call::AttachData { .. })
-                            && self.actors.iter().any(|actor| {
-                                actor.number == number
-                                    && super::loading::character_loading(self, actor, 0x3ff)
-                            })
-                        {
-                            return Ok(());
-                        }
-                        self.apply_call(assets, origin, 0x20, call, &mut created, None)?;
-                    }
-                    Effect::Write(write) => {
-                        self.apply_write(write, created, None);
-                    }
-                    _ => {
-                        return Err(io::Error::new(
-                            io::ErrorKind::Unsupported,
-                            "unowned hero-loading mutation effect",
-                        ));
-                    }
-                }
+        let mut created = None;
+        for effect in mutation.effects {
+            if let Effect::Call(call) = effect {
+                self.apply_call(assets, origin, 0x20, call, &mut created, None)?;
             }
-        } else {
-            self.apply_mutation(assets, origin, 0x20, mutation, None)?;
         }
-        let package = self
-            .actors
-            .iter()
-            .find(|actor| actor.number == number)
-            .map(|actor| {
-                (
-                    actor.file.map(|file| file.disk.0),
-                    actor.modelling_selector,
-                    actor.animation_slot(0),
-                )
-            });
-        self.note(
-            Severity::Info,
-            "session.entry.hero_loaded",
-            format!(
-                "hero loading is reproduced before tick 1 for character {number}, the current character: created, modelling selector {selector} loaded, animation slot 0 = kind 1 | selector (the modelling load's second parameter is 1), attached and character flag bits 1 and 2 set. Resulting (disk, selector, slot 0): {package:?}. The game does this at boot and again at every map change, so no event script ever creates the hero"
-            ),
-            Some(0x20),
-        );
         Ok(())
     }
 
-    /// Shared command 0x2B owner. Interpreter-aware callers run the private
-    /// cleanup at each main-stop edge; direct probes keep their explicit path.
+    pub(super) fn finish_field_hero(&mut self, assets: &mut dyn EventAssets) -> io::Result<bool> {
+        let number = u32::from(self.policy.current_character);
+        if !self.policy.hero_loaded_at_entry || number == 0 {
+            return Ok(true);
+        }
+        let Some(id) = self.actors.find(number, 0) else {
+            return Ok(true);
+        };
+        let actor = self.actors.get(id).unwrap();
+        if assets.character_file_source_owned()
+            && super::loading::character_loading(self, actor, 0x3ff)
+        {
+            return Ok(false);
+        }
+        let target = ActorRef {
+            index: id.index,
+            number,
+            variant: 0,
+        };
+        let origin = RequestOrigin {
+            tick: self.tick,
+            slot: 0,
+            mode: 0,
+            script: 0,
+        };
+        let mut created = None;
+        for effect in actor_semantics::hero_completion(target).effects {
+            match effect {
+                Effect::Call(Call::BlinkControl { .. } | Call::MouthControl { .. })
+                    if !self
+                        .actors
+                        .get(id)
+                        .is_some_and(|entry| entry.option_present) => {}
+                Effect::Call(call) => {
+                    self.apply_call(assets, origin, 0x20, call, &mut created, None)?;
+                }
+                Effect::Write(write) => {
+                    self.apply_write(write, created, None);
+                }
+                _ => return Err(io::Error::other("unexpected field hero completion effect")),
+            }
+        }
+        self.note_once(
+            "session.entry.hero_loaded",
+            format!("Field hero {number} completed loading"),
+            Some(0x20),
+        );
+        Ok(true)
+    }
+
     pub(super) fn precreate_animation_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,

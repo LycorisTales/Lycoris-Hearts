@@ -56,8 +56,9 @@ impl World {
 
         self.load_always_data(assets)?;
         self.initialize_field_effect_resources(assets)?;
-        self.hero_loading(assets)?;
+        self.request_field_hero(assets)?;
         self.settle_entry_shared_models(assets)?;
+        self.finish_field_hero(assets)?;
         self.entry_context.set_map(u16::try_from(map).map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -150,8 +151,9 @@ impl World {
         *self.stick_as_dpad_mut() = 0;
         self.load_always_data(assets)?;
         self.initialize_field_effect_resources(assets)?;
-        self.hero_loading(assets)?;
+        self.request_field_hero(assets)?;
         self.settle_entry_shared_models(assets)?;
+        self.finish_field_hero(assets)?;
         self.chara_put_manager.register();
         self.field_active = true;
         self.hero_speed_smoke_timer = 0.0;

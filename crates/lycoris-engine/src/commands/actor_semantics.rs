@@ -1472,6 +1472,16 @@ pub struct HeroState {
 pub const HERO_FIELD_ANIMATION_KIND: u16 = 0x0400;
 
 pub fn hero_loading(state: HeroState, number: u32, selector: u8) -> WorldMutation {
+    let (mut mutation, actor) = hero_request(state, number, selector);
+    mutation.effects.extend(hero_completion(actor).effects);
+    mutation
+}
+
+pub(crate) fn hero_request(
+    state: HeroState,
+    number: u32,
+    selector: u8,
+) -> (WorldMutation, ActorRef) {
     let mut mutation = WorldMutation::new(state.live);
     let actor = match state.live {
         None => {
@@ -1522,11 +1532,30 @@ pub fn hero_loading(state: HeroState, number: u32, selector: u8) -> WorldMutatio
             actor
         }
     };
-    // Pass 1.
+    (mutation, actor)
+}
+
+pub(crate) fn hero_completion(actor: ActorRef) -> WorldMutation {
+    let mut mutation = WorldMutation::new(Some(actor));
     mutation.call(Call::AttachData {
         actor,
-
         no_render: true,
+    });
+    mutation.call(Call::PrecreateAnimation {
+        actor,
+        count: 0,
+        mode: 0x82,
+    });
+    mutation.call(Call::BlinkControl {
+        actor,
+        mode: 0,
+        duration: 0.0,
+    });
+    mutation.call(Call::MouthControl {
+        actor,
+        kind: 0,
+        first: 255,
+        second: 255,
     });
     mutation.write(
         Target::Character(actor),

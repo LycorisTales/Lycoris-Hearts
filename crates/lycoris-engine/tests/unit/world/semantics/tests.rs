@@ -252,3 +252,43 @@ fn command_30_missing_source_character_places_at_the_origin() {
         [0.0; 3]
     );
 }
+
+#[test]
+fn field_hero_uses_only_the_base_variant_and_its_linked_loads() -> io::Result<()> {
+    struct Shared;
+    impl EventAssets for Shared {
+        fn character_file_source_owned(&self) -> bool {
+            true
+        }
+    }
+    let mut world = World::new(lycoris_core::GameBuild::Debug, Default::default());
+    world.policy.current_character = 7;
+    world.actors.create(7, 3, None, 0)?;
+    let alternate = world.actors.find(7, 3).unwrap();
+    world.request_field_hero(&mut crate::world::NoAssets)?;
+    let hero = world.actors.find(7, 0).unwrap();
+    assert_eq!(world.actors.get(alternate).unwrap().animation_slot(0), None);
+    assert_eq!(
+        world.actors.get(hero).unwrap().animation_slot(0),
+        Some(0x401)
+    );
+    world.actors.get_mut(alternate).unwrap().shared_model_load = Some(1);
+    let base = world.actors.get_mut(hero).unwrap();
+    base.data_attached = true;
+    base.option_present = true;
+    base.model_load = crate::actors::ModelLoadState::Idle;
+    base.shared_model_load = Some(4);
+    assert!(!world.finish_field_hero(&mut Shared)?);
+    world.actors.get_mut(hero).unwrap().shared_model_load = Some(0);
+    world.actors.create(317, 7 << 8, None, 0)?;
+    let linked = world.actors.find(317, 0).unwrap();
+    world.actors.get_mut(linked).unwrap().shared_model_load = Some(4);
+    assert!(!world.finish_field_hero(&mut Shared)?);
+    world.actors.get_mut(linked).unwrap().shared_model_load = Some(0);
+    assert!(world.finish_field_hero(&mut Shared)?);
+    let base = world.actors.get(hero).unwrap();
+    assert!(base.render.differential_motion && base.render.hierarchy_transform);
+    assert_eq!(base.face.blink, Some(0));
+    assert_eq!(base.face.mouth, Some((0, 255, 255)));
+    Ok(())
+}
