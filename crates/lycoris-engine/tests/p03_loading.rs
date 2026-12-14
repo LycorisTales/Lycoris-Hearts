@@ -333,3 +333,22 @@ fn missing_script_keeps_the_loaded_file() -> io::Result<()> {
     assert_eq!(world.event_file, Some(5));
     Ok(())
 }
+
+#[test]
+fn pending_ui_reads_hold_storage_but_attachment_work_does_not() -> io::Result<()> {
+    let mut world = preview(0);
+    world.storage_queue_idle = Some(true);
+    world.battle.sources.textures.insert(2, (0, 1, 0, false));
+    world.battle.sources.pafs.insert(3, 1);
+    let mut wait = record(0x8206);
+    assert_eq!(check(&mut world, &mut wait), Some(true));
+    assert_eq!(wait.flags, 0x8206);
+    world.battle.sources.ready_textures.insert(2);
+    world.battle.sources.ready_pafs.insert(3);
+    world.actors.create(7, 0, None, 1)?;
+    let id = world.actors.find(7, 0).unwrap();
+    world.actors.get_mut(id).unwrap().shared_model_load = Some(4);
+    assert_eq!(check(&mut world, &mut wait), Some(false));
+    assert_eq!(check(&mut world, &mut record(0x10)), Some(true));
+    Ok(())
+}

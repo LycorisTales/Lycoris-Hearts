@@ -738,6 +738,23 @@ impl BgmController {
     pub fn has_native_sound(&self) -> bool {
         self.state.sound.is_some()
     }
+    pub(crate) fn file_sound_pending(&self, tick: u64) -> bool {
+        self.state.sound.as_ref().is_some_and(|sound| {
+            sound
+                .rows
+                .iter()
+                .flatten()
+                .any(|row| row.read.is_some_and(|read| tick < read.ready_tick))
+        })
+    }
+
+    pub(crate) fn room_pending(&self) -> bool {
+        self.state
+            .sound
+            .as_ref()
+            .is_some_and(|sound| sound.pending_room != -1)
+    }
+
     /// The loading check reads the sound owner's pending room and phase, not
     /// the separate sound-manager task. No native sound owner is unknown.
     pub fn sound_loading(&self) -> Option<bool> {

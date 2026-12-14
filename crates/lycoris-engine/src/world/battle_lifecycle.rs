@@ -710,45 +710,19 @@ impl BattleLifecycleHost for BattleHost<'_> {
             .slots()
             .iter()
             .any(|slot| slot.status & 3 != 0);
-        let model_loading = world
-            .model_resources
-            .models()
-            .iter()
-            .any(|node| node.file.status & 0xf != 0)
-            || world
-                .actors
-                .iter()
-                .any(|actor| actor.model_load != crate::actors::ModelLoadState::Idle);
-        let animations_loading = super::triggers::animations_loading(world);
-        let mut trigger_busy = 0u32;
-        if world.talk_resources.is_loading(-1) {
-            trigger_busy |= 2;
-        }
-        if model_loading {
-            trigger_busy |= 8;
-        }
-        if animations_loading {
-            trigger_busy |= 0x10;
-        }
-        if background_loading {
-            trigger_busy |= 0x20;
-        }
-        if world.action_files_loading() {
-            trigger_busy |= 0x80;
-        }
-        let sound_busy = world.battle_sound_loading()?;
-        if sound_busy {
-            trigger_busy |= 0x40;
-        }
-        if world.script_files.pending() || world.tick < world.event_file_ready_tick {
-            trigger_busy |= 0x100;
-        }
-        if !world.battle.sources.ready {
-            trigger_busy |= 5;
-        }
-        if packing_busy || trigger_busy != 0 || world.character_files.pending().next().is_some() {
-            trigger_busy |= 0x8000;
-        }
+        let trigger_busy =
+            super::loading::battle_mask(world, background_loading, world.battle_sound_loading()?);
+        // The auxiliary bank load can overlap a music transition.
+        let sound_busy = world.audio.sound_bank_loading()
+            || world.audio.native_bgm.as_ref().map_or_else(
+                || {
+                    world
+                        .audio
+                        .title_sound_observation
+                        .is_some_and(|s| s.sound_loading && !s.music_transition)
+                },
+                |control| control.room_pending(),
+            );
         let field_classes = world
             .actors
             .iter()
@@ -799,8 +773,7 @@ impl BattleLifecycleHost for BattleHost<'_> {
             }),
             loading: Some(LoadingEvidence {
                 packing_busy,
-                script_file_busy: world.script_files.pending()
-                    || world.tick < world.event_file_ready_tick,
+                script_file_busy: world.script_file_busy(),
                 background_loading,
                 background_busy: world.map.transition.is_some(),
                 // A script slot search for type 3: only initializer 0 holds

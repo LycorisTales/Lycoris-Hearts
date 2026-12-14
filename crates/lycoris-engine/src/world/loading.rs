@@ -266,3 +266,68 @@ impl LoadingWaits {
 #[cfg(test)]
 #[path = "../../tests/unit/world/loading/tests.rs"]
 mod tests;
+
+/// Only requests awaiting input belong here. Decoding, attachment, fades
+/// and active playback have separate completion checks.
+pub(super) fn storage_busy(world: &super::World) -> bool {
+    world.storage_queue_idle == Some(false)
+        || world.packing_files.pending().next().is_some()
+        || world.character_files.pending().next().is_some()
+        || world
+            .model_resources
+            .models()
+            .iter()
+            .any(|node| node.file.status == 2)
+        || world
+            .model_resources
+            .animations()
+            .iter()
+            .any(|node| node.file.status == 2)
+        || world.talk_resources.pending().next().is_some()
+        || world
+            .map
+            .slots
+            .slots()
+            .iter()
+            .any(|slot| slot.status & 3 != 0)
+        || world
+            .application
+            .records
+            .iter()
+            .zip(&world.application.artifacts)
+            .any(|(row, artifact)| matches!(row.status, 1 | 2) && artifact.is_none())
+        || world.vibration_sources.global_file_status & 3 != 0
+        || world.audio.pending_sound_banks().next().is_some()
+        || world
+            .audio
+            .native_bgm
+            .as_ref()
+            .is_some_and(|control| control.file_sound_pending(world.tick()))
+        || textures_loading(world)
+        || pafs_loading(world)
+        || !world.battle.sources.character_orders.is_empty()
+        || (world.battle.sources.face_icons_requested
+            && world.battle.sources.face_icons_digest.is_none())
+        || world.script_file_busy()
+}
+
+pub(super) fn battle_mask(world: &super::World, background: bool, sound: bool) -> u32 {
+    let mut mask = 0;
+    for (flag, pending) in [
+        (1, vibration_loading(world)),
+        (2, dialogue_loading(world)),
+        (4, textures_loading(world)),
+        (8, models_loading(world)),
+        (0x10, animations_loading(world)),
+        (0x20, background),
+        (0x40, sound),
+        (0x80, world.action_files_loading()),
+        (0x100, world.script_file_busy()),
+        (0x8000, storage_busy(world)),
+    ] {
+        if pending {
+            mask |= flag;
+        }
+    }
+    mask
+}

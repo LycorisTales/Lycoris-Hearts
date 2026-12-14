@@ -182,39 +182,9 @@ fn loading_mask(world: &mut World, record: &mut TriggerRecord) -> u16 {
             }
             continue;
         }
-        if bit == 15
-            && let Some(provider_idle) = world.storage_queue_idle
-        {
-            let pending = world.packing_files.pending().next().is_some()
-                || world.character_files.pending().next().is_some()
-                || world
-                    .model_resources
-                    .models()
-                    .iter()
-                    .any(|node| node.file.status == 2)
-                || world
-                    .model_resources
-                    .animations()
-                    .iter()
-                    .any(|node| node.file.status == 2)
-                || world.talk_resources.pending().next().is_some()
-                || world
-                    .map
-                    .slots
-                    .slots()
-                    .iter()
-                    .any(|slot| slot.status & 3 != 0)
-                || world
-                    .application
-                    .records
-                    .iter()
-                    .zip(&world.application.artifacts)
-                    .any(|(row, artifact)| row.status != 0 && artifact.is_none())
-                || world.application.talk_paf_slot3_loading() == Some(true)
-                || world.script_files.pending()
-                || world.tick() < world.event_file_ready_tick;
+        if bit == 15 && world.storage_queue_idle.is_some() {
             owned_bits |= 1 << bit;
-            if !provider_idle || pending {
+            if super::loading::storage_busy(world) {
                 residual |= 1 << bit;
             }
             continue;
