@@ -10065,6 +10065,17 @@ impl World {
         Ok(())
     }
 
+    // The setter invokes the whole fade manager immediately, even when
+    // called by a task that follows the scheduled fade pass.
+    fn set_color_fade(
+        &mut self,
+        effect: ColorFade,
+        random: Option<&mut crate::rng::EngineRandom>,
+    ) -> io::Result<()> {
+        self.fade.replace(0, effect)?;
+        self.run_fade_with_random(self.frame_sync(), random)
+    }
+
     fn apply_fade(
         &mut self,
         request: FadeRequest,
@@ -10079,10 +10090,7 @@ impl World {
                 curve,
             } => {
                 let effect = ColorFade::new(start, end, duration, flags, curve)?;
-                self.fade.replace(0, effect)?;
-                // Setting a fade runs every fade once at once, so the frame
-                // that starts it already shows its first step.
-                self.run_fade_with_random(self.frame_sync(), random)
+                self.set_color_fade(effect, random)
             }
             FadeRequest::Dissolve {
                 start,

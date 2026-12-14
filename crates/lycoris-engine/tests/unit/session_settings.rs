@@ -92,7 +92,7 @@ fn camp_settings_transition_runs_only_modal_ticks_and_replays_the_return() -> io
         assert_eq!(confirm.tick, Tick(1));
         assert!(confirm.audio.camp_settings_opening_order.is_some());
         assert!(session.camp_settings_request().is_none());
-        for tick in 2..=20 {
+        for tick in 2..=19 {
             let outgoing = session.run()?;
             assert_eq!(outgoing.tick, Tick(tick));
             assert!(outgoing.audio.requests.is_empty());
@@ -101,17 +101,20 @@ fn camp_settings_transition_runs_only_modal_ticks_and_replays_the_return() -> io
             assert_eq!(session.interpreter.trace().len(), trace_len);
             assert_eq!(session.world.map.world_clock, clocks);
         }
-        let black = session.run()?;
-        assert_eq!(black.tick, Tick(21));
-        assert_eq!(session.world.fade_colors[0], Some([0x8000_0000; 4]));
+        let hold = session.run()?;
+        // The setter draws elapsed 0 on update 1. On update 20 the
+        // manager draws 19/20, advances to 20 and reports hold to camp.
+        assert_eq!(hold.tick, Tick(20));
+        assert_eq!(session.world.fade.get(0).unwrap().working(), 3);
+        assert_eq!(session.world.fade_colors[0], Some([0x7900_0000; 4]));
         let request = session.camp_settings_request().unwrap();
-        assert_eq!(request.opened_tick, 21);
+        assert_eq!(request.opened_tick, 20);
         let digest = session.last_digest().to_owned();
         assert_eq!(session.run().unwrap_err().kind(), io::ErrorKind::WouldBlock);
-        assert_eq!(session.tick(), Tick(21));
+        assert_eq!(session.tick(), Tick(20));
         assert_eq!(session.last_digest(), digest);
         session.complete_camp_settings(request, CampSettingsOutcome::End)?;
-        assert_eq!(session.tick(), Tick(21), "completion cannot perform a Run");
+        assert_eq!(session.tick(), Tick(20), "completion cannot perform a Run");
         session.run()?;
         assert_eq!(
             session.world.game_mode.menu.settings_stage,

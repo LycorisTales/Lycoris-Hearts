@@ -1447,7 +1447,8 @@ fn camp_load_cancel_returns_from_black_through_state_init() -> io::Result<()> {
     // The loading state's fade in starts at black and clears over 15 frames,
     // then releases (mode 0x10 does not hold).
     assert_eq!(world.fade.get(0).map(|fade| fade.working()), Some(1));
-    let mut alphas = Vec::new();
+    // The setter has already drawn the first sample.
+    let mut alphas = vec![world.fade_colors[0].unwrap()[0] >> 24];
     while let Some(colors) = frame(&mut world)? {
         alphas.push(colors[0] >> 24);
     }

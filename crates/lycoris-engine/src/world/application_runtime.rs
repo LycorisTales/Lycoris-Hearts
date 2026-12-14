@@ -875,9 +875,9 @@ impl World {
                 } else {
                     FADE_FLAGS
                 };
-                self.fade.replace(
-                    0,
+                self.set_color_fade(
                     crate::fade::ColorFade::new(from, to, FADE_FRAMES, flags, 0)?,
+                    None,
                 )?
             }
             CampBookEffect::PageSound => {
@@ -1084,8 +1084,7 @@ impl World {
             return Ok(());
         }
         if self.messages.windows.take_friend_dictionary_fade_in() {
-            self.fade
-                .replace(0, ColorFade::new(0x8000_0000, 0, 20.0, 16, 0)?)?;
+            self.set_color_fade(ColorFade::new(0x8000_0000, 0, 20.0, 16, 0)?, None)?;
         }
         let windows = &mut self.messages.windows;
         match wrapper.state {
@@ -1103,8 +1102,7 @@ impl World {
             2 => {
                 windows.send(self.tick, DICTIONARY, message::PUBLISH_RESULT, None);
                 if windows.result == 2 {
-                    self.fade
-                        .replace(0, ColorFade::new(0, 0x8000_0000, 20.0, 17, 0)?)?;
+                    self.set_color_fade(ColorFade::new(0, 0x8000_0000, 20.0, 17, 0)?, None)?;
                     wrapper.state = 3;
                 }
             }
@@ -1120,8 +1118,7 @@ impl World {
         self.game_mode.menu.dictionary = Some(wrapper);
 
         if self.game_mode.menu.finish_dictionary() {
-            self.fade
-                .replace(0, ColorFade::new(0x8000_0000, 0, 15.0, 16, 0)?)?;
+            self.set_color_fade(ColorFade::new(0x8000_0000, 0, 15.0, 16, 0)?, None)?;
         }
         Ok(())
     }
@@ -1136,8 +1133,7 @@ impl World {
         if pressed & crate::pad::confirm_button() != 0 {
             if self.game_mode.menu.choose_save_load().is_some() {
                 self.play_camp_sound(CampSound::Ok);
-                self.fade
-                    .replace(0, ColorFade::new(0, 0x8000_0000, 20.0, 17, 0)?)?;
+                self.set_color_fade(ColorFade::new(0, 0x8000_0000, 20.0, 17, 0)?, None)?;
             }
         } else if pressed & crate::pad::cancel_button() != 0 {
             if self.game_mode.menu.close_save_load_choice() {
@@ -1219,8 +1215,7 @@ impl World {
                 .menu
                 .refresh_tag_states(Some(&interpreter.flags));
             self.game_mode.menu.close_save_screen();
-            self.fade
-                .replace(0, ColorFade::new(0x8000_0000, 0, 15.0, 16, 0)?)?;
+            self.set_color_fade(ColorFade::new(0x8000_0000, 0, 15.0, 16, 0)?, None)?;
             return Ok(false);
         } else if matches!(result, 2 | 3) {
             // Either loaded result waits 60 sync frames.
@@ -1257,8 +1252,7 @@ impl World {
                     .menu
                     .refresh_tag_states(Some(&interpreter.flags));
                 if self.game_mode.menu.initialize_settings_return() {
-                    self.fade
-                        .replace(0, ColorFade::new(0x8000_0000, 0, 15.0, 16, 0)?)?;
+                    self.set_color_fade(ColorFade::new(0x8000_0000, 0, 15.0, 16, 0)?, None)?;
                 }
             }
             Some(CampSettingsStage::Returning) if fade == 0 => {
@@ -2378,18 +2372,14 @@ impl World {
                         if let Some(items) = items_source {
                             self.game_mode.menu.start_items_child(items);
                         }
-                        if settings_entry {
-                            // Camp follows the after-scene step in the task list:
-                            // the setter's single creation frame is this frame's
-                            // ordinary Fade phase, not an extra priming frame
-                            // before it.
-                            self.fade
-                                .replace(0, ColorFade::new(0, 0x8000_0000, 20.0, 17, 0)?)?;
-                        } else if self.game_mode.menu.page == CampPage::Dictionary
+                        if settings_entry
+                            || self.game_mode.menu.page == CampPage::Dictionary
                             || self.game_mode.menu.request == Some(CampRequest::Load)
                         {
-                            self.fade
-                                .replace(0, ColorFade::new(0, 0x8000_0000, 20.0, 17, 0)?)?;
+                            self.set_color_fade(
+                                ColorFade::new(0, 0x8000_0000, 20.0, 17, 0)?,
+                                Some(&mut interpreter.random),
+                            )?;
                         }
                     }
                 }
@@ -2533,8 +2523,7 @@ impl World {
                     }
                 }
                 ModeEffect::BeginCamp => {
-                    self.fade
-                        .replace(0, ColorFade::new(0, 0x8000_0000, 30.0, 17, 0)?)?;
+                    self.set_color_fade(ColorFade::new(0, 0x8000_0000, 30.0, 17, 0)?, None)?;
                     for index in 0..interpreter.slots().len() {
                         if let Some(slot) = interpreter.slot_mut(index) {
                             if slot.defaults.status & 0x0f == 3 {
@@ -2599,8 +2588,7 @@ impl World {
                     }
                 }
                 ModeEffect::CampFadeIn => {
-                    self.fade
-                        .replace(0, ColorFade::new(0x8000_0000, 0, 15.0, 16, 0)?)?;
+                    self.set_color_fade(ColorFade::new(0x8000_0000, 0, 15.0, 16, 0)?, None)?;
                 }
                 ModeEffect::BeginExitFade => {
                     let frames = if self.game_mode.menu.kind == 4 {
@@ -2608,8 +2596,7 @@ impl World {
                     } else {
                         15.0
                     };
-                    self.fade
-                        .replace(0, ColorFade::new(0, 0x8000_0000, frames, 17, 0)?)?;
+                    self.set_color_fade(ColorFade::new(0, 0x8000_0000, frames, 17, 0)?, None)?;
                 }
                 ModeEffect::RestoreField => {
                     if self.battle.active() {
@@ -2623,8 +2610,7 @@ impl World {
                             self.application.flags_176 |= 0x10;
                         }
                     }
-                    self.fade
-                        .replace(0, ColorFade::new(0x8000_0000, 0, 15.0, 16, 0)?)?;
+                    self.set_color_fade(ColorFade::new(0x8000_0000, 0, 15.0, 16, 0)?, None)?;
                     interpreter.flags.set(0, false);
                     // Ending camp mode: after the config-flag loop, the field
                     // game's timer is set to 30.

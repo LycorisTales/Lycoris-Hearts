@@ -901,7 +901,13 @@ fn a_dynamics_rig_integrates_inside_a_run_and_survives_a_replay() -> io::Result<
         ..TestAssets::default()
     };
     let mut session = session_with(scene(&[]), assets, (0, 0))?;
-    session.advance(12)?;
+    // The third instruction attaches the model after task collection.
+    session.advance(3)?;
+    assert!(session.world().actors.iter().next().unwrap().data_attached);
+    assert_eq!(session.world().subsystems.dynamics_ticks, 0);
+    session.run()?;
+    assert_eq!(session.world().subsystems.dynamics_ticks, 1);
+    session.advance(8)?;
 
     let actor = session
         .world()
@@ -921,8 +927,8 @@ fn a_dynamics_rig_integrates_inside_a_run_and_survives_a_replay() -> io::Result<
     );
     let stats = session.world().subsystems;
     assert_eq!(stats.dynamics_rigs, 1);
-    assert!(stats.dynamics_ticks >= 10, "one advance a Run: {stats:?}");
-    assert!(stats.dynamics_joints >= 20, "two joints a Run: {stats:?}");
+    assert_eq!(stats.dynamics_ticks, 9);
+    assert_eq!(stats.dynamics_joints, 18);
 
     // The free joint has fallen: `external_force` adds gravity's Y (+980)
     // times `dt * dt` on the Y lane only.
