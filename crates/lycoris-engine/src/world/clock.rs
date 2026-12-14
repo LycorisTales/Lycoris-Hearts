@@ -974,8 +974,7 @@ impl super::World {
                     if self.audio.voice.playing() {
                         self.audio.voices_cut = self.audio.voices_cut.saturating_add(1);
                     }
-                    self.audio.voice.alias = None;
-                    self.audio.voice_secondary.alias = None;
+                    self.audio.cut_voices();
                     self.talk
                         .runtime
                         .rmf_exit(&mut crate::message::talk::NoVoiceSink);

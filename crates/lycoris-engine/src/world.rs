@@ -15377,7 +15377,7 @@ impl World {
             .flatten();
         let mut voice = FaceVoiceChannel {
             state: self.audio.voice,
-            envelope: self.policy.face_lip_envelope,
+            envelope: self.policy.face_lip_envelope && self.audio.page_voice_ready() == Some(true),
             lip,
         };
         let actors = &self.actors;

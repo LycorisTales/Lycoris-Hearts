@@ -103,6 +103,10 @@ impl EventAssets for OneSecondVoice {
             sample_rate: 48_000,
         }))
     }
+
+    fn voice_length_secondary(&mut self, alias: u32) -> io::Result<Option<VoiceLength>> {
+        self.voice_length(alias)
+    }
 }
 
 /// Runs the talk's voice channel against the world's own audio state, as
@@ -214,6 +218,45 @@ fn a_voice_the_talk_does_not_hold_takes_the_read_in_its_row() {
             [(112, (-1, 1003))],
             "voice timing {voice_timing}"
         );
+    }
+}
+
+#[test]
+fn both_voice_lanes_and_the_lip_clock_follow_the_play_reply() {
+    for handle in [Some(19), None, Some(0)] {
+        let mut world = world(PlaybackPolicy {
+            voice_load_runs: 2,
+            dual_voice_wait: true,
+            ..PlaybackPolicy::default()
+        });
+        world.set_tick(100);
+        world.audio.voice_base_word = Some(1);
+        assert!(with_channel(&mut world, &mut OneSecondVoice, |channel| {
+            channel.play_voice(3, None)
+        }));
+        assert_eq!(run_voice(&mut world, 101..=105), [(102, (-1, 1003))]);
+        assert_eq!(world.audio.page_voice_ready(), None);
+        assert_eq!(world.audio.voice.body_position(), 0);
+        assert_eq!(world.audio.voice_secondary.body_position(), 0);
+        assert_eq!(world.audio.voice.lip_position(), 0.0);
+
+        let owner = world.audio.native_bgm.as_mut().unwrap();
+        let mut state = owner.snapshot();
+        let driver = state.sound.as_mut().unwrap();
+        let admin = driver.rows.iter().flatten().next().unwrap().admin;
+        driver
+            .observe(&crate::native_sound::NativeSoundReceipt::Play { admin, handle })
+            .unwrap();
+        owner.restore(&state).unwrap();
+        assert!(world.audio.advance_voice().is_none());
+        if handle == Some(19) {
+            assert_eq!(world.audio.voice.body_position(), 1);
+            assert_eq!(world.audio.voice_secondary.body_position(), 1);
+            assert_eq!(world.audio.voice.lip_position(), 1.0);
+        } else {
+            assert!(!world.audio.voice.playing());
+            assert!(!world.audio.voice_secondary.playing());
+        }
     }
 }
 

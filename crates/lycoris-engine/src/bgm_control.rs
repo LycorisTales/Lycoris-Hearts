@@ -738,6 +738,19 @@ impl BgmController {
     pub fn has_native_sound(&self) -> bool {
         self.state.sound.is_some()
     }
+
+    /// Resolve the most recent allocation for the page's packed play key.
+    /// A replay of the same clip can still have an older fading instance.
+    pub(crate) fn page_voice_row(&self, key: u32) -> Option<&crate::native_sound::SeAdminRow> {
+        self.state
+            .sound
+            .as_ref()?
+            .rows
+            .iter()
+            .flatten()
+            .filter(|row| row.bank == -1 && row.packed == (key | 0x8000_0000))
+            .max_by_key(|row| row.admin)
+    }
     pub(crate) fn file_sound_pending(&self, tick: u64) -> bool {
         self.state.sound.as_ref().is_some_and(|sound| {
             sound

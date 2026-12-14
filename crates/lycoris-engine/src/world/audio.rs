@@ -1321,6 +1321,28 @@ impl AudioState {
         self.voice.alias = None;
         self.voice.pending = None;
         self.voice_secondary.alias = None;
+        self.voice_secondary.pending = None;
+    }
+
+    // The logical read releases the request. The driver's reply determines
+    // when the first body update can run. Both recording lanes share it.
+    pub(super) fn page_voice_ready(&self) -> Option<bool> {
+        if !self.voice.playing() || self.voice.body_position() != 0 {
+            return Some(true);
+        }
+        if self.voice.loading() || self.voice.pending.is_some() {
+            return None;
+        }
+        let Some(owner) = self.native_bgm.as_ref().filter(|o| o.has_native_sound()) else {
+            return Some(true);
+        };
+        let Some(row) = owner.page_voice_row(0x2000_0000 | self.voice_key) else {
+            return Some(false);
+        };
+        if row.stop_pending {
+            return Some(false);
+        }
+        row.handle.map(|handle| handle > 0)
     }
 
     /// One Run of the voice channel, stepped before the message phase asks
@@ -1331,6 +1353,16 @@ impl AudioState {
     }
 
     pub(super) fn advance_voice_with_sync(&mut self, sync: f32) -> Option<AudioRequestKind> {
+        if !self.voice.loading() {
+            match self.page_voice_ready() {
+                None => return None,
+                Some(false) => {
+                    self.cut_voices();
+                    return None;
+                }
+                Some(true) => {}
+            }
+        }
         // The second lane runs on the same Run clock as the first, so the two
         // clips are compared on one timebase. It is idle unless the
         // dual-language mode armed it.
@@ -1810,10 +1842,7 @@ impl crate::message::talk::VoiceSink for VoiceChannel<'_> {
         if self.state.voice.playing() || self.state.voice_secondary.playing() {
             self.state.voices_cut = self.state.voices_cut.saturating_add(1);
         }
-        self.state.voice.alias = None;
-        self.state.voice.pending = None;
-
-        self.state.voice_secondary.alias = None;
+        self.state.cut_voices();
     }
 
     fn play_sound(&mut self, bank: i32, id: u16) {
