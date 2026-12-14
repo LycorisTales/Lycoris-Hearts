@@ -372,6 +372,23 @@ fn attenuation_checkpoint_and_digest_retain_latent_birth_configuration() -> io::
 // ---------------------------------------------------------------------------
 
 #[test]
+fn full_pool_stops_the_batch_after_one_failed_volume() -> io::Result<()> {
+    let parameters = point_emitter()
+        .byte(off::RANGE_MODE, 1)
+        .word(off::POOL_SIZE, 1)
+        .decode()?;
+    let mut world = ParticleWorld::new(17, 19);
+    let id = world.add_emitter(parameters, Vec::new(), LoopMode::Restart)?;
+    assert_eq!(world.emit_now(id, 1, None), 1);
+    let mut single = world.clone();
+    assert_eq!(world.emit_now(id, 10, None), 0);
+    assert_eq!(single.emit_now(id, 1, None), 0);
+    assert_eq!(world.random().parts(), single.random().parts());
+    assert_eq!(world.report().events.len(), 2);
+    Ok(())
+}
+
+#[test]
 fn a_particle_lost_to_a_full_pool_has_still_spent_its_volume_draws() -> io::Result<()> {
     let parameters = point_emitter()
         .byte(off::RANGE_MODE, 1) // box

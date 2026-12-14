@@ -1415,7 +1415,9 @@ impl ParticleWorld {
                     .backwards
                     .map(|d| fp::div(fp::mul(d, ordinal as f32), count as f32));
             }
-            self.spawn_one_with(index, &overrides, random);
+            if self.spawn_one_with(index, &overrides, random).is_break() {
+                break;
+            }
         }
     }
 
@@ -1424,13 +1426,13 @@ impl ParticleWorld {
         index: usize,
         overrides: &spawn::Overrides,
         random: &mut ParticleRandom<&mut crate::rng::EngineRandom>,
-    ) {
+    ) -> std::ops::ControlFlow<()> {
         let Some(emitter) = self.emitters.get(index) else {
-            return;
+            return std::ops::ControlFlow::Break(());
         };
         let engine_index = emitter.engine;
         let Some(engine_len) = (engine_index < self.engines.len()).then_some(engine_index) else {
-            return;
+            return std::ops::ControlFlow::Break(());
         };
         let frame = emitter.frame;
         let parameters = &emitter.parameters;
@@ -1451,7 +1453,7 @@ impl ParticleWorld {
                     emitter: index,
                     reason,
                 });
-                return;
+                return std::ops::ControlFlow::Continue(());
             }
             SpawnOutcome::Ready {
                 local,
@@ -1465,7 +1467,7 @@ impl ParticleWorld {
                 emitter: index,
                 reason: DropReason::PoolFull,
             });
-            return;
+            return std::ops::ControlFlow::Break(());
         };
         let spawned = spawn::finish_with_normal(
             parameters,
@@ -1513,6 +1515,7 @@ impl ParticleWorld {
             emitter: index,
             slot,
         });
+        std::ops::ControlFlow::Continue(())
     }
 
     fn run_engine(
