@@ -271,3 +271,47 @@ fn qualified_negative_and_nan_duration_preserve_float_branches() -> io::Result<(
     assert!(world.character_life_run_timed(&mut source, Some(&mut interpreter), id, 1.)?);
     Ok(())
 }
+
+#[test]
+fn expiration_uses_only_the_second_flag_bit_for_recursive_deletion() -> io::Result<()> {
+    for flags in 0..4 {
+        let mut world = World::new(GameBuild::Debug, PlaybackPolicy::default());
+        let root = actor(&mut world);
+        let mut parent = root;
+        for variant in 1..=2 {
+            world.actors.create(3001, variant, None, 0)?;
+            let child = world.actors.find(3001, variant).unwrap();
+            world.actors.set_attachment_native(
+                child,
+                Some(crate::placement::Attachment::CharacterBone {
+                    parent,
+                    bone: [0; 16],
+                    transform: Default::default(),
+                }),
+            )?;
+            parent = child;
+        }
+        world.equipment_fades.life.ensure(root)?.flags = flags;
+        let mut interpreter = crate::interpreter::Interpreter::new(
+            crate::flags::EventFlags::from_words([0; 256]),
+            crate::rng::EngineRandom::from_seed(17),
+        );
+        assert!(world.character_life_run_timed(
+            &mut NoAssets,
+            Some(&mut interpreter),
+            root,
+            1.0
+        )?);
+        assert!(world.actors.get(root).is_none());
+        assert_eq!(
+            world.actors.iter().count(),
+            if flags & 2 != 0 { 0 } else { 2 }
+        );
+        if flags & 2 == 0 {
+            let child = world.actors.find(3001, 1).unwrap();
+            assert!(world.actors.get(child).unwrap().attachment.is_none());
+            assert_eq!(world.actors.children_native(child), vec![parent]);
+        }
+    }
+    Ok(())
+}

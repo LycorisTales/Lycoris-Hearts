@@ -313,14 +313,7 @@ impl World {
         if !delete {
             return Ok(false);
         }
-        if flags & 2 != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "life controller child-recursive deletion is outside equipment ownership",
-            ));
-        }
-        self.remove_actor_with_scripts(assets, interpreter, id)?;
-        Ok(true)
+        self.delete_actor_with_scripts(assets, interpreter, id, (flags >> 1) & 1)
     }
 }
 
