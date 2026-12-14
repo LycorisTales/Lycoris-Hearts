@@ -6282,7 +6282,7 @@ impl PlaybackSession {
                             &mut self.interpreter.random,
                         );
                     }
-                    RunPhase::Modifiers => {
+                    RunPhase::CameraTasks | RunPhase::AutoFocus | RunPhase::Modifiers => {
                         let result = self.run_gameplay_phase(phase, 0., session_field);
                         self.recover_phase(phase, result)?;
                     }

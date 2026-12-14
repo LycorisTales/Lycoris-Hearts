@@ -167,6 +167,16 @@ fn measuring(current: f32, velocity: f32, target_z: u32) -> AutoFocus {
 }
 
 #[test]
+fn held_focus_samples_depth_and_accelerates_without_travel() {
+    let terms = projection().terms;
+    let z = gs_depth(terms, 2000.);
+    let mut focus = measuring(1000., 0., z);
+    assert_eq!(focus.run(|_| Some(7), Some(terms), 0.), Some(1000.));
+    assert_eq!(focus.velocity, 10.);
+    assert_eq!(focus.readback, Some(7));
+}
+
+#[test]
 fn a_far_target_accelerates_by_the_step_each_run() {
     let terms = projection().terms;
     let z = gs_depth(terms, 2000.0);
