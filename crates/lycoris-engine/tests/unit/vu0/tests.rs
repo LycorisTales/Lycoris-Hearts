@@ -1,4 +1,5 @@
 use super::*;
+use crate::camera_runtime::r5900;
 
 #[test]
 fn vu0_length_is_lane_sum_then_truncated_vsqrt() {
@@ -119,4 +120,23 @@ fn quaternion_product_takes_the_first_operand_on_the_left() {
         quaternion_product([1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]),
         [0.0, -1.0, 0.0, 0.0]
     );
+}
+
+#[test]
+fn scalar_and_vector_cancellation_have_distinct_boundaries() {
+    let tiny = f32::from_bits(0x3280_0000);
+    assert_eq!(r5900::add_register(1., -tiny).to_bits(), 0x3f80_0000);
+    assert_eq!(sub(1., tiny).to_bits(), 0x3f7f_ffff);
+    assert_eq!(madd(1., -tiny, 1.).to_bits(), 0x3f7f_ffff);
+    assert_eq!(length([1., 2., 3.]).to_bits(), 0x406f_7750);
+    assert_eq!(r5900::cvt_s_u(0xc487_5487).to_bits(), 0x4f44_8754);
+    for (k, hit) in [(20, true), (21, false), (22, false)] {
+        let cross = crate::movement::chr_collision::is_cross_lines(
+            [0., 2f32.powi(-k)],
+            [16., 16.],
+            [5., 5.],
+            [5., 6.],
+        );
+        assert_eq!(cross.is_some(), hit);
+    }
 }

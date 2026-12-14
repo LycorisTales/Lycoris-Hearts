@@ -1,34 +1,5 @@
-//! VU0 macro-mode float operations, modelled in one place.
-//!
-//! Many vector steps run on VU0 in macro mode (`vsub`, `vmul`,
-//! `vmula`/`vmadd`/`vmsub` accumulator chains, `vadday`/`vmaddz` lane sums,
-//! VDIV, VSQRT, VRSQRT). VU0 float arithmetic is not IEEE and no separate VU0
-//! rounding model is claimed: the lane operations use the COP1 register
-//! arithmetic (`r5900::add_register`/`mul_register`: truncated, the add with
-//! one guard bit, no Inf/NaN, +/-Fmax clamps; `r5900::add_register_unaligned`
-//! is the exact-sum alternative) and VDIV/VSQRT truncate. Every VU0 site
-//! calls these functions in instruction and operand order, so a different
-//! VU0 model is one edit to this module.
-
-use crate::camera_runtime::r5900;
-
-/// VU `vadd` lane (and the ACC sum of `vadda`/`vmadd`).
-#[must_use]
-pub fn add(a: f32, b: f32) -> f32 {
-    r5900::add_register(a, b)
-}
-
-/// VU `vsub` lane: `a - b`.
-#[must_use]
-pub fn sub(a: f32, b: f32) -> f32 {
-    r5900::add_register(a, f32::from_bits(b.to_bits() ^ 0x8000_0000))
-}
-
-/// VU `vmul` lane.
-#[must_use]
-pub fn mul(a: f32, b: f32) -> f32 {
-    r5900::mul_register(a, b)
-}
+//! Vector macro operations and microprograms. Lane sums omit scalar guard alignment.
+pub use lycoris_core::r5900::vector::{add, div, mul, rsqrt, sqrt, sub};
 
 /// VU `vmadd`: ACC + a * b, the product and the sum each rounded.
 #[must_use]
@@ -50,24 +21,6 @@ pub fn max(a: f32, b: f32) -> f32 {
     } else {
         a
     }
-}
-
-/// VU0 VDIV Q = a / b: a zero divisor gives +/-Fmax.
-#[must_use]
-pub fn div(a: f32, b: f32) -> f32 {
-    r5900::div_register_truncated(a, b)
-}
-
-/// VU0 VSQRT Q = sqrt(|a|).
-#[must_use]
-pub fn sqrt(a: f32) -> f32 {
-    r5900::sqrt_register_truncated(a)
-}
-
-/// VU0 VRSQRT Q = a / sqrt(|b|).
-#[must_use]
-pub fn rsqrt(a: f32, b: f32) -> f32 {
-    div(a, sqrt(b))
 }
 
 /// `vsub.xyz` of two vectors, lane by lane `a - b`.
