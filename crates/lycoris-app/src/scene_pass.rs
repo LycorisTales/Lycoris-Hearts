@@ -12784,6 +12784,24 @@ fn write_item_rows<const PROBE: bool>(
         }
         let shadow_started = detail_started.map(|_| std::time::Instant::now());
         if item.shadow
+            && !placement
+                .and_then(|live| live.pose.shadow_publication())
+                .is_some_and(|publication| {
+                    let Some(source) = instance.attachment else {
+                        return false;
+                    };
+                    let Some(caster) = instance
+                        .shadow_parameters
+                        .and_then(|params| usize::try_from(params.caster_node).ok())
+                    else {
+                        return false;
+                    };
+                    node_ordinal
+                        .get(&(source.tree_segment, caster))
+                        .is_some_and(|node| {
+                            publication.rejected_sources.binary_search(node).is_ok()
+                        })
+                })
             && (!item.second_pass
                 || instance
                     .attachment

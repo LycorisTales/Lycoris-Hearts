@@ -1926,6 +1926,7 @@ impl std::fmt::Debug for ShadowBranch {
 
 /// The scene shadow pass for one prepared map, and what it could not do.
 pub struct MapShadows {
+    pub hidden_nodes: Vec<(usize, u32)>,
     pub plan: crate::shadow_pass::SceneShadowPlan,
 
     pub branches: Vec<ShadowBranch>,
@@ -1949,6 +1950,7 @@ impl MapShadows {
             plan: crate::shadow_pass::SceneShadowPlan::default(),
             branches: Vec::new(),
             camera_dependent: false,
+            hidden_nodes: Vec::new(),
             attached_groups: (0, 0),
             unselected: casters,
         }
@@ -1993,13 +1995,26 @@ pub fn prepare_shadows(
     lights: Option<&crate::materials::LightBindings>,
     camera: Option<&GameCamera>,
 ) -> io::Result<MapShadows> {
+    prepare_visible_shadows(&[], prepared, scene, lights, camera)
+}
+
+pub(crate) fn prepare_visible_shadows(
+    hidden: &[(usize, u32)],
+    prepared: &PreparedMap,
+    scene: &crate::scene_pass::ScenePass,
+    lights: Option<&crate::materials::LightBindings>,
+    camera: Option<&GameCamera>,
+) -> io::Result<MapShadows> {
     let started = (crate::geometry_view::ShadowTimingMode::selected()
         != crate::geometry_view::ShadowTimingMode::Off)
         .then(std::time::Instant::now);
     // Exact-source cache lookup compared the complete map archive every tick.
     // The quiet map303 comparison found fresh binding five times cheaper;
     // retain that measurement fixture, and use the original binding path here.
-    let result = prepare_shadows_inner(prepared, scene, lights, camera);
+    let result = prepare_shadows_inner(prepared, scene, lights, camera, hidden).map(|mut plan| {
+        plan.hidden_nodes.extend_from_slice(hidden);
+        plan
+    });
     if let Some(started) = started {
         crate::geometry_view::record_shadow_preparation(
             started.elapsed().as_secs_f64() * 1000.0,
@@ -2014,12 +2029,14 @@ fn prepare_shadows_inner(
     scene: &crate::scene_pass::ScenePass,
     lights: Option<&crate::materials::LightBindings>,
     camera: Option<&GameCamera>,
+    hidden: &[(usize, u32)],
 ) -> io::Result<MapShadows> {
     use crate::shadow_pass::{MapTerrain, SceneShadowPlan};
     let mut shadows = MapShadows {
         plan: SceneShadowPlan::default(),
         branches: Vec::new(),
         camera_dependent: false,
+        hidden_nodes: Vec::new(),
         attached_groups: (0, 0),
         unselected: scene.shadows.len(),
     };
@@ -2075,7 +2092,29 @@ fn prepare_shadows_inner(
         }
         Err(error) => return Err(error),
     };
-    prepare_bound_shadows(scene, lights, camera, &mut terrain)
+    let trees: Vec<_> = segments
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| (s.magic == *b"FSS\0").then_some(i))
+        .collect();
+    prepare_bound_shadows(scene, lights, camera, &mut terrain, |caster| {
+        if caster.model_index != MAP_MODEL_INDEX {
+            return false;
+        }
+        let Some(link) = caster.attachment else {
+            return false;
+        };
+        let Some(tree) = trees.iter().position(|&i| i == link.tree_segment) else {
+            return false;
+        };
+        let Some(node) = caster
+            .parameters
+            .and_then(|p| u32::try_from(p.caster_node).ok())
+        else {
+            return false;
+        };
+        hidden.binary_search(&(tree, node)).is_ok()
+    })
 }
 
 fn prepare_bound_shadows(
@@ -2083,6 +2122,7 @@ fn prepare_bound_shadows(
     lights: Option<&crate::materials::LightBindings>,
     camera: Option<&GameCamera>,
     terrain: &mut crate::shadow_pass::MapTerrain<'_, '_>,
+    rejected: impl Fn(&crate::scene_pass::RetainedShadow) -> bool,
 ) -> io::Result<MapShadows> {
     use crate::shadow_pass::{
         ScenePlaneSource, SceneShadowPlan, prepare_scene_shadows_with_shared,
@@ -2092,6 +2132,7 @@ fn prepare_bound_shadows(
         plan: SceneShadowPlan::default(),
         branches: Vec::new(),
         camera_dependent: false,
+        hidden_nodes: Vec::new(),
         attached_groups: (terrain.attached, terrain.groups),
         unselected: casters,
     };
@@ -2112,6 +2153,9 @@ fn prepare_bound_shadows(
         return Ok(shadows);
     };
     for (index, caster) in scene.shadows.iter().enumerate() {
+        if rejected(caster) {
+            continue;
+        }
         let shared_rate = if caster.native.class
             == lycoris_engine::animation_shadow::ShadowClass::Volume
             && caster.native.node != caster.native.primary

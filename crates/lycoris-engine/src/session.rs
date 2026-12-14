@@ -2235,6 +2235,9 @@ impl TickSnapshot {
                 word(0x5348_4457);
                 word(u32::from(actor.shadows.sorted_at_map_attach));
                 word(actor.shadows.objects.len() as u32);
+                for &node in &actor.shadows.rejected_sources {
+                    word(node);
+                }
                 for object in &actor.shadows.objects {
                     word(object.tree_offset as u32);
                     word(object.node as u32);
@@ -7801,6 +7804,13 @@ fn presentation(
             shadows: crate::animation_shadow::ShadowPublication {
                 registration: registrations.actor(actor.id),
                 sorted_at_map_attach: registrations.actor_shadow_sorted(actor.id),
+                rejected_sources: actor
+                    .clip_out_list
+                    .iter()
+                    .flat_map(|list| list.meshes.iter())
+                    .filter(|m| m.culled || m.hidden)
+                    .map(|m| m.node)
+                    .collect(),
                 objects: actor
                     .animation
                     .colours

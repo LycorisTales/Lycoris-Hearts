@@ -2925,16 +2925,18 @@ impl Presenter {
             .as_ref()
             .filter(|map| self.map_shadows_enabled && map.display_visible)
         {
+            let hidden = map_hidden_nodes(packet);
             let uploaded = layout_changed || content_upload;
             let stale = self
                 .shadows
                 .as_ref()
-                .is_none_or(|shadows| shadows.camera_dependent);
+                .is_none_or(|shadows| shadows.camera_dependent || shadows.hidden_nodes != hidden);
             if uploaded || stale {
                 let outcome = self.view.as_ref().map(|view| {
                     (
                         view.scene().shadows.len(),
-                        crate::map_view::prepare_shadows(
+                        crate::map_view::prepare_visible_shadows(
+                            hidden,
                             &map.scene.prepared,
                             view.scene(),
                             map.lights(),

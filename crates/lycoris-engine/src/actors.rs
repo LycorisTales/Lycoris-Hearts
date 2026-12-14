@@ -391,6 +391,7 @@ pub struct ClipOutMesh {
     pub flags: u16,
     pub facing_parent: Option<u32>,
     pub camera_bound: bool,
+    pub hidden: bool,
 
     /// The node, in the actor node tree's concatenated FSS order.
     pub node: u32,

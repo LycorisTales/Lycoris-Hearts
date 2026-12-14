@@ -1897,6 +1897,9 @@ fn pose_words(
         fold(&mut full, shadows.registration as u32);
         fold(&mut full, (shadows.registration >> 32) as u32);
         fold(&mut full, u32::from(shadows.sorted_at_map_attach));
+        for &node in &shadows.rejected_sources {
+            fold(&mut full, node);
+        }
         for object in &shadows.objects {
             for value in [
                 object.tree_offset as u32,

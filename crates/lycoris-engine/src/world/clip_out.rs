@@ -181,6 +181,7 @@ impl World {
                 node: mesh.node,
                 flags: mesh.flags,
                 camera_bound: mesh.camera_bound,
+                hidden: false,
                 facing_parent: mesh.facing_parent,
                 centre: mesh.centre,
                 radius: mesh.radius,
@@ -317,7 +318,8 @@ impl World {
                 .and_then(|graph| graph.skeleton.as_mut());
             let mut skeleton = skeleton;
             for (index, mesh) in list.meshes.iter_mut().enumerate() {
-                if skipped.get(index).copied().unwrap_or(false) {
+                mesh.hidden = skipped.get(index).copied().unwrap_or(false);
+                if mesh.hidden {
                     continue;
                 }
                 let world = match skeleton.as_mut() {

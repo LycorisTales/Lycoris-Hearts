@@ -58,6 +58,8 @@ pub struct ShadowPublication {
     pub registration: u64,
     pub sorted_at_map_attach: bool,
     pub objects: Vec<ShadowObject>,
+    /// Handler ordinals of linked sources excluded from this picture.
+    pub rejected_sources: Vec<u32>,
 }
 
 /// The local first-primary pointer remains set when command 11 is switched
