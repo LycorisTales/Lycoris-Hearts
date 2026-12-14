@@ -828,6 +828,24 @@ fn plane_death_frees_its_slot_before_a_same_pool_inherit_birth() -> io::Result<(
 }
 
 #[test]
+fn culled_stream_preserves_pool_and_leaves_room_for_the_next_engine() -> io::Result<()> {
+    let parameters = point_emitter().word(off::POOL_SIZE, 1).decode()?;
+    let mut world = ParticleWorld::new(11, 12);
+    for _ in 0..2 {
+        world.add_emitter(parameters.clone(), Vec::new(), LoopMode::Restart)?;
+    }
+    world.tick(DT);
+    let mut rows = Vec::new();
+    world.engines[0].clip_out.culled = true;
+    world.world_sprite_elements(1, &mut rows);
+    assert_eq!(rows[0].engine, 1);
+    world.engines[0].clip_out.culled = false;
+    world.world_sprite_elements(1, &mut rows);
+    assert_eq!(rows[0].engine, 0);
+    Ok(())
+}
+
+#[test]
 fn three_point_stream_vertices_keep_their_history_and_restore_it() -> io::Result<()> {
     let parameters = point_emitter()
         .byte(off::RENDERER, 0)

@@ -736,7 +736,7 @@ impl ParticleWorld {
     pub fn sprite_elements(&self, limit: usize, out: &mut Vec<SpriteElement>) {
         out.clear();
         for (engine_index, engine) in self.engines.iter().enumerate() {
-            if engine.draw_flags & 0x59 != 0 {
+            if engine.draw_flags & 0x59 != 0 || engine.clip_out.culled {
                 continue;
             }
             let renderer = engine
