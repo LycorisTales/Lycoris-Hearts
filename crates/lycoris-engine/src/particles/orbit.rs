@@ -25,6 +25,14 @@ impl Orbit {
         parameters: &EmitterParameters,
         random: &mut ParticleRandom<impl AsMut<crate::rng::EngineRandom>>,
     ) -> std::io::Result<Self> {
+        Self::birth_with_offsets(parameters, random, &[[0.; 4]; 6])
+    }
+
+    pub(super) fn birth_with_offsets(
+        parameters: &EmitterParameters,
+        random: &mut ParticleRandom<impl AsMut<crate::rng::EngineRandom>>,
+        offsets: &[Vector; 6],
+    ) -> std::io::Result<Self> {
         let mut orbit = Self::default();
         for (index, parameter) in parameters.orbit.iter().enumerate() {
             for lane in 0..LANES[index] {
@@ -33,6 +41,12 @@ impl Orbit {
                 } else {
                     parameter.base[lane]
                 };
+                if offsets[index][lane] != 0. {
+                    orbit.values[index][lane] = crate::camera_runtime::r5900::add(
+                        orbit.values[index][lane],
+                        offsets[index][lane],
+                    );
+                }
             }
         }
         orbit.previous = orbit.offset()?;

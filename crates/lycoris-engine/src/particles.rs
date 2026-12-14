@@ -167,6 +167,8 @@ pub const NO_ENGINE: usize = usize::MAX;
 #[serde_with::serde_as]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Emitter {
+    #[serde(default)]
+    pub linked_emitter: Option<usize>,
     /// Substitutes zero elapsed time while nonzero.
     pub halt_flags_4a0: u8,
     pub parameters: EmitterParameters,
@@ -500,6 +502,10 @@ impl ParticleWorld {
         }
 
         for (index, entry) in tree.iter().enumerate() {
+            if let Some(node) = entry.parameters.linked_birth.node.filter(|n| *n > 0) {
+                self.emitters[created[index]].linked_emitter =
+                    nodes.get(&(node as usize)).map(|&i| created[i]);
+            }
             if entry.parameters.together {
                 continue;
             }
@@ -690,11 +696,13 @@ impl ParticleWorld {
             index += 1;
             keep
         });
-        for emitter in self
-            .emitters
-            .iter_mut()
-            .filter(|emitter| emitter.engine != NO_ENGINE)
-        {
+        for emitter in &mut self.emitters {
+            emitter.linked_emitter = emitter
+                .linked_emitter
+                .and_then(|i| mapping.get(i).copied().flatten());
+            if emitter.engine == NO_ENGINE {
+                continue;
+            }
             emitter.engine = engine_mapping[emitter.engine]
                 .ok_or_else(|| invalid("kept emitter lost engine".to_owned()))?;
         }
@@ -959,6 +967,7 @@ impl ParticleWorld {
             });
         }
         self.emitters.push(Emitter {
+            linked_emitter: None,
             halt_flags_4a0: 0,
             parameters,
             mesh,
@@ -1383,40 +1392,51 @@ impl ParticleWorld {
         &mut self,
         index: usize,
         count: u32,
-        mut overrides: spawn::Overrides,
+        overrides: spawn::Overrides,
         random: &mut ParticleRandom<&mut crate::rng::EngineRandom>,
     ) {
         if count == 0 {
             return;
         }
-        let Some(emitter) = self.emitters.get(index) else {
-            return;
-        };
-        if !emitter.alive {
-            return;
-        }
-        let settings = emitter.parameters.motion;
-        let history = emitter.motion;
-        if let Some(history) = history {
-            overrides.motion = Some(spawn::BirthMotion {
-                offset: history
-                    .velocity
-                    .map(|v| fp::mul(settings.offset, fp::mul(v, step::FRAME_DT))),
-                velocity: history.velocity.map(|v| fp::mul(v, settings.velocity)),
-                spread: [0.; 3],
-            });
-        }
-        for ordinal in 0..count {
-            // The denominator is the requested count even when the pool fills.
-            if settings.spread
-                && let (Some(history), Some(motion)) = (history, &mut overrides.motion)
-            {
-                motion.spread = history
-                    .backwards
-                    .map(|d| fp::div(fp::mul(d, ordinal as f32), count as f32));
+        // A child finishes before the next sibling. Store continuations on
+        // the heap so deeply linked trees cannot exhaust the call stack.
+        let mut pending = Vec::new();
+        let mut job = Some((index, count, 0, overrides));
+        while let Some((index, count, start, mut args)) = job.take().or_else(|| pending.pop()) {
+            let Some(emitter) = self.emitters.get(index).filter(|e| e.alive) else {
+                continue;
+            };
+            let settings = emitter.parameters.motion;
+            let history = emitter.motion;
+            if let Some(history) = history {
+                args.motion = Some(spawn::BirthMotion {
+                    offset: history
+                        .velocity
+                        .map(|v| fp::mul(settings.offset, fp::mul(v, step::FRAME_DT))),
+                    velocity: history.velocity.map(|v| fp::mul(v, settings.velocity)),
+                    spread: [0.; 3],
+                });
             }
-            if self.spawn_one_with(index, &overrides, random).is_break() {
-                break;
+            for ordinal in start..count {
+                if settings.spread
+                    && let (Some(history), Some(motion)) = (history, &mut args.motion)
+                {
+                    motion.spread = history
+                        .backwards
+                        .map(|d| fp::div(fp::mul(d, ordinal as f32), count as f32));
+                }
+                let std::ops::ControlFlow::Continue(child) =
+                    self.spawn_one_with(index, &args, random)
+                else {
+                    break;
+                };
+                if let Some((target, amount, child_args)) = child {
+                    if ordinal + 1 < count {
+                        pending.push((index, count, ordinal + 1, args));
+                    }
+                    job = Some((target, amount, 0, child_args));
+                    break;
+                }
             }
         }
     }
@@ -1426,7 +1446,7 @@ impl ParticleWorld {
         index: usize,
         overrides: &spawn::Overrides,
         random: &mut ParticleRandom<&mut crate::rng::EngineRandom>,
-    ) -> std::ops::ControlFlow<()> {
+    ) -> std::ops::ControlFlow<(), Option<(usize, u32, spawn::Overrides)>> {
         let Some(emitter) = self.emitters.get(index) else {
             return std::ops::ControlFlow::Break(());
         };
@@ -1446,20 +1466,21 @@ impl ParticleWorld {
             random,
             &mut self.diagnostics,
         );
-        let (local, world, normal) = match outcome {
+        let (local, world, normal, placed) = match outcome {
             SpawnOutcome::Abandoned(reason) => {
                 self.report.events.push(ParticleEvent::Dropped {
                     engine: engine_len,
                     emitter: index,
                     reason,
                 });
-                return std::ops::ControlFlow::Continue(());
+                return std::ops::ControlFlow::Continue(None);
             }
             SpawnOutcome::Ready {
                 local,
                 world,
                 normal,
-            } => (local, world, normal),
+                placed,
+            } => (local, world, normal, placed),
         };
         let Some(slot) = self.engines[engine_len].pool.allocate() else {
             self.report.events.push(ParticleEvent::Dropped {
@@ -1515,7 +1536,29 @@ impl ParticleWorld {
             emitter: index,
             slot,
         });
-        std::ops::ControlFlow::Continue(())
+        let link = parameters.linked_birth;
+        let child = emitter
+            .linked_emitter
+            .filter(|_| link.count != 0)
+            .map(|target| {
+                let flags = link.flags;
+                let mut args = spawn::Overrides {
+                    position: (flags & 1 != 0).then_some(placed),
+                    velocity: (flags & 2 != 0).then_some(spawned.world_velocity),
+                    acceleration: (flags & 4 != 0).then_some(spawned.world_acceleration),
+                    colour: (flags & 8 != 0).then_some(spawned.colour),
+                    ..Default::default()
+                };
+                if let Some(orbit) = spawned.orbit {
+                    for (i, v) in args.orbit.iter_mut().enumerate() {
+                        if flags & (16 << (i / 2)) != 0 {
+                            *v = orbit.values[i];
+                        }
+                    }
+                }
+                (target, u32::from(link.count), args)
+            });
+        std::ops::ControlFlow::Continue(child)
     }
 
     fn run_engine(
@@ -1732,7 +1775,7 @@ impl ParticleWorld {
                 velocity,
                 acceleration,
                 colour,
-                motion: None,
+                ..Default::default()
             }
         };
         self.spawn_batch(binding.emitter, u32::from(binding.count), overrides, random);

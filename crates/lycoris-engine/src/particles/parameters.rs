@@ -16,6 +16,9 @@ pub mod offsets {
     pub const INHERIT_NODE: usize = 0x00;
 
     pub const PARTNER_NODE: usize = 0x04;
+    pub const LINK_NODE: usize = 0x08;
+    pub const LINK_ENABLE: usize = 0x78;
+    pub const LINK_COUNT: usize = 0x79;
 
     pub const REPEAT_NODE: usize = 0x0c;
 
@@ -561,6 +564,9 @@ pub struct EmitterMotion {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EmitterParameters {
     pub partner_node: i32,
+    /// Synchronous child batch attached to each successful birth.
+    #[serde(default)]
+    pub linked_birth: Inherit,
     /// The pool's inherit bindings: what this emitter's own particles emit into
     /// when they die, and what they emit into on a repeating cycle while they
     /// live. See [`Inherit`].
@@ -703,12 +709,12 @@ fn colour_kind(
     })
 }
 
-fn inherit_at(
+fn inherit_at<const N: usize>(
     reader: Reader<'_>,
     node: usize,
     enable: usize,
     count: usize,
-    bits: [usize; 4],
+    bits: [usize; N],
 ) -> io::Result<Inherit> {
     if byte_at(reader, enable)? == 0 {
         return Ok(Inherit::default());
@@ -893,6 +899,13 @@ pub fn decode(
         }
     };
     Ok(Some(EmitterParameters {
+        linked_birth: inherit_at(
+            reader,
+            offsets::LINK_NODE,
+            offsets::LINK_ENABLE,
+            offsets::LINK_COUNT,
+            [0x7a, 0x7b, 0x7c, 0x7d, 0x7e, 0x7f, 0x80],
+        )?,
         deflectors: Vec::new(),
         motion: EmitterMotion {
             offset: enabled_scale(offsets::MOTION_OFFSET_ENABLE, offsets::MOTION_OFFSET)?,

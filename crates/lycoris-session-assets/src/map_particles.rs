@@ -1212,6 +1212,11 @@ pub(crate) fn decode(
             diagnostics.extend(parameter_notes.into_iter().map(|note| {
                 format!("map {map} node {index} particle emitter parameters: {note:?}")
             }));
+            if let Some(node) = parameters.linked_birth.node.as_mut().filter(|n| **n > 0) {
+                *node = node
+                    .checked_add(i32::try_from(tree_base).map_err(io::Error::other)?)
+                    .ok_or_else(|| unsupported("linked particle node overflow"))?;
+            }
             if parameters.partner_node >= 0 {
                 parameters.partner_node = parameters
                     .partner_node

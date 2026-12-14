@@ -42,6 +42,8 @@ impl BirthFrame {
 #[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Spawned {
+    pub world_velocity: Vector,
+    pub world_acceleration: Vector,
     pub position: Vector,
     pub orbit: Option<super::orbit::Orbit>,
     pub colour: Vector,
@@ -578,6 +580,7 @@ pub enum SpawnOutcome {
     Ready {
         local: Vector,
         world: Vector,
+        placed: Vector,
         /// Raw normal of the selected mesh vertex.
         normal: Option<Vector>,
     },
@@ -586,6 +589,7 @@ pub enum SpawnOutcome {
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Overrides {
+    pub orbit: [[f32; 4]; 6],
     pub position: Option<Vector>,
 
     pub velocity: Option<Vector>,
@@ -675,6 +679,7 @@ pub fn begin_with_mesh(
     SpawnOutcome::Ready {
         local,
         world,
+        placed,
         normal,
     }
 }
@@ -801,7 +806,7 @@ pub fn finish_with_normal(
     }
 
     let orbit = if parameters.angle_radius_enabled {
-        match super::orbit::Orbit::birth(parameters, random) {
+        match super::orbit::Orbit::birth_with_offsets(parameters, random, &overrides.orbit) {
             Ok(orbit) => Some(orbit),
             Err(_) => {
                 diagnostics.push(Diagnostic::InvalidAngleRadius);
@@ -877,15 +882,15 @@ pub fn finish_with_normal(
             *value = fp::add(*value, extra);
         }
     }
+    let world_acceleration = math::rotate(local_acceleration, &emission);
     Spawned {
+        world_velocity: velocity,
+        world_acceleration,
         position,
         orbit,
         colour,
         velocity: math::rotate(velocity, &frame.engine_inverse),
-        acceleration: math::rotate(
-            math::rotate(local_acceleration, &emission),
-            &frame.engine_inverse,
-        ),
+        acceleration: math::rotate(world_acceleration, &frame.engine_inverse),
         colour_speed,
         colour_accel,
         // Lane w is the filter sprite's half size: zeroed first, then written

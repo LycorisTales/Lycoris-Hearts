@@ -30,6 +30,39 @@ fn emitter(node_index: usize, together: bool, partner: i32) -> io::Result<Partic
     })
 }
 
+#[test]
+fn linked_birth_completes_before_the_next_parent_and_survives_compaction() -> io::Result<()> {
+    let mut parent = emitter(1, false, -1)?;
+    parent.emitter_matrix[3][0] = 42.;
+    parent.parameters.linked_birth = parameters::Inherit {
+        node: Some(2),
+        count: 1,
+        flags: 1,
+    };
+    let mut child = emitter(2, false, -1)?;
+    child.parameters.pool_size = 1;
+    let mut world = ParticleWorld::new(0, 7);
+    let old = world.add_tree(&[emitter(0, false, -1)?])?;
+    world.add_tree(&[parent, child])?;
+    world.remove_tree(&old)?;
+    world.emit_now(0, 3, None);
+    let owners: Vec<_> = world
+        .report()
+        .events
+        .iter()
+        .filter_map(|e| {
+            if let ParticleEvent::Born { emitter, .. } = e {
+                Some(*emitter)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(owners, [0, 1, 0, 0]);
+    assert_eq!(world.engines[1].pool.position[0][0], 42.);
+    Ok(())
+}
+
 fn births(world: &ParticleWorld) -> usize {
     world
         .report()
