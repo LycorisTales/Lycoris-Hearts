@@ -1846,8 +1846,27 @@ impl World {
         random: Option<&mut crate::rng::EngineRandom>,
     ) {
         self.actor_particle_frames();
+        self.particles.tick_frames(sync, random);
+        self.collect_particle_events();
+    }
+
+    /// The scene clears elapsed seconds but leaves the task clock running.
+    /// Emitter motion sampling and conditional rate draws precede integration.
+    pub(crate) fn held_particle_tasks(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+        random: &mut crate::rng::EngineRandom,
+    ) {
+        self.sync_character_engine_flags(assets);
+        self.actor_particle_frames();
+        self.particles.tick_timed(0., sync, random);
+        self.collect_particle_events();
+    }
+
+    fn collect_particle_events(&mut self) {
         let (births, deaths, drops, draws) = {
-            let report = self.particles.tick_frames(sync, random);
+            let report = self.particles.report();
             let mut births = 0u64;
             let mut deaths = 0u64;
             let mut drops = 0u64;

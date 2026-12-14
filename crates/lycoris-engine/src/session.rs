@@ -6270,8 +6270,20 @@ impl PlaybackSession {
                 .and_then(|value| value.parse::<f64>().ok())
         });
         for phase in RUN_ORDER {
-            // Scene pause keeps the outer frame/input/publication loop
-            // alive. No gameplay task receives a zero delta: its Run is skipped.
+            // Pausing the scene clears elapsed time. Independently scheduled
+            // callbacks retain sync. A host-only debug stop is separate.
+            if self.world.in_game_pause.holds_simulation() {
+                match phase {
+                    RunPhase::DynamicsParticles => {
+                        self.world.held_particle_tasks(
+                            self.assets.as_mut(),
+                            sync,
+                            &mut self.interpreter.random,
+                        );
+                    }
+                    _ => {}
+                }
+            }
             if simulation_held
                 && !(phase == RunPhase::BattleScene && self.world.in_game_pause.last_mask & 3 == 0)
                 && !phase.runs_while_held()

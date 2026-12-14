@@ -1080,7 +1080,7 @@ impl ParticleWorld {
         &self.report
     }
 
-    fn tick_timed(
+    pub(crate) fn tick_timed(
         &mut self,
         dt: f32,
         sync: f32,

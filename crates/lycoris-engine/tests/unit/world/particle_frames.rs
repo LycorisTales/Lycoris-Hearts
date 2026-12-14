@@ -183,6 +183,31 @@ fn particle_camera_locals_and_follow_engine_frame_replay_from_a_checkpoint() -> 
 }
 
 #[test]
+fn held_emitter_draws_before_scaling_elapsed_and_respects_freeze() -> io::Result<()> {
+    let (mut world, _) = fixture(0, true)?;
+    let mut assets = Source(pack(0, true)?);
+    let mut random = crate::rng::EngineRandom::from_seed(23);
+    let mut expected = random.clone();
+    expected.draw_modulo(10000);
+    let emitter = &mut world.particles.emitters[0];
+    emitter.parameters.rate_percent = 50.;
+    emitter.parameters.rate = 60.;
+    emitter.accumulator = 0.25;
+    let age = emitter.age;
+    world.held_particle_tasks(&mut assets, 1., &mut random);
+    assert_eq!(random.state(), expected.state());
+    assert_eq!(world.particles.emitters[0].age, age);
+    assert_eq!(world.particles.emitters[0].accumulator, 0.25);
+    let gate = &mut world.particles.engines[0].clip_out;
+    gate.freeze = true;
+    gate.culled = true;
+    gate.grace = 0.;
+    world.held_particle_tasks(&mut assets, 1., &mut random);
+    assert_eq!(random.state(), expected.state());
+    Ok(())
+}
+
+#[test]
 fn character_halt_reaches_the_model_particle_emitters_and_engines() -> io::Result<()> {
     // The character's halt flag reaches its named particles: the emitter and
     // its engine (run with a zero time step) take the masked byte.
