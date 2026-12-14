@@ -34,6 +34,18 @@ fn owner(kind: WaveKind, mask: Vec<u32>, unmasked: bool) -> WaveOwner {
 }
 
 #[test]
+fn impact_distributes_only_inside_the_interior_grid() {
+    let mesh = owner(WaveKind::Normal, vec![1f32.to_bits(); 25], true);
+    let mut state = WaveState::new(&mesh);
+    state.impact(&mesh, [1., 1.], [4., 0., 8.]);
+    state.impact(&mesh, [5., 1.], [100., 0., 100.]);
+    for i in [6, 7, 11, 12] {
+        assert_eq!(state.velocity[i], [1., 0., 2., 0.]);
+    }
+    assert_eq!(state.velocity.iter().map(|v| v[0]).sum::<f32>(), 4.);
+}
+
+#[test]
 fn disturbances_consume_random_even_without_elapsed_time() {
     for kind in [WaveKind::Height, WaveKind::Normal] {
         let mut mesh = owner(kind, vec![1f32.to_bits(); 25], true);

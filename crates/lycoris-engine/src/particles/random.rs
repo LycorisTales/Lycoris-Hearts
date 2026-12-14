@@ -138,6 +138,11 @@ impl<K> ParticleRandom<K> {
 }
 
 impl<K: AsMut<EngineRandom>> ParticleRandom<K> {
+    pub fn table_float(&mut self) -> f32 {
+        self.counts.knuth += 1;
+        self.knuth.as_mut().draw_float()
+    }
+
     pub fn knuth(&mut self) -> u32 {
         self.counts.knuth += 1;
         self.knuth.as_mut().draw()

@@ -1884,6 +1884,34 @@ impl World {
     }
 
     fn collect_particle_events(&mut self) {
+        for hit in self.particles.impacts.drain(..) {
+            let target = if self
+                .map_particle_owner
+                .as_ref()
+                .is_some_and(|o| o.emitters.contains(&hit.emitter))
+            {
+                let display = &mut self.map.object_display;
+                display
+                    .pack
+                    .as_ref()
+                    .map(|p| (&p.waves.owners, &mut display.waves))
+            } else {
+                self.actor_particle_owners
+                    .iter()
+                    .find(|o| o.emitters.contains(&hit.emitter))
+                    .and_then(|o| self.actors.get_mut(o.actor))
+                    .and_then(|actor| actor.waves.as_mut())
+                    .map(|w| (&w.layout.owners, &mut w.states))
+            };
+            if let Some((owners, states)) = target
+                && let Some((owner, state)) = owners
+                    .iter()
+                    .zip(states)
+                    .find(|(owner, _)| owner.mesh == hit.mesh)
+            {
+                state.impact(owner, hit.point, hit.force);
+            }
+        }
         let (births, deaths, drops, draws) = {
             let report = self.particles.report();
             let mut births = 0u64;

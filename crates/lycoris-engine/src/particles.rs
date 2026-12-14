@@ -350,6 +350,8 @@ pub struct ParticleTreeEmitter {
 /// Every emitter and engine of one scene, and the generators they share.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ParticleWorld {
+    #[serde(skip)]
+    pub(crate) impacts: Vec<deflector::Impact>,
     // Only the tasks already linked at the outer dispatch can run.
     // The vectors append new entries and compact on tree removal.
     #[serde(skip)]
@@ -379,6 +381,7 @@ impl ParticleWorld {
 
     fn from_random(random: ParticleRandom<Option<crate::rng::EngineRandom>>) -> Self {
         Self {
+            impacts: Vec::new(),
             dispatch_end: None,
             emitters: Vec::new(),
             engines: Vec::new(),
@@ -1107,6 +1110,7 @@ impl ParticleWorld {
         sync: f32,
         random: &mut ParticleRandom<&mut crate::rng::EngineRandom>,
     ) {
+        self.impacts.clear();
         self.report.events.clear();
         self.report.draws = DrawCounts::default();
         let _ = random.take_counts();
@@ -1690,12 +1694,16 @@ impl ParticleWorld {
                 }
             }
             if !contacts.is_empty() {
+                let emitter = self.engines[index].emitters[0];
                 let pool = &mut self.engines[index].pool;
                 deflector::apply(
                     contacts,
                     pool.previous[slot],
                     &mut pool.position[slot],
                     &mut pool.velocity[slot],
+                    emitter,
+                    random,
+                    &mut self.impacts,
                 );
             }
             let cause = cause.or_else(|| {

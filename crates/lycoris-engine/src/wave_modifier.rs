@@ -296,6 +296,38 @@ pub struct WaveState {
 }
 
 impl WaveState {
+    pub(crate) fn impact(&mut self, owner: &WaveOwner, point: [f32; 2], force: [f32; 3]) {
+        use crate::camera_runtime::r5900::{add, div, mul, sub};
+        let [x, z] = point;
+        let s = owner.scale;
+        if !(s > 0.
+            && x >= 0.
+            && z >= 0.
+            && x <= mul(s, owner.width.saturating_sub(1) as f32)
+            && z <= mul(s, owner.height.saturating_sub(1) as f32))
+        {
+            return;
+        }
+        let i = div(x, s) as usize;
+        let j = div(z, s) as usize;
+        let dx = div(sub(x, mul(i as f32, s)), s);
+        let dz = div(sub(z, mul(j as f32, s)), s);
+        let stride = owner.stride();
+        let base = (j + 1) * stride + i + 1;
+        for (index, weight) in [
+            (base, mul(sub(1., dx), sub(1., dz))),
+            (base + 1, mul(dx, sub(1., dz))),
+            (base + stride, mul(sub(1., dx), dz)),
+            (base + stride + 1, mul(dx, dz)),
+        ] {
+            if let Some(cell) = self.velocity.get_mut(index) {
+                for lane in 0..3 {
+                    cell[lane] = add(cell[lane], mul(force[lane], weight));
+                }
+            }
+        }
+    }
+
     #[must_use]
     pub fn new(owner: &WaveOwner) -> Self {
         let cells = owner.cells();

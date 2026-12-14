@@ -17446,6 +17446,12 @@ impl World {
                     && let Some(runtime) = self.particles.emitters.get_mut(emitter)
                 {
                     for deflector in &mut runtime.parameters.deflectors {
+                        if let Some(w) = &mut deflector.wave
+                            && w.node < skeleton.nodes()
+                        {
+                            w.world =
+                                crate::particles::math::transpose(&skeleton.render_world(w.node));
+                        }
                         if deflector.node < skeleton.nodes() {
                             deflector.world = crate::particles::math::transpose(
                                 &skeleton.render_world(deflector.node),

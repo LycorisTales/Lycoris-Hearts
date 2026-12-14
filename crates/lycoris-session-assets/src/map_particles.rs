@@ -67,6 +67,7 @@ fn transpose(matrix: &skin::MatrixRows) -> skin::MatrixRows {
 // Resolve indices within the current tree. The signed count and node array
 // follow the fixed portion of the particle record.
 fn bind_deflectors(
+    tree_offset: usize,
     payload: &[u8],
     tree: &ssf::Tree<'_>,
     segments: &[chain::Segment<'_>],
@@ -109,13 +110,42 @@ fn bind_deflectors(
                 scalar(12)?,
             )
         };
-        result.push(Deflector::new(
+        let mut deflector = Deflector::new(
             tree_base + index,
             shape,
             friction,
             restitution,
             transpose(&matrix.world),
-        ));
+        );
+        if node.node_type() == 11
+            && segments[segment]
+                .payload()
+                .get(0x10)
+                .is_some_and(|v| *v != 0)
+            && let Ok(parent) = usize::try_from(node.parent()?)
+            && let Some(mesh) = matrices.get(parent).copied().flatten()
+            && let Some(wave) = tree.nodes.iter().find(|n| {
+                matches!(n.node_type(), 0x46 | 0x47) && n.parent().ok() == Some(parent as i32)
+            })
+            && let Some(data_index) = wave.referenced_segment(segments)?
+        {
+            let source = Reader::new(segments[data_index].payload());
+            deflector.wave = Some(lycoris_engine::particles::deflector::WaveLink {
+                mesh: lycoris_engine::animation_colour::ColourObjectId {
+                    tree_offset,
+                    node: parent,
+                },
+                node: tree_base + parent,
+                world: transpose(&mesh.world),
+                normal: wave.node_type() == 0x47,
+                strength: scalar(0x14)?,
+                origin: [
+                    f32::from_bits(source.u32(8).map_err(io::Error::other)?),
+                    f32::from_bits(source.u32(12).map_err(io::Error::other)?),
+                ],
+            });
+        }
+        result.push(deflector);
     }
     Ok(result)
 }
@@ -743,7 +773,15 @@ pub(crate) fn sample_with_camera(
                         .parameters
                         .deflectors
                         .iter()
-                        .map(|d| Ok(translated(d.world, under_root(d.node)?)))
+                        .map(|d| (d.node, d.world))
+                        .chain(
+                            entry
+                                .parameters
+                                .deflectors
+                                .iter()
+                                .filter_map(|d| d.wave.map(|w| (w.node, w.world))),
+                        )
+                        .map(|(node, world)| Ok(translated(world, under_root(node)?)))
                         .collect::<io::Result<Vec<_>>>()?,
                     engine: (!entry.parameters.together).then(|| {
                         translated(
@@ -895,12 +933,20 @@ fn deflector_frames(
         .parameters
         .deflectors
         .iter()
-        .map(|d| {
+        .map(|d| (d.node, d.world))
+        .chain(
+            entry
+                .parameters
+                .deflectors
+                .iter()
+                .filter_map(|d| d.wave.map(|w| (w.node, w.world))),
+        )
+        .map(|(index, world)| {
             matrices
-                .get(d.node)
+                .get(index)
                 .copied()
                 .flatten()
-                .map_or(d.world, |node| transpose(&node.world))
+                .map_or(world, |node| transpose(&node.world))
         })
         .collect()
 }
@@ -1202,6 +1248,7 @@ pub(crate) fn decode(
                     },
                 )?;
             parameters.deflectors = bind_deflectors(
+                segment.offset,
                 emitter_segment.payload(),
                 &tree,
                 &segments,
