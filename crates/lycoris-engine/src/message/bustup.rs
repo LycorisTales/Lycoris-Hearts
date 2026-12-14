@@ -652,10 +652,11 @@ impl BustupRuntime {
         let slot_index = usize::from(slot & 1);
         match self.search(character) {
             None => {
-                if clone.is_none() {
+                let Some(clone) = clone else {
                     self.refuse(BustupRefusal::CloneUnowned);
-                }
-                if clone.is_none_or(|clone| clone.offsets.is_none()) {
+                    return false;
+                };
+                if clone.offsets.is_none() {
                     self.refuse(BustupRefusal::OffsetTableUnowned);
                 }
 
@@ -663,8 +664,8 @@ impl BustupRuntime {
                 // flag and the erase count 2 in bits 1-2, which reinitialising
                 // leaves alone; the default clone setup then sets bit 0. A
                 // clone always has its model (create_clone refuses a source
-                // without one); with no clone bit 0 stays set.
-                let init_bit = clone.is_none_or(|clone| clone.no_render);
+                // without one).
+                let init_bit = clone.no_render;
                 let mut bustup = Bustup {
                     character,
 
@@ -677,8 +678,8 @@ impl BustupRuntime {
                     variant,
                     fade_clock: 0.0,
                     created_tick: tick,
-                    offsets: clone.and_then(|clone| clone.offsets),
-                    clone: clone.map(|clone| clone.actor),
+                    offsets: clone.offsets,
+                    clone: Some(clone.actor),
                 };
                 bustup.reinit(slot, variant);
                 if self.slots[slot_index].is_some() {

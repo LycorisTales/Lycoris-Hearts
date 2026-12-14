@@ -122,3 +122,46 @@ fn detach_retires_portrait_before_losing_its_source() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn active_portrait_follows_child_attachment_changes() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Debug, PlaybackPolicy::default());
+    let mut random = crate::rng::EngineRandom::from_seed(1);
+    for n in [7, 8] {
+        world.actors.create(n, 0, None, 0)?;
+        let id = world.actors.find(n, 0).unwrap();
+        world.actors.get_mut(id).unwrap().data_attached = true;
+    }
+    let source = world.actors.find(7, 0).unwrap();
+    let child = world.actors.find(8, 0).unwrap();
+    let speaker = crate::message::SpeakerEntry {
+        character: 7,
+        variant: 0,
+    };
+    let clone = world.attach_bustup_clone(speaker, 0, 0, None).unwrap();
+    assert!(world.messages.bustup.create(0, speaker, 0, 0, Some(clone)));
+    let attachment = crate::placement::Attachment::CharacterBone {
+        parent: source,
+        bone: [0; 16],
+        transform: Default::default(),
+    };
+    world
+        .actors
+        .set_attachment_native(child, Some(attachment))?;
+    world.sync_bustup_children(&mut random)?;
+    let copy = world.actors.children_native(clone.actor)[0];
+    assert_eq!(world.actors.get(copy).unwrap().clone_of, Some(child));
+    world.sync_bustup_children(&mut random)?;
+    assert_eq!(world.actors.children_native(clone.actor), vec![copy]);
+    world.actors.set_attachment_native(child, None)?;
+    world.sync_bustup_children(&mut random)?;
+    assert!(world.actors.get(copy).is_none());
+    world
+        .actors
+        .set_attachment_native(child, Some(attachment))?;
+    world.sync_bustup_children(&mut random)?;
+    world.detach_actor_model(child)?;
+    assert_eq!(world.actors.iter().count(), 3);
+    assert_eq!(world.messages.bustup.live(), 1);
+    Ok(())
+}

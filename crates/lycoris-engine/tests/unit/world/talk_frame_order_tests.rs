@@ -123,6 +123,9 @@ fn talk_bustup_create_renders_two_runs_after_the_command() -> io::Result<()> {
     use crate::message::bustup::{FLAG_ERASE_MASK, FLAG_VISIBLE};
     let create = [0x0e, 0x21, 1, 0, 2, 0];
     let mut world = talking_world(7, &create, &WAIT_FOR_EVER)?;
+    world.actors.create(7, 0, None, 0)?;
+    let id = world.actors.find(7, 0).unwrap();
+    world.actors.get_mut(id).unwrap().data_attached = true;
     let mut random = crate::rng::EngineRandom::from_seed(17);
     let flags = |world: &World| {
         world
@@ -153,7 +156,16 @@ fn talk_bustup_create_renders_two_runs_after_the_command() -> io::Result<()> {
 fn talk_bustup_release_starts_its_fade_on_the_command_run_and_steps_it_next() -> io::Result<()> {
     let release = [0x0e, 0x21, 1, 0, 0, 0];
     let mut world = talking_world(7, &release, &WAIT_FOR_EVER)?;
-    assert!(world.messages.bustup.create(0, speaker(7), 0, 0, None));
+    world.actors.create(7, 0, None, 0)?;
+    let id = world.actors.find(7, 0).unwrap();
+    world.actors.get_mut(id).unwrap().data_attached = true;
+    let clone = world.attach_bustup_clone(speaker(7), 0, 0, None).unwrap();
+    assert!(
+        world
+            .messages
+            .bustup
+            .create(0, speaker(7), 0, 0, Some(clone))
+    );
     let mut random = crate::rng::EngineRandom::from_seed(17);
     let fade = |world: &World| {
         world

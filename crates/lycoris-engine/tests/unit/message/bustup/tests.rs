@@ -47,7 +47,7 @@ fn the_name_plate_sits_opposite_the_portrait() {
         !runtime.publish().name_plate_mirrored(who(1)),
         "no bust-up leaves the plate side at 0, the left plate"
     );
-    runtime.create(0, who(1), 0, 0, None);
+    runtime.create(0, who(1), 0, 0, Some(clone_at(2, false)));
     assert!(
         runtime.publish().name_plate_mirrored(who(1)),
         "slot 0 puts the portrait left, so the plate is mirrored to the right"
@@ -133,7 +133,7 @@ fn a_new_bustup_renders_and_hides_its_shadow_on_its_second_process() {
 #[test]
 fn hide_and_erase_follow_their_own_clocks() {
     let mut runtime = BustupRuntime::new();
-    runtime.disp(0, who(7), 0, 1, 0, 5.0, 0, None);
+    runtime.disp(0, who(7), 0, 1, 0, 5.0, 0, Some(clone_at(2, false)));
     runtime.disp(1, who(7), 0, 0, 0, 5.0, 0, None);
     assert_eq!(runtime.live(), 1, "hide does not delete");
     assert_eq!(runtime.slots()[0].map(|slot| slot.visible()), Some(false));
@@ -261,4 +261,14 @@ fn init_takes_bit_0_from_the_clone_before_set_default_clone_param_sets_it() {
         assert!(bustup.visible(), "{no_render}");
         assert_eq!(bustup.flags & FLAG_ERASE_MASK, INIT_ERASE_COUNT << 1);
     }
+}
+
+#[test]
+fn failed_creation_preserves_the_previous_occupant() {
+    let mut runtime = BustupRuntime::new();
+    let clone = clone_at(1, false);
+    assert!(runtime.create(0, who(7), 0, 0, Some(clone)));
+    assert!(!runtime.create(1, who(8), 0, 0, None));
+    assert_eq!(runtime.search(who(7)).unwrap().1.clone, Some(clone.actor));
+    assert!(runtime.take_retired().is_empty());
 }

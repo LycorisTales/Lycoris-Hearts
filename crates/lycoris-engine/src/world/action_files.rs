@@ -242,6 +242,30 @@ impl World {
                     if root == id {
                         return Ok(false);
                     }
+                } else if self
+                    .actors
+                    .get(id)
+                    .is_some_and(|actor| actor.clone_next.is_some())
+                {
+                    // A detached child loses both links before the next portrait update.
+                    let copy = self
+                        .actors
+                        .descendants_native(root)
+                        .into_iter()
+                        .skip(1)
+                        .find(|&copy| {
+                            self.actors
+                                .get(copy)
+                                .is_some_and(|a| a.clone_of == Some(id))
+                        });
+                    if let Some(copy) = copy {
+                        self.delete_actor_with_scripts(
+                            assets,
+                            interpreter.as_deref_mut(),
+                            copy,
+                            1,
+                        )?;
+                    }
                 }
             }
         }

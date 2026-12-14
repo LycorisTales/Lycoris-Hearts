@@ -27,6 +27,12 @@ impl PoseSnapshot {
             .map(|local| local.scale)
     }
 
+    pub(crate) fn set_portrait_scale(&mut self, scale: Option<[f32; 3]>) {
+        if let Some(node) = self.runtime_root {
+            self.set_node_transform(node as u32, None, None, Some(scale.unwrap_or([1.0; 3])));
+        }
+    }
+
     /// Object setters update the same stored local fields a subsequent SAF
     /// sample reads. Later authored per-axis writes can overwrite these values.
     pub(crate) fn set_node_transform(

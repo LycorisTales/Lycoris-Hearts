@@ -19,6 +19,101 @@ fn has_interface(model: &ModelColourState, node: usize, selector: u8) -> bool {
 }
 
 impl World {
+    pub(super) fn sync_bustup_children(
+        &mut self,
+        random: &mut crate::rng::EngineRandom,
+    ) -> io::Result<()> {
+        use crate::actors::CloneOutcome;
+        use crate::message::bustup::{CLONE_ID, FLAG_ERASE_MASK};
+        use crate::placement::Attachment;
+
+        for portrait in (*self.messages.bustup.slots()).into_iter().flatten() {
+            if portrait.erase_delay > 0.0 {
+                continue;
+            }
+            let Some(root) = portrait.clone else { continue };
+            let Some(source) = self.actors.get(root).and_then(|a| a.clone_of) else {
+                continue;
+            };
+            let sources = self.actors.descendants_native(source);
+            let mut copies = [None; crate::actors::ACTOR_SLOTS];
+            copies[source.index as usize] = Some(root);
+            let mut stale = Vec::new();
+            for child in self
+                .actors
+                .descendants_native(root)
+                .into_iter()
+                .skip(1)
+                .rev()
+            {
+                let Some(owner) = self.actors.get(child).and_then(|a| a.clone_of) else {
+                    continue;
+                };
+                if sources.contains(&owner) {
+                    copies[owner.index as usize] = Some(child);
+                } else {
+                    stale.push(child);
+                }
+            }
+            for &id in sources.iter().skip(1) {
+                let Some(actor) = self.actors.get(id) else {
+                    continue;
+                };
+                let Some(Attachment::CharacterBone {
+                    parent,
+                    bone,
+                    transform,
+                }) = actor.attachment
+                else {
+                    continue;
+                };
+                let Some(parent) = copies[parent.index as usize] else {
+                    continue;
+                };
+                let hidden = !portrait.visible()
+                    || portrait.flags & FLAG_ERASE_MASK != 0
+                    || actor.render.no_render;
+                let scale = actor.animation.applied.runtime_root_scale();
+                let child = if let Some(copy) = copies[id.index as usize] {
+                    copy
+                } else {
+                    let CloneOutcome::Created(copy) =
+                        self.actors.create_clone(id, 0, CLONE_ID, self.tick)?
+                    else {
+                        continue;
+                    };
+                    self.object_registration.register_actor(copy)?;
+                    self.clone_tree_created(copy, Some(&mut *random));
+                    self.equipment_character_created(copy)?;
+                    self.configure_bustup_clone_tree(copy, portrait.slot(), portrait.variant);
+                    copies[id.index as usize] = Some(copy);
+                    copy
+                };
+                if !matches!(self.actors.get(child).and_then(|a| a.attachment),
+                    Some(Attachment::CharacterBone { parent: p, bone: b, .. }) if p == parent && b == bone)
+                {
+                    self.actors.set_attachment_native(
+                        child,
+                        Some(Attachment::CharacterBone {
+                            parent,
+                            bone,
+                            transform,
+                        }),
+                    )?;
+                }
+                let actor = self.actors.get_mut(child).unwrap();
+                actor.set_chara_position(transform.local.position);
+                actor.set_local_posture(transform.local.posture);
+                actor.render.no_render = hidden;
+                actor.animation.applied.set_portrait_scale(scale);
+            }
+            for child in stale {
+                self.remove_actor(child)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The portrait owns its camera anchor after the clone animation writes
     /// local channels. Store the local changes in the existing applied
     /// hierarchy so publication, complement captures and checkpoints agree.

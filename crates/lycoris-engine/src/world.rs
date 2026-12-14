@@ -12998,8 +12998,7 @@ impl World {
         }
         let source = self
             .actors
-            .find(u32::from(character.character), u32::from(character.variant))
-            .or_else(|| self.actors.find_any_variant(u32::from(character.character)))?;
+            .find(u32::from(character.character), u32::from(character.variant))?;
         let offsets = self
             .actors
             .get(source)
@@ -13102,35 +13101,8 @@ impl World {
     }
 
     fn drain_bustup_clones(&mut self) {
-        fn delete_tree(
-            world: &mut World,
-            id: ActorId,
-            visited: &mut Vec<ActorId>,
-        ) -> io::Result<()> {
-            if visited.contains(&id) || visited.len() >= crate::actors::ACTOR_SLOTS {
-                return Ok(());
-            }
-            visited.push(id);
-            let children: Vec<_> = world
-                .actors
-                .iter()
-                .filter_map(|actor| match actor.attachment {
-                    Some(crate::placement::Attachment::CharacterBone { parent, .. })
-                        if parent == id =>
-                    {
-                        Some(actor.id)
-                    }
-                    _ => None,
-                })
-                .collect();
-            for child in children {
-                delete_tree(world, child, visited)?;
-            }
-            world.remove_actor(id)?;
-            Ok(())
-        }
         for clone in self.messages.bustup.take_retired() {
-            if let Err(error) = delete_tree(self, clone, &mut Vec::new()) {
+            if let Err(error) = self.delete_actor_with_scripts(&mut NoAssets, None, clone, 1) {
                 self.refuse_accuracy("P24", format!("bustup equipment release failed: {error}"));
             }
         }
@@ -14895,6 +14867,7 @@ impl World {
         // script's 0x8B Create made earlier in the frame. The attached children
         // are folded afterwards, built from the anchor when they are drawn.
         self.run_bustup(sync);
+        self.sync_bustup_children(random)?;
         self.apply_bustup_set_positions(assets)?;
         self.fold_bustup_children(assets)?;
         self.apply_bustup_shadow_hides(assets)?;
