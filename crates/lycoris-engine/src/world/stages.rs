@@ -1316,13 +1316,16 @@ impl World {
         sync: f32,
     ) -> io::Result<()> {
         self.collect_slot_order();
-        let ids = std::mem::take(&mut self.stage_ids);
+        let mut ids = std::mem::take(&mut self.stage_ids);
         let tick = self.tick();
         let mut unresolved = 0usize;
         let mut refused: Vec<(ActorId, crate::dynamics::Diagnostic)> = Vec::new();
         // The force emitters in list order: the map's world winds and every
         // model's circle/omni winds.
         let emitters = self.force_emitter_list(assets)?;
+        if !emitters.is_empty() {
+            self.object_registration.order_receivers(&mut ids);
+        }
         // The background's landscape answers landscape-constrained joints.
         let landscape_map = self.map.data_map();
         let mut landscape_fault: Option<io::Error> = None;

@@ -24,6 +24,9 @@ fn manager_append_order_survives_handler_retirement_and_checkpoint() -> io::Resu
     assert_ne!(reused.generation, first.generation);
     let reuse_serial = world.object_registration.register_actor(reused)?;
     assert!(reuse_serial > second_serial);
+    let mut receivers = [reused, second];
+    world.object_registration.order_receivers(&mut receivers);
+    assert_eq!(receivers, [second, reused]);
     assert_eq!(world.object_registration.actor(first), 0);
     let mut restored = World::new(GameBuild::Usa, PlaybackPolicy::default());
     saved.restore(&mut restored)?;

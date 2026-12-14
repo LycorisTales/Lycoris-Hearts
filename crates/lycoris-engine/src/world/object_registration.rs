@@ -84,6 +84,12 @@ impl ObjectRegistration {
             *slot = None;
         }
     }
+    /// Re-sorting draw objects does not re-register the joints that
+    /// consume the wind stream. Unregistered ties retain slot order.
+    pub(super) fn order_receivers(&self, ids: &mut [ActorId]) {
+        ids.sort_by_key(|&id| self.actor_task(id));
+    }
+
     pub(super) fn actor_task(&self, actor: ActorId) -> u64 {
         self.actors
             .get(usize::from(actor.index))
