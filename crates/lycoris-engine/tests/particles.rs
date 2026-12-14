@@ -746,6 +746,41 @@ fn attached_emitters_emit_in_creation_order_before_the_shared_integration() -> i
 // ---------------------------------------------------------------------------
 
 #[test]
+fn command_ranges_and_repeating_noise_only_advance_the_vector_register() -> io::Result<()> {
+    let mut payload = point_emitter()
+        .byte(off::KIND, 5)
+        .byte(off::RENDERER, 3)
+        .float(off::RATE, 0.)
+        .word(0x240, 13)
+        .word(0x244, 0x250);
+    for op in (32..=41).chain([16, 20, 19]) {
+        payload.0.extend_from_slice(&[op, 0, 0, 0]);
+        for _ in 0..4 {
+            payload.0.extend_from_slice(&1f32.to_le_bytes());
+        }
+    }
+    let params = payload.decode()?;
+    let (mut table, fast) = lycoris_engine::rng::EngineRandom::startup(17, None, true);
+    let mut world = ParticleWorld::with_shared_random(fast);
+    let emitter = world.add_emitter(params, Vec::new(), LoopMode::Restart)?;
+    assert_eq!(world.emit_now_with_random(emitter, 1, None, &mut table), 1);
+    let before = table.state();
+    let mut vector = table.vector_state();
+    for count in [33, 4] {
+        world.tick_with_random(DT, &mut table);
+        for _ in 0..count {
+            vector = ((vector << 1) | (((vector >> 4) ^ (vector >> 22)) & 1)) & 0x7f_ffff;
+        }
+        assert_eq!(table.vector_state(), vector);
+        assert_eq!(table.state(), before);
+        assert_eq!(world.random().parts().0.seed(), fast);
+    }
+    payload.0.pop();
+    assert!(payload.decode().is_err());
+    Ok(())
+}
+
+#[test]
 fn three_dimensional_sprite_samples_independent_axis_even_at_zero_spread() -> io::Result<()> {
     let p = point_emitter()
         .byte(off::RENDERER, 6)

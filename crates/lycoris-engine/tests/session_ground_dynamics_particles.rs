@@ -242,6 +242,7 @@ fn synthetic_emitter() -> EmitterParameters {
         mesh_normal_push: 0.0,
         partner_node: -1,
         linked_birth: Default::default(),
+        program: Vec::new(),
         // No inherit chain: the enable bytes clear, no repeat cycle (the
         // 407/2 fireworks wave's fields, inert here as on every fixture map).
         inherit: Inherit::default(),

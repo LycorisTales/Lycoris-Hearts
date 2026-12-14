@@ -1843,6 +1843,38 @@ impl World {
         Ok(())
     }
 
+    pub(super) fn particles_with_ground(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+        random: Option<&mut crate::rng::EngineRandom>,
+    ) -> io::Result<()> {
+        let Some(random) = random else {
+            self.particles_stage(sync, None);
+            return Ok(());
+        };
+        self.actor_particle_frames();
+        let map = self.map.data_map();
+        let mut failure = None;
+        self.particles
+            .tick_with_ground(
+                crate::timing::seconds(sync),
+                sync,
+                random,
+                &mut |point| match assets.ground_effect_height(map, point, 0.) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        if error.kind() != io::ErrorKind::WouldBlock && failure.is_none() {
+                            failure = Some(error);
+                        }
+                        None
+                    }
+                },
+            );
+        self.collect_particle_events();
+        failure.map_or(Ok(()), Err)
+    }
+
     pub(super) fn particles_stage(
         &mut self,
         sync: f32,

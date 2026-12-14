@@ -7031,12 +7031,13 @@ impl World {
                     self.run_actor_particle_camera_frames()?;
                     self.map_particle_frames(assets)?;
                     self.sync_character_engine_flags(assets);
-                    self.particles_stage(
+                    self.particles_with_ground(
+                        assets,
                         sync,
                         interpreter
                             .as_deref_mut()
                             .map(|interpreter| &mut interpreter.random),
-                    );
+                    )?;
                 }
             }
             if let Some(started) = started {

@@ -5,6 +5,7 @@ pub mod math;
 pub mod orbit;
 pub mod parameters;
 pub mod pool;
+pub mod program;
 pub mod random;
 pub mod spawn;
 pub mod step;
@@ -230,6 +231,10 @@ impl Emitter {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Engine {
+    #[serde(default)]
+    program: Vec<program::Command>,
+    #[serde(default)]
+    cursors: Vec<program::Cursor>,
     pub pool: Pool,
     /// The engine's halt byte, written through the emitter by the particle-halt
     /// command. The engine runs with zero elapsed time while it is nonzero, so
@@ -863,6 +868,8 @@ impl ParticleWorld {
                         + std::mem::size_of::<f32>()
                         + std::mem::size_of::<u16>()
                         + 1)
+                    + engine.cursors.capacity() * std::mem::size_of::<program::Cursor>()
+                    + engine.program.capacity() * std::mem::size_of::<program::Command>()
                     + engine.sequence.capacity() * std::mem::size_of::<SpriteRecord>()
                     + engine.emitters.capacity() * std::mem::size_of::<usize>()
                     + engine.pool.trails.capacity() * std::mem::size_of::<Vec<pool::TrailVertex>>()
@@ -880,6 +887,8 @@ impl ParticleWorld {
                 .iter()
                 .map(|e| {
                     e.parameters.deflectors.capacity() * std::mem::size_of::<deflector::Deflector>()
+                        + e.parameters.winds.capacity() * std::mem::size_of::<wind::Wind>()
+                        + e.parameters.program.capacity() * std::mem::size_of::<program::Command>()
                 })
                 .sum::<usize>()
             + self
@@ -946,6 +955,12 @@ impl ParticleWorld {
                 pool.configure_trails(1)?;
             }
             self.engines.push(Engine {
+                program: parameters.program.clone(),
+                cursors: if parameters.program.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![program::Cursor::default(); capacity]
+                },
                 pool,
                 halt_flags_b28: 0,
                 // The object flags are stored outright.
@@ -953,7 +968,11 @@ impl ParticleWorld {
                 drawn_count: 0,
                 matrix: math::IDENTITY,
                 speed_rate: 1.0,
-                life: parameters.life,
+                life: if parameters.program.is_empty() {
+                    parameters.life
+                } else {
+                    Life::Never
+                },
                 life_param: parameters.life_param,
                 // Kinds 0/1 construct Stay/Move elements without the
                 // colour-speed pair. Kinds 2 onward use Color, Rotation,
@@ -1099,8 +1118,18 @@ impl ParticleWorld {
         sync: f32,
         knuth: &mut crate::rng::EngineRandom,
     ) -> &TickReport {
+        self.tick_with_ground(dt, sync, knuth, &mut |_| None)
+    }
+
+    pub(crate) fn tick_with_ground(
+        &mut self,
+        dt: f32,
+        sync: f32,
+        knuth: &mut crate::rng::EngineRandom,
+        ground: &mut dyn FnMut([f32; 3]) -> Option<f32>,
+    ) -> &TickReport {
         let mut random = self.random.borrowed(knuth);
-        self.tick_inner(dt, sync, &mut random);
+        self.tick_inner(dt, sync, &mut random, ground);
         self.random.finish_borrow(random);
         &self.report
     }
@@ -1110,6 +1139,7 @@ impl ParticleWorld {
         dt: f32,
         sync: f32,
         random: &mut ParticleRandom<&mut crate::rng::EngineRandom>,
+        ground: &mut dyn FnMut([f32; 3]) -> Option<f32>,
     ) {
         self.impacts.clear();
         self.report.events.clear();
@@ -1186,7 +1216,7 @@ impl ParticleWorld {
             } else {
                 0.0
             };
-            self.run_engine(engine, elapsed, sync, random);
+            self.run_engine(engine, elapsed, sync, random, ground);
         }
         self.report.draws = random.take_counts();
     }
@@ -1512,6 +1542,9 @@ impl ParticleWorld {
             &mut self.diagnostics,
         );
         let engine = &mut self.engines[engine_len];
+        if let Some(cursor) = engine.cursors.get_mut(slot) {
+            *cursor = program::Cursor::default();
+        }
         engine.pool.position[slot] = spawned.position;
         engine.pool.orbit[slot] = spawned.orbit;
 
@@ -1578,6 +1611,7 @@ impl ParticleWorld {
         dt: f32,
         sync: f32,
         random: &mut ParticleRandom<&mut crate::rng::EngineRandom>,
+        ground: &mut dyn FnMut([f32; 3]) -> Option<f32>,
     ) {
         if dt == 0.0 || sync == 0.0 {
             return;
@@ -1623,7 +1657,15 @@ impl ParticleWorld {
         };
         let elapsed = fp::mul(elapsed, engine.speed_rate);
         for pass in 1..=passes {
-            self.run_engine_step(index, elapsed, pass == passes, &contacts, &winds, random);
+            self.run_engine_step(
+                index,
+                elapsed,
+                pass == passes,
+                &contacts,
+                &winds,
+                random,
+                ground,
+            );
         }
     }
 
@@ -1635,6 +1677,7 @@ impl ParticleWorld {
         contacts: &[deflector::Contact],
         winds: &[wind::Prepared],
         random: &mut ParticleRandom<&mut crate::rng::EngineRandom>,
+        ground: &mut dyn FnMut([f32; 3]) -> Option<f32>,
     ) {
         self.engines[index].drawn_count = 0;
         let (life, life_param, has_colour, loop_mode) = {
@@ -1672,6 +1715,39 @@ impl ParticleWorld {
                 dead.push((slot, DeathCause::TextureLoop));
 
                 continue;
+            }
+            if !engine.program.is_empty() {
+                let action = loop {
+                    let action = program::process(
+                        &mut self.engines[index],
+                        slot,
+                        dt,
+                        random.generator(),
+                        ground,
+                    );
+                    if let program::Action::Emit(count) = action {
+                        if let Some(mut binding) = inherit {
+                            binding.count = count;
+                            self.inherit_emit(index, slot, binding, false, random);
+                        }
+                    } else {
+                        break action;
+                    }
+                };
+                match action {
+                    program::Action::End => {
+                        self.engines[index].pool.kill(slot);
+                        dead.push((slot, DeathCause::Program));
+                        continue;
+                    }
+                    program::Action::Advance(delta) => {
+                        let colour = &mut self.engines[index].pool.colour[slot];
+                        for i in 0..4 {
+                            colour[i] = fp::add(colour[i], delta[i]);
+                        }
+                    }
+                    program::Action::Emit(_) => unreachable!(),
+                }
             }
             let source = usize::from(self.engines[index].pool.owner[slot]);
             let connection = self
@@ -1715,7 +1791,7 @@ impl ParticleWorld {
             if !contacts.is_empty() {
                 let emitter = self.engines[index].emitters[0];
                 let pool = &mut self.engines[index].pool;
-                deflector::apply(
+                let hit = deflector::apply(
                     contacts,
                     pool.previous[slot],
                     &mut pool.position[slot],
@@ -1724,6 +1800,9 @@ impl ParticleWorld {
                     random,
                     &mut self.impacts,
                 );
+                if hit {
+                    program::contact(&mut self.engines[index], slot);
+                }
             }
             let cause = cause.or_else(|| {
                 let engine = &self.engines[index];

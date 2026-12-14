@@ -25,6 +25,7 @@ pub enum DeathCause {
     Alpha,
     Plane,
     InvalidParameter,
+    Program,
 }
 
 /// Runtime life 5 (authored life 4): the updated engine-local position is

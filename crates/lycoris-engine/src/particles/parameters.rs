@@ -567,6 +567,8 @@ pub struct EmitterParameters {
     /// Synchronous child batch attached to each successful birth.
     #[serde(default)]
     pub linked_birth: Inherit,
+    #[serde(default)]
+    pub program: Vec<super::program::Command>,
     /// The pool's inherit bindings: what this emitter's own particles emit into
     /// when they die, and what they emit into on a repeating cycle while they
     /// live. See [`Inherit`].
@@ -929,6 +931,11 @@ pub fn decode(
         }
     }
     Ok(Some(EmitterParameters {
+        program: if kind == 5 && payload[offsets::TOGETHER] == 0 {
+            super::program::decode(payload)?
+        } else {
+            Vec::new()
+        },
         independent_axis,
         linked_birth: inherit_at(
             reader,

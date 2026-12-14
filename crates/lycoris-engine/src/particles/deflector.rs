@@ -222,7 +222,7 @@ pub(super) fn apply(
     emitter: usize,
     random: &mut super::random::ParticleRandom<impl AsMut<crate::rng::EngineRandom>>,
     impacts: &mut Vec<Impact>,
-) {
+) -> bool {
     let mut correction = None;
     for contact in contacts {
         let Some((point, normal)) = contact.hit(xyz(previous), xyz(*position)) else {
@@ -272,6 +272,7 @@ pub(super) fn apply(
             *lane = vector::add(*lane, d);
         }
     }
+    correction.is_some()
 }
 
 #[cfg(test)]
