@@ -595,3 +595,59 @@ fn completed_battle_map_allows_authored_field_fade_in_and_checkpoint_replay() ->
     }
     Ok(())
 }
+
+#[test]
+fn only_attached_primary_teardown_retires_scene_owners() -> std::io::Result<()> {
+    use crate::{
+        background::{BackgroundSlot, BackgroundSlots},
+        placement::{AttachedTransform, Attachment},
+        world::MapResource,
+    };
+    let mut world = World::new(lycoris_core::GameBuild::Debug, Default::default());
+    let mut slots = world.map.slots.slots().clone();
+    for (index, slot) in slots.iter_mut().take(2).enumerate() {
+        let map = index as u32 + 1;
+        *slot = BackgroundSlot {
+            map: map as u16,
+            status: 0x40,
+            flags: 0,
+            resource: Some(MapResource {
+                map,
+                serial: map.into(),
+                disk: None,
+            }),
+        };
+    }
+    world.map.slots = BackgroundSlots::from_slots(slots);
+    world.map.environment.lights.push(2, 2);
+    world.map.environment_colour = Some(0x123456);
+    world.map.animation.setting_map();
+    world
+        .talk_resources
+        .attach_ready(3, 0, vec![1, 2, 3].into())
+        .unwrap();
+    world.actors.create(7, 0, None, 0)?;
+    let id = world.actors.find(7, 0).unwrap();
+    let mut transform = AttachedTransform::default();
+    transform.local.position.x = 3.;
+    transform.world.position.x = 90.;
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.placement = transform.world;
+    actor.attachment = Some(Attachment::BackgroundRoot {
+        name: [1; 16],
+        transform,
+    });
+    world.delete_background_data(1)?;
+    assert!(world.map.environment.lights.enabled());
+    assert!(world.talk_resources.slot(3).is_some());
+    assert!(world.actors.get(id).unwrap().attachment.is_some());
+    world.delete_background_data(0)?;
+    assert!(!world.map.environment.lights.enabled());
+    assert_eq!(world.map.environment_colour, Some(0));
+    assert!(!world.map.animation.settled);
+    assert!(world.talk_resources.slot(3).is_none());
+    let actor = world.actors.get(id).unwrap();
+    assert!(actor.attachment.is_none());
+    assert_eq!(actor.placement.position.x, 3.);
+    Ok(())
+}

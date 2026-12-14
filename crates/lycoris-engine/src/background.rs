@@ -47,6 +47,12 @@ impl<T> BackgroundSlots<T> {
         true
     }
     /// Swaps the background data. A busy owner makes this call a no-op.
+    pub(crate) fn detach_primary_tree(&mut self) {
+        if self.slots[0].status & 0x40 != 0 {
+            self.slots[0].status = 0x2000;
+        }
+    }
+
     pub fn swap_bg_data(&mut self, selected: usize, delete_current: bool) -> bool {
         if selected == 0
             || selected >= self.slots.len()

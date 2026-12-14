@@ -1122,7 +1122,12 @@ impl super::World {
                         // A same-map time change retains the current resource,
                         // including raw data that has not been attached yet.
                         // The ordinary map transition will attach it again.
-                        if self.swap_background_data(STEP4_CHANGE_MAP_SLOT, false)? {
+                        if self.swap_background_with_scripts(
+                            STEP4_CHANGE_MAP_SLOT,
+                            false,
+                            assets,
+                            interpreter.as_deref_mut(),
+                        )? {
                             self.map.displayed = None;
                             self.map.animation.detach();
                             self.map.object_animation.clear();

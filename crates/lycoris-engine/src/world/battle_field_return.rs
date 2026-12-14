@@ -348,7 +348,7 @@ impl World {
                     .ok_or_else(|| {
                         io::Error::other("field event configuration disappeared before start")
                     })?;
-                self.swap_background_data(1, true)?;
+                self.swap_background_with_scripts(1, true, assets, Some(&mut *interpreter))?;
                 let result = interpreter.set_script_number(
                     &mut WorldHost {
                         world: self,
@@ -371,7 +371,7 @@ impl World {
                     // back into Step3, even after the battle scene has ended.
                     boot.stage = 6;
                 } else {
-                    self.swap_background_data(1, false)?;
+                    self.swap_background_with_scripts(1, false, assets, Some(&mut *interpreter))?;
                     self.begin_battle_return_step3();
                     self.battle.field_boot = None;
                     self.battle.field_return = None;

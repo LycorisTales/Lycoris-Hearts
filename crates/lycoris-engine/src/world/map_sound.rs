@@ -5,6 +5,32 @@ use crate::{bgm_control::BgmOrigin, native_sound::NativeBankLoad};
 use std::io;
 
 impl World {
+    pub(super) fn stop_map_sound_bank(&mut self) -> io::Result<()> {
+        let serial = self.audio.map_bank_serial;
+        let tick = self.tick();
+        if let Some(owner) = self
+            .audio
+            .native_bgm
+            .as_mut()
+            .filter(|o| o.has_native_sound())
+        {
+            owner
+                .stop_se_bank(
+                    8,
+                    0,
+                    BgmOrigin {
+                        session: 1,
+                        tick,
+                        order: u32::MAX,
+                        serial,
+                    },
+                )
+                .map_err(|error| io::Error::other(error.to_string()))?;
+        }
+        self.audio.prepared_map_bank = None;
+        Ok(())
+    }
+
     /// Runs only when a tree is attached/recreated. An absent member 9 leaves
     /// bank 8 alone; a pending bank load refuses replacement.
     pub(super) fn attach_map_sound_bank(

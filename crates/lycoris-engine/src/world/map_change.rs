@@ -535,16 +535,20 @@ pub(crate) fn process_with_scripts(
                 for kind in super::audio::map_swap_stop_type_se() {
                     world.push_audio_request(kind);
                 }
-                if slot != 0 {
-                    if world.swap_background_data(slot, transition.flags & 1 != 0)? {
+                if slot == 0 {
+                    world.detach_primary_scene(assets, interpreter.as_deref_mut())?;
+                } else {
+                    if world.swap_background_with_scripts(
+                        slot,
+                        transition.flags & 1 != 0,
+                        assets,
+                        interpreter.as_deref_mut(),
+                    )? {
                         let tick = world.tick;
                         world.emit(super::SessionEvent::MapReleased { tick, slot });
                     }
                 }
 
-                world.map.animation.detach();
-                world.map.environment.detach_primary();
-                world.map.object_animation.clear();
                 advance(world);
             }
             5 => {

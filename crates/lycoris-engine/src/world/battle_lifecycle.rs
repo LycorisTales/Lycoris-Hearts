@@ -979,16 +979,8 @@ impl BattleHost<'_> {
             E::PlaySe { bank, number } => self.world.push_audio_request(audio::AudioRequestKind::SePlay { bank: *bank as i32, id: *number, packed: 0x5000_0000, positional: false, in_world: false, spatial: None, params: audio::SeParams { p5: 0, p6: 0x70, p7: 0x40, p8: 0 } }),
             E::FadeOutAllSe => self.world.push_audio_request(audio::AudioRequestKind::SeStop { key: 0, mask: 0, fade: 0 }),
             E::DeleteBackgroundData(slot) => {
-                // An attached primary map owns every mode 3 script, including
-                // the debug tutorial launcher and ambient music. Retire them
-                // before releasing the map and before the scene resumes
-                // scripts. Secondary and already-detached data have no such
-                // owner.
-                if *slot == 0 && self.world.map.slots.slots()[0].status & 0x40 != 0 {
-                    // A kind-2 vibration stops before the scripts do.
-                    self.world.vibration.stop_source_kind(2)?;
-                    self.world.pending_script_starts.retain(|start| start.mode != map_change::MAP_SCRIPT_MODE);
-                    self.interpreter.stop_mode(&mut WorldHost { world: self.world, assets: self.assets }, map_change::MAP_SCRIPT_MODE)?;
+                if *slot == 0 {
+                    self.world.detach_primary_scene(self.assets, Some(&mut *self.interpreter))?;
                 }
                 self.world.delete_background_data(*slot as usize)?;
             }
@@ -1019,7 +1011,13 @@ impl BattleHost<'_> {
             }
             E::SettingsLocked(locked) => self.world.battle_transition.preparation.decoded.set_locked(*locked),
             E::StoreBattleMap(map) => self.world.battle_transition.preparation.decoded.settings.map = *map,
-            E::LoadMap { map, mode, preload } => self.world.background_load_with_entry(self.assets, self.world.field_origin(), crate::background::BackgroundLoad { slot: *mode as u8, map: u32::from(*map), option: *preload }, 0)?,
+            E::LoadMap { map, mode, preload } => {
+                let request = crate::background::BackgroundLoad { slot: *mode as u8, map: u32::from(*map), option: *preload };
+                if self.world.replaces_primary(&request) {
+                    self.world.detach_primary_scene(self.assets, Some(&mut *self.interpreter))?;
+                }
+                self.world.background_load_with_entry(self.assets, self.world.field_origin(), request, 0)?;
+            }
             E::SettingMap(argument) => { map_change::setting_map(self.world, self.assets, *argument as u16)?; }
             E::ChangeMap { map, flags } => {
                 let slot = self.world.map.slots.slots().iter().position(|slot| slot.map == *map && slot.status != 0).ok_or_else(|| io::Error::other("battle map change has no staged native slot"))?;

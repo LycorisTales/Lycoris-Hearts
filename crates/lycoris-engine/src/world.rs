@@ -8104,6 +8104,68 @@ impl World {
     /// Deleting the primary slot's data releases scene camera movement and
     /// initializes the rail owner; empty/unattached and secondary deletion do
     /// neither.
+    fn detach_primary_scene(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        interpreter: Option<&mut crate::interpreter::Interpreter>,
+    ) -> io::Result<()> {
+        if self.map.slots.slots()[0].status & 0x40 == 0 {
+            return Ok(());
+        }
+        let outgoing = self.map.slots.slots()[0].resource;
+        self.map.environment_colour = Some(0);
+        self.camera_system.system.set_environment_colour(0);
+        for actor in self.actors.iter_mut() {
+            if let Some(crate::placement::Attachment::BackgroundRoot { transform, .. }) =
+                actor.attachment
+            {
+                actor.placement = transform.local;
+                actor.attachment = None;
+                actor.attachment_serial = 0;
+                actor.display_world = None;
+            }
+        }
+        self.map.object_display = Default::default();
+        self.map.object_visibility.clear_writes();
+        self.camera_system.native_primary_detach();
+        self.map.environment.detach_primary();
+        self.vibration.stop_source_kind(2)?;
+        self.pending_script_starts
+            .retain(|start| start.mode != map_change::MAP_SCRIPT_MODE);
+        if let Some(scripts) = interpreter {
+            scripts.stop_mode(
+                &mut WorldHost {
+                    world: self,
+                    assets,
+                },
+                map_change::MAP_SCRIPT_MODE,
+            )?;
+            if self.map.slots.slots()[0].resource != outgoing {
+                return Err(io::Error::other(
+                    "primary map replaced during script cleanup",
+                ));
+            }
+        }
+        self.map_script_running = false;
+        self.sync_talk_window_owner();
+        if self.talk_resources.release(3).closed_window {
+            self.release_talk_window(assets);
+        }
+        self.stop_map_sound_bank()?;
+        self.map.animation.detach();
+        self.map.object_animation.clear();
+        self.map.slots.detach_primary_tree();
+        self.reconcile_background_globals()?;
+        Ok(())
+    }
+
+    fn replaces_primary(&self, request: &BackgroundLoad) -> bool {
+        let slot = &self.map.slots.slots()[0];
+        request.slot == 0
+            && request.map < lycoris_formats::catalog::MAP_ID_LIMIT
+            && (u32::from(slot.map) != request.map || slot.status & 1 != 0)
+    }
+
     pub(crate) fn delete_background_data(&mut self, index: usize) -> io::Result<bool> {
         let existed = self
             .map
@@ -8111,16 +8173,10 @@ impl World {
             .slots()
             .get(index)
             .is_some_and(|slot| slot.status != 0);
-        let camera = &mut self.camera_system;
-        let vibration = &mut self.vibration;
-        let result = self.map.slots.delete_data(index, |stage, entry| {
-            if matches!(
-                stage,
-                crate::background::TeardownStage::Detach { primary: true }
-            ) {
-                vibration.stop_source_kind(2)?;
-                camera.native_primary_detach();
-            }
+        if index == 0 {
+            self.detach_primary_scene(&mut NoAssets, None)?;
+        }
+        let result = self.map.slots.delete_data(index, |_, entry| {
             entry.resource = None;
             Ok(())
         });
@@ -8137,10 +8193,21 @@ impl World {
         Ok(existed)
     }
 
+    #[cfg(test)]
     pub(crate) fn swap_background_data(
         &mut self,
         selected: usize,
         delete_current: bool,
+    ) -> io::Result<bool> {
+        self.swap_background_with_scripts(selected, delete_current, &mut NoAssets, None)
+    }
+
+    fn swap_background_with_scripts(
+        &mut self,
+        selected: usize,
+        delete_current: bool,
+        assets: &mut dyn EventAssets,
+        interpreter: Option<&mut crate::interpreter::Interpreter>,
     ) -> io::Result<bool> {
         let attached = self.map.slots.slots()[0].status & 0x40 != 0;
         let can_change = selected != 0
@@ -8148,7 +8215,7 @@ impl World {
             && self.map.slots.slots()[0].status & 3 == 0
             && self.map.slots.slots()[selected].status & 3 == 0;
         if can_change && attached {
-            self.vibration.stop_source_kind(2)?;
+            self.detach_primary_scene(assets, interpreter)?;
         }
         let changed = self.map.slots.swap_bg_data(selected, delete_current);
         if changed {
@@ -8161,9 +8228,6 @@ impl World {
             self.map.animation.set_halt(incoming, 0xff);
             // Slot 0 now holds another tree.
             self.map.object_visibility.clear_writes();
-        }
-        if changed && attached {
-            self.camera_system.native_primary_detach();
         }
         self.reconcile_background_globals()?;
         Ok(changed)
@@ -8209,9 +8273,10 @@ impl World {
         let map = request.map;
         let mut released = false;
         let mut replaced = false;
+        if self.replaces_primary(&request) {
+            self.detach_primary_scene(assets, None)?;
+        }
         let next_serial = &mut self.map.next_load_serial;
-        let camera = &mut self.camera_system;
-        let vibration = &mut self.vibration;
         let result = self.map.slots.load_ordinary(
             request,
             |map| {
@@ -8220,12 +8285,8 @@ impl World {
                 Ok((map < lycoris_formats::catalog::MAP_ID_LIMIT)
                     .then(|| Some(DiskIndex(lycoris_formats::catalog::MAP_BASE + map))))
             },
-            |index, slot| {
+            |_, slot| {
                 replaced = true;
-                if index == 0 && slot.status & 0x40 != 0 {
-                    vibration.stop_source_kind(2)?;
-                    camera.native_primary_detach();
-                }
                 if slot.status != 0 {
                     released = true;
                 }
@@ -8912,6 +8973,9 @@ impl World {
                 self.executed();
             }
             0x43 => {
+                if slot == 0 {
+                    self.detach_primary_scene(assets, None)?;
+                }
                 let released = self.delete_background_data(slot)?;
                 if released {
                     let tick = origin.tick;
@@ -18034,6 +18098,17 @@ impl ScriptHost for WorldHost<'_> {
         request: &EngineRequest,
         interpreter: &mut crate::interpreter::Interpreter,
     ) -> io::Result<bool> {
+        let replacing = match request {
+            EngineRequest::Background(command) => {
+                command.command.opcode == 0x43 && command.command.argument & 3 == 0
+            }
+            EngineRequest::BackgroundLoad { request, .. } => self.world.replaces_primary(request),
+            _ => false,
+        };
+        if replacing {
+            self.world
+                .detach_primary_scene(self.assets, Some(interpreter))?;
+        }
         if let EngineRequest::Message(command) = request
             && command.command.opcode == 0x1b
             && command

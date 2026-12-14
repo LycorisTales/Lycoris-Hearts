@@ -5379,7 +5379,6 @@ impl PlaybackSession {
                     crate::world::map_change::MAP_SCRIPT_MODE,
                     crate::world::map_change::MAP_SCRIPT_NUMBER,
                 );
-                let detach_state = self.world.map.transition.map(|transition| transition.state);
                 {
                     let Self {
                         world,
@@ -5388,25 +5387,6 @@ impl PlaybackSession {
                         ..
                     } = self;
                     world.run_background_with_scripts(assets.as_mut(), sync, Some(interpreter))?;
-                }
-
-                if detach_state == Some(4)
-                    && self.world.map.transition.map(|transition| transition.state) != Some(4)
-                {
-                    self.world
-                        .pending_script_starts
-                        .retain(|start| start.mode != crate::world::map_change::MAP_SCRIPT_MODE);
-                    let Self {
-                        interpreter,
-                        world,
-                        assets,
-                        ..
-                    } = self;
-                    let mut host = WorldHost {
-                        world,
-                        assets: assets.as_mut(),
-                    };
-                    interpreter.stop_mode(&mut host, crate::world::map_change::MAP_SCRIPT_MODE)?;
                 }
 
                 self.drain_pending_script_starts()?;

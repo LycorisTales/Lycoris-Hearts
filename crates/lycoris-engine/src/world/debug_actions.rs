@@ -89,6 +89,7 @@ impl World {
                     .set_debug_script_selection(file, Some(script));
                 // The test script run deletes both slots only on bit 19.
                 if self.debug_runtime.native_flags & (1 << 19) != 0 {
+                    self.detach_primary_scene(assets, Some(&mut *interpreter))?;
                     for slot in 0..2 {
                         let released = self.delete_background_data(slot)?;
                         if released {

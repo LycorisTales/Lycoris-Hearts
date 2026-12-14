@@ -292,18 +292,7 @@ impl World {
                 }
                 // Deleting background data 0 stops an attached primary map's
                 // kind-2 vibration and mode-3 scripts.
-                if self.map.slots.slots()[0].status & 0x40 != 0 {
-                    self.vibration.stop_source_kind(2)?;
-                    self.pending_script_starts
-                        .retain(|start| start.mode != map_change::MAP_SCRIPT_MODE);
-                    interpreter.stop_mode(
-                        &mut WorldHost {
-                            world: self,
-                            assets: &mut *assets,
-                        },
-                        map_change::MAP_SCRIPT_MODE,
-                    )?;
-                }
+                self.detach_primary_scene(assets, Some(&mut *interpreter))?;
                 self.delete_background_data(0)?;
                 // Select the background's camera 0, cut 0, frame 0.0.
                 {
