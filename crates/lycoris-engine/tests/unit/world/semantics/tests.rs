@@ -292,3 +292,38 @@ fn field_hero_uses_only_the_base_variant_and_its_linked_loads() -> io::Result<()
     assert_eq!(base.face.mouth, Some((0, 255, 255)));
     Ok(())
 }
+
+#[test]
+fn forced_creation_reuses_zero_when_the_selected_variant_wraps() -> io::Result<()> {
+    let mut world = World::new(lycoris_core::GameBuild::Debug, Default::default());
+    for variant in std::iter::once(0).chain(199..=255) {
+        world.actors.create(7, variant, None, 0)?;
+    }
+    let base = world.actors.find(7, 0).unwrap();
+    let command = DecodedCommand {
+        offset: 0,
+        header: 0x410220,
+        opcode: 0x20,
+        argument: 0x41,
+        operand_count: 2,
+        keep_going: false,
+        operands: vec![(199 << 16) | 7, 0],
+    };
+    let origin = RequestOrigin {
+        tick: 1,
+        mode: 0,
+        script: 1,
+        slot: 0,
+    };
+    world.actor_semantics_command_with_values(
+        &mut crate::world::NoAssets,
+        origin,
+        &command,
+        None,
+    )?;
+    assert_eq!(world.actors.find(7, 0), Some(base));
+    assert_eq!(world.actors.find(7, 1), None);
+    assert_eq!(world.actors.iter().count(), 58);
+    assert_eq!(world.pending_event_value_17, Some(7));
+    Ok(())
+}

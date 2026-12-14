@@ -2025,10 +2025,7 @@ impl World {
                 self.apply_battle_motion(assets, id, request, battle_flag)
             }
             Call::CreateCharacter {
-                number,
-                variant,
-                mask,
-                ..
+                number, variant, ..
             } => {
                 let file = placement::character_file(number, self.build);
                 if file.is_none() {
@@ -2041,8 +2038,9 @@ impl World {
                         Some(0x20),
                     );
                 }
-                let packed = self.actors.empty_variant(number, variant, mask)?;
-                let outcome = self.actors.create(number, packed, file, origin.tick)?;
+                // Callers supply the selected identity. A wrapped variant can
+                // deliberately resolve to an existing actor.
+                let outcome = self.actors.create(number, variant, file, origin.tick)?;
                 let id = match outcome {
                     CreateOutcome::Created(id) => {
                         self.equipment_character_created(id)?;
