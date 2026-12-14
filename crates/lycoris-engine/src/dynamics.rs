@@ -293,12 +293,7 @@ pub fn root_matrix(euler: [f32; 3], position: [f32; 3]) -> Matrix {
 }
 
 pub(crate) fn normalize(q: [f32; 4]) -> [f32; 4] {
-    let length = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    if length == 0. || !length.is_finite() {
-        return [0., 0., 0., 1.];
-    }
-    let inverse = 1. / length;
-    q.map(|value| value * inverse)
+    crate::vu0::micro_normalize4(q)
 }
 
 pub fn inverse_rotate(matrix: &Matrix) -> Matrix {
@@ -448,14 +443,7 @@ pub fn quaternion_from_matrix(matrix: &Matrix) -> [f32; 4] {
 }
 
 pub fn quaternion_multiply(turn: [f32; 4], q: [f32; 4]) -> [f32; 4] {
-    let (x, y, z, w) = (turn[0], turn[1], turn[2], turn[3]);
-    let (bx, by, bz, bw) = (q[0], q[1], q[2], q[3]);
-    [
-        w * bx + x * bw + y * bz - z * by,
-        w * by + y * bw + z * bx - x * bz,
-        w * bz + z * bw + x * by - y * bx,
-        w * bw - x * bx - y * by - z * bz,
-    ]
+    crate::vu0::quaternion_product(turn, q)
 }
 
 /// The squared distance from a point to a segment, all VU0: the segment

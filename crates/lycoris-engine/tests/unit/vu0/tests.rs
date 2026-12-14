@@ -140,3 +140,19 @@ fn scalar_and_vector_cancellation_have_distinct_boundaries() {
         assert_eq!(cross.is_some(), hit);
     }
 }
+
+#[test]
+fn differential_rotation_and_speed_keep_distinct_reciprocal_paths() {
+    let q = [0.1, 0.2, 0.3, 0.9];
+    let delta = crate::animation_driver::root_rotation_differ(q, [0., 0., 0., 1.]);
+    assert_eq!(
+        delta.map(f32::to_bits),
+        [0xbdd7_9436, 0xbe57_9436, 0xbea1_af29, 0x3f72_86bc]
+    );
+    assert_eq!(micro_normalize4(q)[3].to_bits(), 0x3f6c_62a9);
+    let speed = crate::animation_speed_differ::AnimationSpeedFromDiffer { rate: 1. };
+    assert_eq!(
+        speed.playing_speed([0.1, 0.2, 0.3], true).map(f32::to_bits),
+        Some(0x3ebf_92a6)
+    );
+}

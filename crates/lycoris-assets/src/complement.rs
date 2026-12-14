@@ -3,8 +3,8 @@ use crate::animation::{
     squad_slerp, try_sample_channel,
 };
 use lycoris_formats::fas::{
-    Animation, COMP_ROT_SCALE, Channel, ControllerClass, Keys, LOW_COMP_ROT_SCALE, QuaternionKey,
-    SquadKey, VectorKey,
+    Animation, Channel, CompRotKey, ControllerClass, Keys, LowCompRotKey, QuaternionKey, SquadKey,
+    VectorKey,
 };
 use std::io;
 
@@ -380,10 +380,11 @@ pub fn comp_rot_quantise(quaternion: [f32; 4]) -> [i16; 3] {
 /// The same spelling `CompRotKey::quaternion` uses for a file key, so the
 /// snapshot and the key it blends toward are dequantised identically.
 pub fn comp_rot_dequantise(components: [i16; 3]) -> [f32; 4] {
-    let x = f32::from(components[0]) * COMP_ROT_SCALE;
-    let y = f32::from(components[1]) * COMP_ROT_SCALE;
-    let z = f32::from(components[2]) * COMP_ROT_SCALE;
-    [x, y, z, (1.0 - x * x - y * y - z * z).max(0.0).sqrt()]
+    CompRotKey {
+        components,
+        time: 0,
+    }
+    .quaternion()
 }
 
 pub fn comp_rot_complement_time(blend: f32) -> f32 {
@@ -399,7 +400,7 @@ pub fn comp_rot_complement_time(blend: f32) -> f32 {
 pub fn low_comp_rot_quantise(quaternion: [f32; 4]) -> [i32; 3] {
     let negate = quaternion[3] < 0.0;
     std::array::from_fn(|lane| {
-        let scaled = LOW_COMP_ROT_QUANTISE_SCALE * quaternion[lane];
+        let scaled = lycoris_core::r5900::mul(LOW_COMP_ROT_QUANTISE_SCALE, quaternion[lane]);
         let mut integer = if scaled.is_finite() {
             scaled as i64
         } else if scaled > 0.0 {
@@ -417,10 +418,11 @@ pub fn low_comp_rot_quantise(quaternion: [f32; 4]) -> [i32; 3] {
 /// Decode the setter's 24-bit snapshot with the same lane scale and positive
 /// square-root reconstruction as a source LowCompRotKey.
 pub fn low_comp_rot_dequantise(components: [i32; 3]) -> [f32; 4] {
-    let x = components[0] as f32 * LOW_COMP_ROT_SCALE;
-    let y = components[1] as f32 * LOW_COMP_ROT_SCALE;
-    let z = components[2] as f32 * LOW_COMP_ROT_SCALE;
-    [x, y, z, (1.0 - x * x - y * y - z * z).max(0.0).sqrt()]
+    LowCompRotKey {
+        components,
+        time: 0,
+    }
+    .quaternion()
 }
 
 pub fn low_comp_rot_complement_time(blend: f32) -> f32 {

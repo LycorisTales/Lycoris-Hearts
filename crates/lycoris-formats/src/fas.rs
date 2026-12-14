@@ -191,10 +191,10 @@ pub struct LowCompRotKey {
 }
 impl LowCompRotKey {
     pub fn quaternion(self) -> [f32; 4] {
-        let x = self.components[0] as f32 * LOW_COMP_ROT_SCALE;
-        let y = self.components[1] as f32 * LOW_COMP_ROT_SCALE;
-        let z = self.components[2] as f32 * LOW_COMP_ROT_SCALE;
-        [x, y, z, (1.0 - x * x - y * y - z * z).max(0.0).sqrt()]
+        use lycoris_core::r5900::{add, cvt_s_w, mul, sqrt_register, sub};
+        let [x, y, z] = self.components.map(|v| mul(cvt_s_w(v), LOW_COMP_ROT_SCALE));
+        let squared = add(add(mul(x, x), mul(y, y)), mul(z, z));
+        [x, y, z, sqrt_register(sub(1., squared).max(0.))]
     }
     pub fn time_frames(self) -> f32 {
         self.time as f32

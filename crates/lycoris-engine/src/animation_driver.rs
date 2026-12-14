@@ -145,21 +145,15 @@ pub struct EzResolution {
 pub const TRACK_NAME_BYTES: usize = 16;
 
 pub fn root_quaternion_yaw(rotation: [f32; 4]) -> f32 {
-    2.0 * (-rotation[1]).atan2(rotation[3])
+    crate::fall_control::ee::mul(
+        2.,
+        crate::world::fall_ground::atan2f(-rotation[1], rotation[3]),
+    )
 }
 
 pub fn root_rotation_differ(previous: [f32; 4], current: [f32; 4]) -> [f32; 4] {
-    let squared = (previous[2] * previous[2]
-        + (previous[0] * previous[0] + previous[1] * previous[1]))
-        + previous[3] * previous[3];
-    let reciprocal = 1.0 / squared;
-    let inverse = [
-        -previous[0] * reciprocal,
-        -previous[1] * reciprocal,
-        -previous[2] * reciprocal,
-        previous[3] * reciprocal,
-    ];
-    crate::dynamics::quaternion_multiply(inverse, current)
+    use lycoris_core::r5900::{quaternion_inverse, quaternion_product};
+    quaternion_product(quaternion_inverse(previous), current)
 }
 
 pub fn is_motion_proxy_track(
@@ -2238,7 +2232,8 @@ impl ActorAnimation {
 
     fn advance_motion_proxy_position(&mut self, now: [f32; 3]) -> [f32; 3] {
         if let Some(previous) = self.root_previous.replace(now) {
-            self.raw_proxy_position_delta = std::array::from_fn(|lane| now[lane] - previous[lane]);
+            self.raw_proxy_position_delta =
+                std::array::from_fn(|lane| crate::fall_control::ee::sub(now[lane], previous[lane]));
         }
         self.stored_proxy_position = Some(now);
         self.raw_proxy_position_delta
@@ -5146,7 +5141,9 @@ impl AnimationDriver {
 
         let raw_position_delta = sampled_position.zip(actor.animation.root_previous).map_or(
             actor.animation.raw_proxy_position_delta,
-            |(now, previous)| std::array::from_fn(|lane| now[lane] - previous[lane]),
+            |(now, previous)| {
+                std::array::from_fn(|lane| crate::fall_control::ee::sub(now[lane], previous[lane]))
+            },
         );
         let raw_rotation_delta = sampled_posture
             .zip(actor.animation.root_rotation_previous)
@@ -5532,7 +5529,7 @@ impl AnimationDriver {
         let step = {
             let proxy = proxy.unwrap_or([0.0; 3]);
             let switch = switch_delta.unwrap_or([0.0; 3]);
-            std::array::from_fn(|lane| proxy[lane] + switch[lane])
+            std::array::from_fn(|lane| crate::fall_control::ee::add(proxy[lane], switch[lane]))
         };
         let delta = published_root_delta(step, blend_term);
         actor.animation.root_delta = delta;

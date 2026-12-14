@@ -331,6 +331,44 @@ pub fn cvt_s_u(word: u32) -> f32 {
 
 /// Vector lanes retain the small operand through cancellation.
 pub mod vector {
+    fn madd(a: f32, b: f32, c: f32) -> f32 {
+        add(a, mul(b, c))
+    }
+    fn msub(a: f32, b: f32, c: f32) -> f32 {
+        sub(a, mul(b, c))
+    }
+    /// The macro-mode quaternion product a (x) b (Hamilton, `a` first) that the
+    /// IK, the collision IK and the battle world-transform helper run:
+    /// `vopmula`/`vopmsub` cross a x b, `vmul.xyzw` lane products, ACC =
+    /// b * a.w (`vmulaw.xyz`), + a * b.w (`vmaddaw.xyz`), + cross * 1
+    /// (`vmaddw.xyz`); w = ((aw bw - az bz) - 1 * ay by) - 1 * ax bx (`vsubaz.w`,
+    /// `vmsubay.w`, `vmsubx.w`).
+    #[must_use]
+    pub fn quaternion_product(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+        let cross = [
+            msub(mul(a[1], b[2]), b[1], a[2]),
+            msub(mul(a[2], b[0]), b[2], a[0]),
+            msub(mul(a[0], b[1]), b[0], a[1]),
+        ];
+        let lanes: [f32; 4] = std::array::from_fn(|i| mul(a[i], b[i]));
+        let xyz: [f32; 3] =
+            std::array::from_fn(|i| madd(madd(mul(b[i], a[3]), a[i], b[3]), cross[i], 1.0));
+        let w = msub(msub(sub(lanes[3], lanes[2]), 1.0, lanes[1]), 1.0, lanes[0]);
+        [xyz[0], xyz[1], xyz[2], w]
+    }
+
+    /// Quaternion normalise: `mul.xyzw` squares, `addw.x`
+    /// vf31 = 1, ACC = x2 + y2 (`adday.x`), + 1 * z2 (`maddaz.x`), + 1 * w2
+    /// (`maddw.x`), RSQRT 1 / sqrt, `mulq.xyzw`. A zero quaternion stays zero
+    /// (VRSQRT of 0 is +Fmax, times 0).
+    #[must_use]
+    pub fn micro_normalize4(v: [f32; 4]) -> [f32; 4] {
+        let s = v.map(|lane| mul(lane, lane));
+        let total = madd(madd(add(s[0], s[1]), 1.0, s[2]), 1.0, s[3]);
+        let q = rsqrt(1.0, total);
+        v.map(|lane| mul(lane, q))
+    }
+
     pub use super::{
         add_register_unaligned as add, div_register_truncated as div, mul_register as mul,
         sqrt_register_truncated as sqrt,
@@ -385,4 +423,30 @@ pub fn sincos_lanes(angle: f32, extended: bool) -> Option<[f32; 2]> {
         sine_lane(complement, extended)?,
         sine_lane(angle, extended)?,
     ])
+}
+
+/// Scalar conjugate over the squared length. The reciprocal is rounded
+/// once, before applying it to each component.
+pub fn quaternion_inverse(q: [f32; 4]) -> [f32; 4] {
+    let [x, y, z, w] = q.map(|v| mul_register(v, v));
+    let norm = add_register(add_register(z, add_register(x, y)), w);
+    let inverse = div_register(1., norm);
+    [-q[0], -q[1], -q[2], q[3]].map(|lane| mul_register(lane, inverse))
+}
+
+/// Scalar accumulator order for the differential posture and key controllers.
+pub fn quaternion_product(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    use self::{add_register as plus, mul_register as times};
+    let axis = |i: usize, j: usize, k: usize| {
+        let linear = plus(times(a[3], b[i]), times(b[3], a[i]));
+        plus(plus(times(a[j], b[k]), linear), -times(a[k], b[j]))
+    };
+    let w = plus(
+        plus(
+            plus(times(a[3], b[3]), -times(a[0], b[0])),
+            -times(a[1], b[1]),
+        ),
+        -times(a[2], b[2]),
+    );
+    [axis(0, 1, 2), axis(1, 2, 0), axis(2, 0, 1), w]
 }

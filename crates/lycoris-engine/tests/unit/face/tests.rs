@@ -315,3 +315,17 @@ fn blink_interval_takes_the_unsigned_remainder_and_always_draws() {
     next_interval(10, 0, &mut random);
     assert_eq!(random.seed(), word);
 }
+
+#[test]
+fn half_speed_ramp_reverses_at_sixteen_and_finishes_at_thirty_one() {
+    let mut c = MorphChannel {
+        target_object: Some(ChannelTarget::TextureOrder(0)),
+        ..Default::default()
+    };
+    c.start(-1., 41., f32::from_bits(0x40ae_eeef), 0.);
+    for tick in 1..=31 {
+        c.process(0.5);
+        assert_eq!(c.level == 41., tick == 16);
+        assert_eq!(c.speed == 0., tick == 31);
+    }
+}

@@ -634,3 +634,14 @@ fn per_channel_targets_blend_distinct_nodes_without_name_rebinding() -> io::Resu
     );
     Ok(())
 }
+
+#[test]
+fn low_rotation_truncates_the_scaled_component_before_applying_the_sign() {
+    use lycoris_assets::complement::low_comp_rot_quantise;
+    let x = f32::from_bits(0x3f00_0001);
+    assert_eq!(low_comp_rot_quantise([x, 0., 0., 0.8660254])[0], 0x3f_ffff);
+    assert_eq!(
+        low_comp_rot_quantise([x, 0., 0., -0.8660254])[0],
+        -0x3f_ffff
+    );
+}

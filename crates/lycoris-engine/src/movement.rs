@@ -1239,7 +1239,7 @@ pub fn published_root_delta(
     counter_rotated_proxy: [f32; 3],
     blend_root_delta: [f32; 3],
 ) -> [f32; 3] {
-    std::array::from_fn(|lane| counter_rotated_proxy[lane] + blend_root_delta[lane])
+    std::array::from_fn(|lane| ee::add(counter_rotated_proxy[lane], blend_root_delta[lane]))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]

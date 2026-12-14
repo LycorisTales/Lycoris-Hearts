@@ -21,9 +21,8 @@ impl AnimationSpeedFromDiffer {
         if self.rate == 0.0 || !has_animation {
             return None;
         }
-        let [x, y, z] = published_differ;
-        let length = (x * x + y * y + z * z).sqrt();
-        Some(length / self.rate)
+        let length = crate::vu0::length(published_differ);
+        Some(crate::fall_control::ee::div(length, self.rate))
     }
 
     pub fn fold_digest(&self, mut emit: impl FnMut(u32)) {

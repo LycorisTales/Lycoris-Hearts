@@ -1,4 +1,4 @@
-use crate::{actors::ActorId, particles::random::FastRandom};
+use crate::{actors::ActorId, fall_control::ee, particles::random::FastRandom};
 use std::{io, sync::Arc};
 
 fn invalid(message: &str) -> io::Error {
@@ -167,7 +167,7 @@ impl MorphChannel {
                 if self.hold <= 0.0 {
                     self.hold = 0.0;
                 } else {
-                    self.hold -= sync;
+                    self.hold = ee::sub(self.hold, sync);
                 }
             }
             if self.level == self.target && self.hold != 0.0 {
@@ -177,7 +177,7 @@ impl MorphChannel {
                 // drop during the return leg or while parked keeps the
                 // direction it already has.
                 self.flags &= !(CHANNEL_PARKED | CHANNEL_RUNNING);
-                self.level += self.speed * sync;
+                self.level = ee::add(self.level, ee::mul(self.speed, sync));
                 if self.source < self.target {
                     if self.speed <= 0.0 {
                         if self.level <= self.source {
@@ -754,7 +754,7 @@ impl FaceControl {
             return None;
         }
         if self.flags & FLAG_BLINK_PAUSED == 0 {
-            self.blink_timer -= sync;
+            self.blink_timer = ee::sub(self.blink_timer, sync);
         }
         if self.blink_timer > 0.0 {
             return None;
@@ -797,7 +797,7 @@ impl FaceControl {
         if self.flags & FLAG_LIP_ACTIVE == 0 && self.flags & FLAG_SPEAK_FREE == 0 {
             return;
         }
-        self.speak_timer -= sync;
+        self.speak_timer = ee::sub(self.speak_timer, sync);
         if self.speak_timer > 0.0 {
             return;
         }
@@ -845,7 +845,7 @@ impl FaceControl {
         let speed = if self.speak_timer == 0.0 {
             f32::MAX
         } else {
-            (FLAP_SPEED_FACTOR * amplitude) / self.speak_timer
+            ee::div(ee::mul(FLAP_SPEED_FACTOR, amplitude), self.speak_timer)
         };
         if let Some(channel) = self.channels.get_mut(index) {
             channel.start(-1.0, amplitude, speed, 0.0);

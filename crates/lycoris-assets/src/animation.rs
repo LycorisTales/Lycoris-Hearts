@@ -490,59 +490,19 @@ fn quaternion_dot(a: [f32; 4], b: [f32; 4]) -> f32 {
 /// `((x*x + y*y) + z*z) + w*w` then one reciprocal square root, the `vrsqrt`
 /// both slerps end on. A zero-length input is returned unchanged.
 fn normalise(q: [f32; 4]) -> [f32; 4] {
-    let square = (((q[0] * q[0]) + (q[1] * q[1])) + (q[2] * q[2])) + (q[3] * q[3]);
-    if square <= 0.0 || !square.is_finite() {
-        return q;
+    if q.iter().all(|v| v.is_finite()) {
+        lycoris_core::r5900::vector::micro_normalize4(q)
+    } else {
+        q
     }
-    let scale = 1.0 / square.sqrt();
-    [q[0] * scale, q[1] * scale, q[2] * scale, q[3] * scale]
 }
 
-/// Squarings [`quaternion_offset`] runs at most. A unit delta that is not a
-/// whole number of turns leaves unit length within a few dozen squarings,
-/// after which it settles on zero or leaves the finite range.
 const QUATERNION_OFFSET_SQUARINGS: u32 = 4096;
 
-/// The quaternion inverse: the conjugate over `(z*z + (x*x + y*y)) + w*w`.
-fn quaternion_inverse(q: [f32; 4]) -> [f32; 4] {
-    let norm = ((q[2] * q[2]) + ((q[0] * q[0]) + (q[1] * q[1]))) + (q[3] * q[3]);
-    let reciprocal = 1.0 / norm;
-    [
-        -q[0] * reciprocal,
-        -q[1] * reciprocal,
-        -q[2] * reciprocal,
-        q[3] * reciprocal,
-    ]
-}
-
-/// The COP1 quaternion product `a * b` (Hamilton) the quaternion controllers
-/// inline: `mul`, `mula`, `madd`, `adda`, `msub` per lane.
-fn quaternion_product_cop1(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
-    [
-        ((a[1] * b[2]) + ((a[3] * b[0]) + (b[3] * a[0]))) - (a[2] * b[1]),
-        ((a[2] * b[0]) + ((a[3] * b[1]) + (b[3] * a[1]))) - (a[0] * b[2]),
-        ((a[0] * b[1]) + ((a[3] * b[2]) + (b[3] * a[2]))) - (a[1] * b[0]),
-        (((a[3] * b[3]) - (a[0] * b[0])) - (a[1] * b[1])) - (a[2] * b[2]),
-    ]
-}
-
-/// The VU0 macro quaternion product `a * b` the Hermite quaternion controller
-/// inlines: `vopmula`/`vopmsub` cross product, `vmulaw`/`vmaddaw` and `vmaddw`
-/// for x, y, z; `vmul`, `vsubaz`, `vmsubay`, `vmsubx` for w.
-fn quaternion_product_vu0(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
-    let cross = [
-        (a[1] * b[2]) - (b[1] * a[2]),
-        (a[2] * b[0]) - (b[2] * a[0]),
-        (a[0] * b[1]) - (b[0] * a[1]),
-    ];
-    let lane = |i: usize| ((b[i] * a[3]) + (a[i] * b[3])) + cross[i];
-    [
-        lane(0),
-        lane(1),
-        lane(2),
-        (((a[3] * b[3]) - (a[2] * b[2])) - (a[1] * b[1])) - (a[0] * b[0]),
-    ]
-}
+use lycoris_core::r5900::{
+    quaternion_inverse, quaternion_product as quaternion_product_cop1,
+    vector::quaternion_product as quaternion_product_vu0,
+};
 
 /// Out-of-range nibble 5 on a `Q` channel (linear and Hermite quaternion
 /// controllers). The delta is the last key times the first key's inverse,

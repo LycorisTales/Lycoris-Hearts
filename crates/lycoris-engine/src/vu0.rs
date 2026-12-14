@@ -94,25 +94,7 @@ pub fn transform_rows(m: &[[f32; 4]; 4], point: [f32; 4]) -> [f32; 3] {
     })
 }
 
-/// The macro-mode quaternion product a (x) b (Hamilton, `a` first) that the
-/// IK, the collision IK and the battle world-transform helper run:
-/// `vopmula`/`vopmsub` cross a x b, `vmul.xyzw` lane products, ACC =
-/// b * a.w (`vmulaw.xyz`), + a * b.w (`vmaddaw.xyz`), + cross * 1
-/// (`vmaddw.xyz`); w = ((aw bw - az bz) - 1 * ay by) - 1 * ax bx (`vsubaz.w`,
-/// `vmsubay.w`, `vmsubx.w`).
-#[must_use]
-pub fn quaternion_product(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
-    let cross = [
-        msub(mul(a[1], b[2]), b[1], a[2]),
-        msub(mul(a[2], b[0]), b[2], a[0]),
-        msub(mul(a[0], b[1]), b[0], a[1]),
-    ];
-    let lanes: [f32; 4] = std::array::from_fn(|i| mul(a[i], b[i]));
-    let xyz: [f32; 3] =
-        std::array::from_fn(|i| madd(madd(mul(b[i], a[3]), a[i], b[3]), cross[i], 1.0));
-    let w = msub(msub(sub(lanes[3], lanes[2]), 1.0, lanes[1]), 1.0, lanes[0]);
-    [xyz[0], xyz[1], xyz[2], w]
-}
+pub use lycoris_core::r5900::vector::{micro_normalize4, quaternion_product};
 
 /// The inverse of a rotation-and-translation matrix in this code's convention:
 /// the 3x3 transposed, and lane c of the translation `-(((m0c t0) + m1c t1) +
@@ -145,18 +127,6 @@ pub fn inverse_rotate(m: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
 // after the FDIV unit finishes (a following DIV/SQRT/RSQRT or WAITQ stalls
 // until then); an I-bit immediate is used by the next instruction.
 // ---------------------------------------------------------------------------
-
-/// Quaternion normalise: `mul.xyzw` squares, `addw.x`
-/// vf31 = 1, ACC = x2 + y2 (`adday.x`), + 1 * z2 (`maddaz.x`), + 1 * w2
-/// (`maddw.x`), RSQRT 1 / sqrt, `mulq.xyzw`. A zero quaternion stays zero
-/// (VRSQRT of 0 is +Fmax, times 0).
-#[must_use]
-pub fn micro_normalize4(v: [f32; 4]) -> [f32; 4] {
-    let s = v.map(|lane| mul(lane, lane));
-    let total = madd(madd(add(s[0], s[1]), 1.0, s[2]), 1.0, s[3]);
-    let q = rsqrt(1.0, total);
-    v.map(|lane| mul(lane, q))
-}
 
 /// Quaternion to matrix: quaternion vf5 to the rows vf8..vf11. The unit form
 /// first sets vf16 = (0, 0, 0, 1); the other keeps the caller's vf16 (an
