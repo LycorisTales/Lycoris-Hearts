@@ -1546,6 +1546,7 @@ pub(crate) fn hero_completion(actor: ActorRef) -> WorldMutation {
         count: 0,
         mode: 0x82,
     });
+    mutation.write(Target::Option(actor), 0x2C5, FieldValue::U8(0));
     mutation.call(Call::BlinkControl {
         actor,
         mode: 0,

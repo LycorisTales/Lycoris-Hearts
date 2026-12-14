@@ -276,6 +276,7 @@ fn field_hero_uses_only_the_base_variant_and_its_linked_loads() -> io::Result<()
     let base = world.actors.get_mut(hero).unwrap();
     base.data_attached = true;
     base.option_present = true;
+    base.face.face_number = Some(6);
     base.model_load = crate::actors::ModelLoadState::Idle;
     base.shared_model_load = Some(4);
     assert!(!world.finish_field_hero(&mut Shared)?);
@@ -288,6 +289,7 @@ fn field_hero_uses_only_the_base_variant_and_its_linked_loads() -> io::Result<()
     assert!(world.finish_field_hero(&mut Shared)?);
     let base = world.actors.get(hero).unwrap();
     assert!(base.render.differential_motion && base.render.hierarchy_transform);
+    assert_eq!(base.face.face_number, Some(0));
     assert_eq!(base.face.blink, Some(0));
     assert_eq!(base.face.mouth, Some((0, 255, 255)));
     Ok(())

@@ -540,10 +540,13 @@ impl World {
         for effect in actor_semantics::hero_completion(target).effects {
             match effect {
                 Effect::Call(Call::BlinkControl { .. } | Call::MouthControl { .. })
-                    if !self
-                        .actors
-                        .get(id)
-                        .is_some_and(|entry| entry.option_present) => {}
+                | Effect::Write(FieldWrite {
+                    target: Target::Option(_),
+                    ..
+                }) if !self
+                    .actors
+                    .get(id)
+                    .is_some_and(|entry| entry.option_present) => {}
                 Effect::Call(call) => {
                     self.apply_call(assets, origin, 0x20, call, &mut created, None)?;
                 }
