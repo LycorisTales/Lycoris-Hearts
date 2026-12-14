@@ -6253,6 +6253,8 @@ impl PlaybackSession {
         let mut recorded_native_save = false;
         let session_field = self.is_field();
         let mut simulation_held = false;
+        let mut scene_after_held = false;
+        let mut host_held = false;
         let mut camp_window_directions = 0u16;
         let mut camp_window_edges = 0u16;
         let mut movie_input = MovieInput::default();
@@ -6270,6 +6272,14 @@ impl PlaybackSession {
                 .and_then(|value| value.parse::<f64>().ok())
         });
         for phase in RUN_ORDER {
+            if phase == RunPhase::Script {
+                scene_after_held = self.world.scene_pause_mask() != 0;
+                if scene_after_held && !host_held {
+                    self.interpreter.set_tick(self.world.tick());
+                    report.tick = self.world.tick();
+                    report.active = self.interpreter.active_slots();
+                }
+            }
             // Pausing the scene clears elapsed time. Independently scheduled
             // callbacks retain sync. A host-only debug stop is separate.
             if self.world.in_game_pause.holds_simulation() {
@@ -6289,7 +6299,18 @@ impl PlaybackSession {
                     _ => {}
                 }
             }
-            if simulation_held
+            let skip = match phase {
+                RunPhase::Script
+                | RunPhase::ActorAnimation
+                | RunPhase::Camera
+                | RunPhase::Background
+                | RunPhase::Actors
+                | RunPhase::Message
+                | RunPhase::Fade
+                | RunPhase::Sound => scene_after_held || host_held,
+                _ => simulation_held,
+            };
+            if skip
                 && !(phase == RunPhase::BattleScene && self.world.in_game_pause.last_mask & 3 == 0)
                 && !phase.runs_while_held()
             {
@@ -6625,6 +6646,7 @@ impl PlaybackSession {
                     let pause = self.world.run_native_pause(
                         self.field_pad.connected && self.field_pad.pressed & crate::pad::START != 0,
                     );
+                    host_held = debug_held;
                     simulation_held = pause.holds_simulation() || debug_held;
                     #[cfg(feature = "step2-debug")]
                     if simulation_held {
@@ -6656,7 +6678,7 @@ impl PlaybackSession {
                         let stand_preview = self.world.debug_runtime.stand_preview_pending;
                         #[cfg(not(feature = "step2-debug"))]
                         let stand_preview = false;
-                        if !stand_preview {
+                        if host_held && !stand_preview {
                             self.interpreter.set_tick(self.world.tick());
                             report.tick = self.world.tick();
                             report.active = self.interpreter.active_slots();
@@ -6758,7 +6780,7 @@ impl PlaybackSession {
                     self.run_native_bgm_sound(sync)?
                 }
                 RunPhase::Movie => {
-                    if self.world.in_game_pause.holds_simulation() {
+                    if scene_after_held {
                         self.world.poll_character_loads(
                             self.assets.as_mut(),
                             Some(&mut self.interpreter),

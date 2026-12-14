@@ -145,6 +145,18 @@ fn start_toggle(flags_177: u8, gate: PauseGate) -> u8 {
 }
 
 impl super::World {
+    /// The later scene callback asks again after the mode transition,
+    /// without toggling Start or replaying the pause entry effects.
+    pub(crate) fn scene_pause_mask(&self) -> u32 {
+        let gate = self.native_pause_gate();
+        let flags = self.system_parameters.app_flags_177();
+        // Independent system causes are known even when the manual and timed
+        // causes cannot be determined. Do not infer an allowed gate.
+        self.script_pause.pause_mask(gate).unwrap_or({
+            (if flags & 0x0c != 0 { 2 } else { 0 }) | (if flags & 0x80 != 0 { 8 } else { 0 })
+        })
+    }
+
     /// Call once at the scene boundary, after the outer watcher/input
     /// latch and before gameplay phases. Start is a pressed edge, never held.
     /// When the lifecycle state cannot say whether pausing is allowed, the
@@ -160,11 +172,7 @@ impl super::World {
         }
         let gate = self.native_pause_gate();
         let admission = gate.admission();
-        // Independent system causes are known even when the manual and timed
-        // causes cannot be determined. Do not infer an allowed gate.
-        let mask = self.script_pause.pause_mask(gate).unwrap_or({
-            (if flags & 0x0c != 0 { 2 } else { 0 }) | (if flags & 0x80 != 0 { 8 } else { 0 })
-        });
+        let mask = self.scene_pause_mask();
         let transition = self.in_game_pause.scene_run(mask, flags);
         let vibration = match transition {
             PauseTransition::Entered => self.vibration.pause(true),

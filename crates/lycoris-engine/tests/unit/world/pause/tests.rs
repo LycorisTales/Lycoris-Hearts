@@ -11,6 +11,16 @@ fn field() -> World {
 }
 
 #[test]
+fn second_sample_observes_transition_without_repeating_entry() {
+    let mut world = field();
+    assert_eq!(world.run_native_pause(true).mask, 1);
+    let entry = world.in_game_pause;
+    world.application.pending_1ac = true;
+    assert_eq!(world.scene_pause_mask(), 0);
+    assert_eq!(world.in_game_pause, entry);
+}
+
+#[test]
 fn start_edges_toggle_the_pause_flag_and_preserve_unrelated_parameter_bits() {
     let mut world = field();
     world.system_parameters =
