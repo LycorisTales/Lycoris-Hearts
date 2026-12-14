@@ -599,6 +599,23 @@ impl ParticleWorld {
         Ok(())
     }
 
+    pub(crate) fn clear_live_particles(&mut self, emitters: &[usize]) -> io::Result<()> {
+        for &index in emitters {
+            let emitter = self
+                .emitters
+                .get(index)
+                .ok_or_else(|| io::Error::other("particle clear lost its emitter"))?;
+            if emitter.engine != NO_ENGINE {
+                let engine = self
+                    .engines
+                    .get_mut(emitter.engine)
+                    .ok_or_else(|| io::Error::other("particle clear lost its engine"))?;
+                engine.pool.clear_live();
+            }
+        }
+        Ok(())
+    }
+
     pub fn remove_tree(&mut self, emitters: &[usize]) -> io::Result<Vec<Option<usize>>> {
         self.validate_remove_tree(emitters)?;
         let removed: std::collections::BTreeSet<_> = emitters.iter().copied().collect();

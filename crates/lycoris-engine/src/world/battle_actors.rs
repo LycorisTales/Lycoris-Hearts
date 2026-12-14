@@ -5389,8 +5389,16 @@ impl World {
                 BattleReply::Done
             }
             E::ClearParticles(character) => {
-                if let Some(id) = self.battle.identity(character) {
-                    self.retire_actor_particle_tree(id)?;
+                if let Some(id) = self.battle.identity(character)
+                    && self.actors.get(id).is_some_and(|actor| actor.data_attached)
+                {
+                    for owner in self
+                        .actor_particle_owners
+                        .iter()
+                        .filter(|owner| owner.actor == id)
+                    {
+                        self.particles.clear_live_particles(&owner.emitters)?;
+                    }
                 }
                 BattleReply::Done
             }

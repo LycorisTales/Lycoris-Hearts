@@ -194,9 +194,13 @@ impl Pool {
     }
 
     /// Reset to an empty pool without reallocating.
-    pub fn clear(&mut self) {
+    pub(crate) fn clear_live(&mut self) {
         self.alive.fill(0);
-        self.cursor = 0;
         self.live = 0;
+    }
+
+    pub fn clear(&mut self) {
+        self.clear_live();
+        self.cursor = 0;
     }
 }

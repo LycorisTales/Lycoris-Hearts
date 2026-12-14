@@ -704,14 +704,17 @@ impl BattleLifecycleHost for BattleHost<'_> {
             })
             .collect::<Vec<_>>();
         let packing_busy = world.packing_files.pending().next().is_some();
-        let background_loading = world
+        let loading_slots = world
             .map
             .slots
             .slots()
             .iter()
-            .any(|slot| slot.status & 3 != 0);
+            .enumerate()
+            .fold(0u8, |bits, (slot, entry)| {
+                bits | (u8::from(entry.status & 3 != 0) << slot)
+            });
         let trigger_busy =
-            super::loading::battle_mask(world, background_loading, world.battle_sound_loading()?);
+            super::loading::battle_mask(world, loading_slots != 0, world.battle_sound_loading()?);
         // The auxiliary bank load can overlap a music transition.
         let sound_busy = world.audio.sound_bank_loading()
             || world.audio.native_bgm.as_ref().map_or_else(
@@ -774,7 +777,7 @@ impl BattleLifecycleHost for BattleHost<'_> {
             loading: Some(LoadingEvidence {
                 packing_busy,
                 script_file_busy: world.script_file_busy(),
-                background_loading,
+                loading_slots,
                 background_busy: world.map.transition.is_some(),
                 // A script slot search for type 3: only initializer 0 holds
                 // this wait, not every map script.
@@ -1019,8 +1022,11 @@ impl BattleHost<'_> {
                 self.world.background_load_with_entry(self.assets, self.world.field_origin(), request, 0)?;
             }
             E::SettingMap(argument) => { map_change::setting_map(self.world, self.assets, *argument as u16)?; }
-            E::ChangeMap { map, flags } => {
-                let slot = self.world.map.slots.slots().iter().position(|slot| slot.map == *map && slot.status != 0).ok_or_else(|| io::Error::other("battle map change has no staged native slot"))?;
+            E::ChangeMap { slot, map, flags } => {
+                let slot = usize::from(*slot);
+                if self.world.map.slots.slots().get(slot).is_none_or(|entry| entry.status == 0 || entry.map != *map) {
+                    return Err(io::Error::other("selected battle map slot was replaced"));
+                }
                 if map_change::change_map(self.world, slot, *flags as u16) != map_change::ChangeMapResult::Started { return Err(io::Error::other("battle map change was refused")); }
             }
             E::FieldPersonMapInOut { mode, sub_mode } => self.world.all_person_map_membership(self.assets, self.interpreter, *mode, *sub_mode != 0)?,

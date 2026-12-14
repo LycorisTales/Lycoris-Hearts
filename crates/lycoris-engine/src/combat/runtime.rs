@@ -182,6 +182,7 @@ pub enum BattleEffect {
     },
     SettingMap(u32),
     ChangeMap {
+        slot: u8,
         map: u16,
         flags: u32,
     },
@@ -400,7 +401,7 @@ pub struct EntryEvidence {
 pub struct LoadingEvidence {
     pub packing_busy: bool,
     pub script_file_busy: bool,
-    pub background_loading: bool,
+    pub loading_slots: u8,
     pub background_busy: bool,
     /// Script slot search (0,0,3,0,-1): map initializer 0 only.
     pub type3_script_live: bool,
@@ -1271,7 +1272,10 @@ impl BattleRuntime {
             }
             P::LoadMapWait => {
                 let loading = qualified(evidence.loading, "battle map load gates")?;
-                if loading.packing_busy || loading.script_file_busy || loading.background_loading {
+                if loading.packing_busy
+                    || loading.script_file_busy
+                    || loading.loading_slots & (1 << self.map_mode) != 0
+                {
                     return Ok(());
                 }
                 emit(
@@ -1310,6 +1314,7 @@ impl BattleRuntime {
                         host,
                         out,
                         E::ChangeMap {
+                            slot: self.map_mode,
                             map: self.loaded_map,
                             flags: 0x21,
                         },

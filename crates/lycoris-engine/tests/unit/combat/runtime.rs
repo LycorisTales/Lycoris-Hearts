@@ -808,3 +808,46 @@ fn battle_end_cures_every_member_before_deleting_any() {
     assert!(out.contains(&BattleEffect::DeleteCharacter(id(0x201))));
     assert!(out.contains(&BattleEffect::StopRotate(id(1))));
 }
+
+#[test]
+fn map_wait_uses_the_slot_selected_at_load_start() {
+    for slot in [0u8, 2] {
+        let mut runtime = runtime(FinishCondition::new(4, 600));
+        let mut host = Host::ready();
+        if slot == 2 {
+            let entry = host.evidence.entry.as_mut().unwrap();
+            entry.current_map = 8;
+            entry.secondary_map = Some(9);
+        }
+        for _ in 0..40 {
+            if runtime.phase() == BattlePhase::LoadMapWait {
+                break;
+            }
+            runtime.run_host(1.0, &mut host).unwrap();
+        }
+        assert_eq!(runtime.phase(), BattlePhase::LoadMapWait);
+        host.evidence.loading.as_mut().unwrap().loading_slots = 1 << slot;
+        runtime.run_host(1.0, &mut host).unwrap();
+        assert_eq!(runtime.phase(), BattlePhase::LoadMapWait);
+        host.evidence.loading.as_mut().unwrap().loading_slots = 2;
+        let result = runtime.run_host(1.0, &mut host).unwrap();
+        assert_ne!(runtime.phase(), BattlePhase::LoadMapWait);
+        if slot == 2 {
+            assert!(result.effects.iter().any(|e| matches!(
+                e,
+                BattleEffect::ChangeMap {
+                    slot: 2,
+                    map: 9,
+                    ..
+                }
+            )));
+        } else {
+            assert!(
+                result
+                    .effects
+                    .iter()
+                    .any(|e| matches!(e, BattleEffect::SettingMap(2)))
+            );
+        }
+    }
+}
