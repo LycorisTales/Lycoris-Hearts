@@ -76,3 +76,20 @@ fn paf_final_frame_relative_edits_and_checkpoint() -> io::Result<()> {
     assert_eq!(state, replay);
     Ok(())
 }
+
+#[test]
+fn admitting_the_same_animation_keeps_the_playback_clock() -> io::Result<()> {
+    let mut state = State::default();
+    let sequence = playback(0);
+    let mut archive = (*sequence.archive).clone();
+    state.admit_prepared_paf(5, sequence.archive.clone())?;
+    state.sequences.push(sequence);
+    state.run(1.)?;
+    let clock = state.sequences[0].clock;
+    state.admit_prepared_paf(5, Arc::new(archive.clone()))?;
+    assert_eq!(state.sequences[0].clock, clock);
+    archive.span = 8..24;
+    state.admit_prepared_paf(5, Arc::new(archive))?;
+    assert!(state.sequences.is_empty());
+    Ok(())
+}

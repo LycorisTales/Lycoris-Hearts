@@ -29,7 +29,7 @@ fn checkpoint_preserves_both_loading_causes_and_the_ready_cut() -> io::Result<()
     world.set_tick(31);
     world.vibration_sources.global_file_status = 2;
     let mut record = wait();
-    assert_eq!(loading_mask(&mut world, &mut record), 1);
+    assert_eq!(loading_mask(&mut world, &mut record, None), 1);
     let saved_record = record;
     let saved = WorldState::capture(&world);
     let saved_digest = world.seeded_digest("vibration-loading-cut".into());
@@ -38,10 +38,10 @@ fn checkpoint_preserves_both_loading_causes_and_the_ready_cut() -> io::Result<()
         world.set_tick(32);
         world.vibration_sources.global_file_status = 4;
         world.vibration.player.load_flags = 2;
-        assert_eq!(loading_mask(world, record), 1);
+        assert_eq!(loading_mask(world, record, None), 1);
         world.set_tick(33);
         world.vibration.player.load_flags = 1;
-        assert_eq!(loading_mask(world, record), 0);
+        assert_eq!(loading_mask(world, record, None), 0);
         assert!(world.accuracy_fault.is_none());
         let history = &world.loading.waits()[0];
         assert_eq!(history.owned_bits, 1);

@@ -13,7 +13,7 @@ pub(super) fn animations_loading(world: &World) -> bool {
 pub(super) fn check_trigger(host: &mut WorldHost<'_>, record: &mut TriggerRecord) -> Option<bool> {
     match record.kind {
         0x02 => {
-            record.flags = loading_mask(host.world, record);
+            record.flags = loading_mask(host.world, record, host.assets.schedule_reads_idle());
             Some(record.flags != 0)
         }
         0x03 => Some(fade(host.world, record.flags)),
@@ -141,7 +141,7 @@ fn is_animation(world: &World, node: u32, flags: u16) -> Option<bool> {
     Some(false)
 }
 
-fn loading_mask(world: &mut World, record: &mut TriggerRecord) -> u16 {
+fn loading_mask(world: &mut World, record: &mut TriggerRecord, schedule_idle: Option<bool>) -> u16 {
     let flags = record.flags;
     let tick = world.tick();
     let held_runs = record.loading.prior_hold_runs(tick);
@@ -172,7 +172,9 @@ fn loading_mask(world: &mut World, record: &mut TriggerRecord) -> u16 {
             6 => super::loading::sound_loading(world),
             8 => Some(world.script_file_busy()),
             9 => Some(super::loading::pafs_loading(world)),
-            10 => super::loading::schedule_list_loading(world),
+            10 => schedule_idle
+                .map(|idle| !idle)
+                .or_else(|| super::loading::schedule_list_loading(world)),
             _ => None,
         };
         if let Some(busy) = busy {

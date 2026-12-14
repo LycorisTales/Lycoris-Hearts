@@ -95,6 +95,10 @@ pub enum VibSourceOwner {
         script: u16,
         incarnation: u64,
     },
+    Global {
+        sector: u32,
+        bytes: u32,
+    },
 }
 
 #[serde_with::serde_as]
@@ -224,7 +228,9 @@ impl VibrationRuntime {
                 match self.player.attachment.as_ref().map(|a| &a.key.owner) {
                     Some(VibSourceOwner::Character { .. }) => MotorSource::Character,
                     Some(VibSourceOwner::Background { .. }) => MotorSource::Background,
-                    Some(VibSourceOwner::ScriptArchive { .. }) => MotorSource::Script,
+                    Some(VibSourceOwner::ScriptArchive { .. } | VibSourceOwner::Global { .. }) => {
+                        MotorSource::Script
+                    }
                     None => MotorSource::None,
                 }
             }
@@ -626,6 +632,11 @@ impl VibrationRuntime {
                         word(2);
                         word(map);
                         fold_u64(serial, word);
+                    }
+                    VibSourceOwner::Global { sector, bytes } => {
+                        word(4);
+                        word(sector);
+                        word(bytes);
                     }
                     VibSourceOwner::ScriptArchive {
                         script,

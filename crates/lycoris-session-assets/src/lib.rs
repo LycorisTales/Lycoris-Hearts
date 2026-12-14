@@ -3917,6 +3917,27 @@ impl EventAssets for SourceAssets {
     ) -> io::Result<Option<lycoris_engine::world::vibration::PreparedVibMember>> {
         Ok(self.map_vibration.get(&map).cloned())
     }
+    fn schedule_reads_idle(&self) -> Option<bool> {
+        // Schedule tables are installed synchronously when requested.
+        Some(true)
+    }
+    fn prepare_global_vibration(
+        &mut self,
+        sector: u32,
+        bytes: u32,
+    ) -> io::Result<Option<Arc<[u8]>>> {
+        let offset = u64::from(sector) * 2048;
+        let length = u64::from(bytes);
+        if length == 0 || length > DECODE_LIMIT as u64 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid vibration range",
+            ));
+        }
+        let data = self.source.read_range(DiskIndex(181), offset, length)?;
+        Ok(Some(data.into()))
+    }
+
     fn global_vibration_lookup(
         &mut self,
         number: u16,

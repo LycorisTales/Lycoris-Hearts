@@ -29,7 +29,7 @@ fn resident_schedule_lists_settle_bit_ten_in_strict_mode() {
     world.set_tick(19);
     world.persons.assets = Some(Arc::new(ScheduleAssets::default()));
     let mut record = wait();
-    assert_eq!(loading_mask(&mut world, &mut record), 0);
+    assert_eq!(loading_mask(&mut world, &mut record, None), 0);
     assert!(world.accuracy_fault.is_none());
     let history = &world.loading.waits()[0];
     assert_eq!(history.owned_bits, 0x0400);

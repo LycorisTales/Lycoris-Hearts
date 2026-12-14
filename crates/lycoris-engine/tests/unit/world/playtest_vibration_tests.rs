@@ -395,3 +395,71 @@ fn global_vibration_source_follows_the_data_index() -> io::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn a_global_sequence_is_published_once_after_preparation() -> io::Result<()> {
+    use crate::world::vibration::GlobalVibLookup;
+    struct Source(u32);
+    impl crate::world::EventAssets for Source {
+        fn global_vibration_lookup(&mut self, _: u16) -> io::Result<Option<GlobalVibLookup>> {
+            Ok(Some(GlobalVibLookup::Span {
+                sector: 2,
+                bytes: 28,
+            }))
+        }
+        fn prepare_global_vibration(
+            &mut self,
+            sector: u32,
+            bytes: u32,
+        ) -> io::Result<Option<Arc<[u8]>>> {
+            assert_eq!((sector, bytes), (2, 28));
+            self.0 += 1;
+            let PreparedVibMember::Ready { bytes, .. } = synthetic_ready() else {
+                unreachable!()
+            };
+            Ok(Some(bytes))
+        }
+    }
+    let mut world = World::new(GameBuild::Debug, PlaybackPolicy::default());
+    let mut source = Source(0);
+    let command = |opcode: u8, argument: u8| {
+        EngineRequest::Vibration(VibrationCommand {
+            origin: RequestOrigin {
+                tick: 0,
+                slot: 0,
+                mode: 1,
+                script: 1,
+            },
+            command: DecodedCommand {
+                offset: 0,
+                header: u32::from(opcode) | 0x100 | (u32::from(argument) << 16),
+                opcode,
+                argument,
+                operand_count: 1,
+                keep_going: false,
+                operands: vec![1],
+            },
+        })
+    };
+    let mut host = WorldHost {
+        world: &mut world,
+        assets: &mut source,
+    };
+    let wait = crate::wait::TriggerRecord {
+        kind: 2,
+        flags: 1,
+        ..Default::default()
+    };
+    host.request(command(0x80, 0))?;
+    assert_eq!(host.check_trigger(wait), Some(true));
+    host.request(command(0x81, 3))?;
+    assert!(host.world.vibration.player.attachment.is_none());
+    host.world.prepare_global_vibration(host.assets)?;
+    assert_eq!(host.check_trigger(wait), Some(false));
+    host.request(command(0x81, 3))?;
+    assert!(host.world.vibration.player.attachment.is_some());
+    host.request(command(0x80, 0))?;
+    host.world.prepare_global_vibration(host.assets)?;
+    assert_eq!(source.0, 1);
+    Ok(())
+}

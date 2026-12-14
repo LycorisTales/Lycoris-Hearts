@@ -352,3 +352,22 @@ fn pending_ui_reads_hold_storage_but_attachment_work_does_not() -> io::Result<()
     assert_eq!(check(&mut world, &mut record(0x10)), Some(true));
     Ok(())
 }
+
+#[test]
+fn schedule_wait_uses_the_provider_even_without_a_resident_schedule() {
+    struct Source(bool);
+    impl EventAssets for Source {
+        fn schedule_reads_idle(&self) -> Option<bool> {
+            Some(self.0)
+        }
+    }
+    let mut world = preview(0);
+    let mut wait = record(0x400);
+    for idle in [false, true] {
+        let mut host = WorldHost {
+            world: &mut world,
+            assets: &mut Source(idle),
+        };
+        assert_eq!(host.check_trigger_mut(&mut wait), Some(!idle));
+    }
+}

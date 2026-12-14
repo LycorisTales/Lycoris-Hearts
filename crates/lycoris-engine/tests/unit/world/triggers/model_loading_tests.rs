@@ -38,6 +38,7 @@ fn poll(world: &mut World) -> u16 {
             flags: 0x0008,
             ..Default::default()
         },
+        None,
     )
 }
 
@@ -111,6 +112,7 @@ fn animation_loading_owns_field_battle_and_return_waits_and_restores_the_read_cu
                 flags: 0x10,
                 ..Default::default()
             },
+            None,
         )
     };
     for phase in ["field", "battle", "return"] {

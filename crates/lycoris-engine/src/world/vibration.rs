@@ -187,6 +187,7 @@ pub struct VibrationSources {
     >,
     pub scripts: std::collections::BTreeMap<u32, RetainedScriptVib>,
     pub next_script_incarnation: u64,
+    pub global: Option<(u32, u32, PreparedVibMember)>,
 }
 #[serde_with::serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -199,10 +200,14 @@ pub struct RetainedScriptVib {
 }
 impl VibrationSources {
     pub fn retained_bytes(&self) -> usize {
-        self.character
-            .values()
-            .map(PreparedVibMember::retained_bytes)
-            .sum::<usize>()
+        self.global
+            .as_ref()
+            .map_or(0, |(_, _, member)| member.retained_bytes())
+            + self
+                .character
+                .values()
+                .map(PreparedVibMember::retained_bytes)
+                .sum::<usize>()
             + self
                 .scripts
                 .values()
@@ -211,6 +216,11 @@ impl VibrationSources {
     }
     pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
         word(u32::from(self.global_file_status));
+        if let Some((sector, bytes, member)) = &self.global {
+            word(*sector);
+            word(*bytes);
+            member.fold_digest(word);
+        }
         word(self.character.len() as u32);
         for ((key, incarnation), member) in &self.character {
             word(u32::from(key.character));
@@ -331,10 +341,20 @@ impl World {
                     )),
                     // A lookup miss returns -1 before any load.
                     Some(GlobalVibLookup::Miss) => Ok(()),
-                    Some(GlobalVibLookup::Span { .. }) => Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "Command80 file 0xB5 load has no global file-object owner",
-                    )),
+                    Some(GlobalVibLookup::Span { sector, bytes }) => {
+                        if !self
+                            .vibration_sources
+                            .global
+                            .as_ref()
+                            .is_some_and(|(s, b, _)| (*s, *b) == (sector, bytes))
+                        {
+                            candidate.stop_source_kind(4)?;
+                            self.vibration_sources.global =
+                                Some((sector, bytes, PreparedVibMember::Absent));
+                            self.vibration_sources.global_file_status = 2;
+                        }
+                        Ok(())
+                    }
                 }
             }
             0x81 => {
@@ -536,14 +556,47 @@ impl World {
             4 if self.vibration_sources.global_file_status & 0x54 == 0 => {
                 QualifiedVibSource::Absent
             }
-            4 => QualifiedVibSource::Unsupported(
-                "Command81 kind4 global file source unsupported".into(),
-            ),
+            4 => match &self.vibration_sources.global {
+                Some((sector, bytes, member)) => member.bind(
+                    VibSourceOwner::Global {
+                        sector: *sector,
+                        bytes: *bytes,
+                    },
+                    0,
+                ),
+                None => QualifiedVibSource::Absent,
+            },
             _ => QualifiedVibSource::Absent,
         };
         Ok((descriptor, source))
     }
     /// Called only at the existing source-preparation boundary, before Run freeze.
+    pub(super) fn prepare_global_vibration(
+        &mut self,
+        assets: &mut dyn EventAssets,
+    ) -> io::Result<()> {
+        if self.vibration_sources.global_file_status & 3 == 0 {
+            return Ok(());
+        }
+        let Some((sector, bytes, member)) = &mut self.vibration_sources.global else {
+            return Err(io::Error::other("missing vibration request"));
+        };
+        let data = assets
+            .prepare_global_vibration(*sector, *bytes)?
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::Unsupported, "missing vibration source")
+            })?;
+        if data.len() != *bytes as usize {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "incomplete vibration source",
+            ));
+        }
+        *member = PreparedVibMember::prepare(format!("global/{sector}/{bytes}").into(), Some(data));
+        self.vibration_sources.global_file_status = 4;
+        Ok(())
+    }
+
     pub(super) fn prepare_vibration_sources(&mut self) -> io::Result<()> {
         self.vibration_sources
             .character

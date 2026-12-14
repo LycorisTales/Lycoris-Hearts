@@ -694,6 +694,17 @@ pub trait EventAssets {
     ) -> io::Result<Option<vibration::GlobalVibLookup>> {
         Ok(None)
     }
+    fn prepare_global_vibration(
+        &mut self,
+        _sector: u32,
+        _bytes: u32,
+    ) -> io::Result<Option<Arc<[u8]>>> {
+        Ok(None)
+    }
+    fn schedule_reads_idle(&self) -> Option<bool> {
+        None
+    }
+
     /// Pure member9 metadata, prepared with the actual map archive. Absent
     /// and failed/unprepared are distinct; this callback performs no I/O.
     fn prepared_map_sound_bank(&mut self, _map: u32) -> io::Result<Option<audio::MapSoundBank>> {
@@ -7923,6 +7934,7 @@ impl World {
             let bytes = assets.prepare_fixed_message_data(number)?;
             self.talk_resources.complete(slot as u8, ticket, bytes);
         }
+        self.prepare_global_vibration(assets)?;
         self.prepare_vibration_sources()?;
         Ok(())
     }

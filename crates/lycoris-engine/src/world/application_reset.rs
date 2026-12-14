@@ -541,6 +541,7 @@ impl World {
                 // The parameter reset reinitialises the data centre, which
                 // releases the global vibration file.
                 self.vibration_sources.global_file_status = 0;
+                self.vibration_sources.global = None;
                 self.character_files = Default::default();
                 self.model_resources = Default::default();
                 self.equipment_lists = Default::default();
