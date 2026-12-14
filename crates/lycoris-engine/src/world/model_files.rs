@@ -407,24 +407,26 @@ impl World {
         &mut self,
         assets: &mut dyn EventAssets,
     ) -> io::Result<()> {
-        let ids: Vec<_> = self
-            .actors
-            .iter()
-            .filter(|actor| actor.shared_model_load.is_some())
-            .map(|actor| actor.id)
-            .collect();
-        for id in ids {
-            self.shared_model_load_check_actor(assets, id)?;
-        }
-        Ok(())
+        self.poll_character_loads(assets, None)
     }
 
-    pub(super) fn shared_model_load_check_actor(
+    /// The held scene visits occupied slots in physical order, including
+    /// action-only bindings, without advancing life, motion or animation.
+    pub(crate) fn poll_character_loads(
         &mut self,
         assets: &mut dyn EventAssets,
-        id: ActorId,
+        mut scripts: Option<&mut crate::interpreter::Interpreter>,
     ) -> io::Result<()> {
-        self.shared_model_load_check_actor_with_scripts(assets, None, id)
+        for slot in 0..crate::actors::ACTOR_SLOTS {
+            if let Some(id) = self.actors.id_at_index(slot) {
+                self.shared_model_load_check_actor_with_scripts(
+                    assets,
+                    scripts.as_deref_mut(),
+                    id,
+                )?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn shared_model_load_check_actor_with_scripts(

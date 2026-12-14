@@ -423,3 +423,25 @@ fn source_command20_volty_preload_admits_before_spawn_and_releases_counted_owner
     }
     Ok(())
 }
+
+#[test]
+fn held_load_pass_clears_ready_bits_without_advancing_character_rates() -> io::Result<()> {
+    let mut world = World::new(lycoris_core::GameBuild::Debug, PlaybackPolicy::default());
+    let mut source = source();
+    let id = actor(&mut world, 0);
+    world.load_shared_actor_model_with_scripts(&mut source, None, id, 1, 0, false)?;
+    world.prepare_pending_shared_model_reads(&mut source)?;
+    world.model_resources.set_fast(true);
+    world.run_shared_model_resources(&mut source)?;
+    let entry = world.actors.get_mut(id).unwrap();
+    entry.halt_mask = 1;
+    entry.auto_rate.play_transparency(0, 2, 12., None, 0.);
+    let rates = entry.auto_rate.clone();
+    assert_ne!(entry.shared_model_load, Some(0));
+    world.poll_character_loads(&mut source, None)?;
+    let entry = world.actors.get(id).unwrap();
+    assert_eq!(entry.shared_model_load, Some(0));
+    assert_eq!(entry.auto_rate, rates);
+    assert_eq!(entry.halt_mask, 1);
+    Ok(())
+}

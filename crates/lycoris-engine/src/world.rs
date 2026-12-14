@@ -7068,32 +7068,25 @@ impl World {
                     .actors
                     .get(id)
                     .is_some_and(crate::actors::Actor::clip_out_skips_managers);
+                // The battle callback requires an unhalted slot even when
+                // the model is hidden or waiting for attachment. It observes
+                // the previous load mask. The remaining gates were latched above.
+                if self
+                    .actors
+                    .get(id)
+                    .is_some_and(|actor| actor.halt_mask == 0)
+                {
+                    self.battle_actor_run(assets, interpreter.as_deref_mut(), id, sync)?;
+                    if self.actors.get(id).is_none() {
+                        continue;
+                    }
+                }
                 self.shared_model_load_check_actor_with_scripts(
                     assets,
                     interpreter.as_deref_mut(),
                     id,
                 )?;
-                if self.actors.get(id).is_none() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "current character deleted or replaced during load-check callback",
-                    ));
-                }
-                if !admitted {
-                    // The battle character manager's priority is 0x10000800.
-                    // The character-run check uses only its high byte, so this
-                    // callback requires the character's state byte to be zero but
-                    // does not require model or animation attachment. Its
-                    // loader must keep processing until attachment is ready.
-                    if self
-                        .actors
-                        .get(id)
-                        .is_some_and(|actor| actor.halt_mask == 0)
-                    {
-                        self.battle_actor_run(assets, interpreter.as_deref_mut(), id, sync)?;
-                    }
-                    // The fix-object manager's priority is 0x70009400, so the
-                    // character run needs the full run check to pass.
+                if !admitted || self.actors.get(id).is_none() {
                     continue;
                 }
                 if self.character_life_run_timed(assets, interpreter.as_deref_mut(), id, sync)? {
@@ -7107,10 +7100,7 @@ impl World {
                 }
                 self.run_equipment_list_with_scripts(assets, interpreter.as_deref_mut(), id)?;
                 let Some(actor) = self.actors.get_mut(id) else {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "current character deleted or replaced during equipment callback",
-                    ));
+                    continue;
                 };
                 auto_rate_colour::run(actor, sync, self.tick)?;
                 // Billboard compensation's rates belong to the billboard
@@ -7119,10 +7109,6 @@ impl World {
                 if !clipped {
                     let root_rotation = actor.world_quaternion();
                     actor.billboards.compensate(root_rotation);
-                }
-                self.battle_actor_run(assets, interpreter.as_deref_mut(), id, sync)?;
-                if self.actors.get(id).is_none() {
-                    continue;
                 }
                 self.move_stage_selected(assets, sync, Some(id))?;
                 self.rotation_capture_stage(assets, Some(id))?;

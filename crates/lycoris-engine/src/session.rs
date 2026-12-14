@@ -5702,9 +5702,14 @@ impl PlaybackSession {
                 self.world
                     .run_battle_presentation_fade(sync, &mut self.interpreter.random)?;
             }
-            RunPhase::ModelResources => self
-                .world
-                .run_shared_model_resources(self.assets.as_mut())?,
+            RunPhase::ModelResources => {
+                if self.world.in_game_pause.holds_simulation() {
+                    self.world
+                        .poll_character_loads(self.assets.as_mut(), Some(&mut self.interpreter))?;
+                }
+                self.world
+                    .run_shared_model_resources(self.assets.as_mut())?;
+            }
             RunPhase::BattleMain => {
                 if !self.world.native_reset_active() {
                     self.world.run_battle_main(
@@ -6520,7 +6525,7 @@ impl PlaybackSession {
                         .field_pad
                         .native_right_stick_position()
                         .map(|axis| axis as i16);
-                    self.world.run_pause_watcher(sync);
+                    self.world.run_pause_watcher(pad_sync);
                     #[cfg(feature = "step2-debug")]
                     let debug_clears_input_pulses = self.world.debug_menu.clears_input_pulses();
                     #[cfg(feature = "step2-debug")]
