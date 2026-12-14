@@ -388,6 +388,10 @@ pub struct ClipOutList {
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ClipOutMesh {
+    pub flags: u16,
+    pub facing_parent: Option<u32>,
+    pub camera_bound: bool,
+
     /// The node, in the actor node tree's concatenated FSS order.
     pub node: u32,
     /// The authored FPS sphere (+0x1C..+0x28), or (0, 0, 0, 1e6) without

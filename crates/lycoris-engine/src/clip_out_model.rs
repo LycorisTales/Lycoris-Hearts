@@ -3,9 +3,43 @@
 //! view-frustum test checks each by.
 use std::io;
 
+/// Object-facing inputs shared by map modifiers and depth sampling.
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FacingGate {
+    pub enabled: bool,
+    pub parent: Option<u32>,
+    pub parent_world: Option<crate::dynamics::Matrix>,
+}
+impl FacingGate {
+    pub(crate) fn new(
+        tree: &lycoris_formats::ssf::Tree<'_>,
+        parents: &[Option<usize>],
+        index: usize,
+        inherit: bool,
+    ) -> Self {
+        let flags = tree.nodes[index].object_flags().unwrap_or_default();
+        let enabled = flags & 2 != 0;
+        let parent = parents
+            .get(index)
+            .copied()
+            .flatten()
+            .filter(|_| enabled && flags & 0x4000 != 0);
+        Self {
+            enabled,
+            parent: parent.map(|i| i as u32),
+            parent_world: parent
+                .and_then(|i| crate::world::occlusion::node_world(tree, parents, i, None, inherit)),
+        }
+    }
+}
+
 /// One mesh object on the clip-out list.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ClipOutModelMesh {
+    pub flags: u16,
+    pub facing_parent: Option<u32>,
+    pub camera_bound: bool,
+
     /// The node, in the concatenated FSS order of the actor node tree.
     pub node: u32,
     /// The authored FPS sphere (FPS +0x1C..+0x28) through the SPF source chain,
@@ -35,6 +69,8 @@ impl ClipOutModel {
         let mut ordinal = 0u32;
         for segment in segments.iter().filter(|s| s.magic == *b"FSS\0") {
             let tree = ssf::parse(segment, 65_536, 65_536)?;
+            let base = ordinal;
+            let hierarchy = tree.hierarchy().ok();
             for (index, node) in tree.nodes.iter().enumerate() {
                 let node_index = ordinal;
                 ordinal = ordinal.saturating_add(1);
@@ -55,6 +91,12 @@ impl ClipOutModel {
                 let (centre, radius) = mesh_sphere(&tree, index, &segments);
                 meshes.push(ClipOutModelMesh {
                     node: node_index,
+                    flags: node.object_flags()?,
+                    facing_parent: hierarchy
+                        .as_ref()
+                        .and_then(|h| h.parents[index])
+                        .map(|n| base + n as u32),
+                    camera_bound: node.uses_specified_camera(),
                     centre,
                     radius,
                 });

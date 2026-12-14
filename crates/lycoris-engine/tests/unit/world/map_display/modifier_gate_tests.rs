@@ -38,6 +38,7 @@ fn owner(tree: u32, node: usize, name: &[u8], instanced: bool) -> WaveOwner {
         category: 0,
         node_type: 1,
         instanced,
+        facing: Default::default(),
         sphere: ([0.0; 3], 10.0),
         static_world: Some([
             [1.0, 0.0, 0.0, 0.0],
@@ -107,6 +108,7 @@ fn a_culled_character_mesh_freezes_its_wave_and_draws_nothing() -> io::Result<()
             centre: [0.0; 3],
             radius: 1.0,
             culled: true,
+            ..Default::default()
         }],
         armed: false,
     });

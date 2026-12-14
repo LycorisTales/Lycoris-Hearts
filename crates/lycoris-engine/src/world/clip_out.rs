@@ -12,7 +12,95 @@
 use super::*;
 use lycoris_core::frustum::{FrustumPlanes, SphereFrustumClass};
 
+pub(super) struct ObjectCamera {
+    pub planes: FrustumPlanes,
+    pub view: crate::dynamics::Matrix,
+}
+
 impl World {
+    /// Ordinary model nodes and portrait clones use different camera holders.
+    pub(super) fn object_camera(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        slot: Option<u8>,
+    ) -> io::Result<Option<ObjectCamera>> {
+        use crate::dynamics::{inverse_rotate, multiply, quaternion_rows};
+        use crate::message::bustup::CAMERA_NODE;
+        let (world, low, high, scale, ratio) = if let Some(slot) = slot {
+            let Some(camera) = self.messages.bustup.camera else {
+                return Ok(None);
+            };
+            let Some(draw) = self
+                .messages
+                .bustup
+                .slots()
+                .get(usize::from(slot))
+                .and_then(Option::as_ref)
+            else {
+                return Ok(None);
+            };
+            let Some(id) = draw.clone else {
+                return Ok(None);
+            };
+            let offset = draw.offset();
+            let mut rotation = draw.offset_rotation();
+            if slot == 1 {
+                rotation[1] = -rotation[1];
+            }
+            let mut name = [0; crate::animation_driver::TRACK_NAME_BYTES];
+            name[..CAMERA_NODE.len()].copy_from_slice(CAMERA_NODE);
+            let Some(root) = self.actors.get(id).map(|a| a.world_matrix()) else {
+                return Ok(None);
+            };
+            let anchor = self.actor_node_matrix(assets, id, &name)?.unwrap_or(root);
+            let pivot = quaternion_rows(
+                crate::particles::frame::euler_quaternion(rotation)?,
+                [0., -offset[1], 0.],
+            );
+            let eye = quaternion_rows([0., 1., 0., 0.], [0., 0., offset[2]]);
+            let [x, y, r, b] = camera.window;
+            (
+                multiply(&multiply(&anchor, &pivot), &eye),
+                [x, y, camera.near_plane(), 1.],
+                [r, b, camera.far_plane, 1.],
+                camera.scale_x(),
+                camera.aspect,
+            )
+        } else {
+            use super::global_visual::{DRAW_HEIGHT, DRAW_WIDTH};
+            use crate::camera_runtime::r5900::{div, mul};
+            let [width, height] = self
+                .global_visual
+                .native_dimensions()
+                .map(|d| d.draw)
+                .unwrap_or([DRAW_WIDTH, DRAW_HEIGHT]);
+            let x = (width / 2) as f32;
+            let y = (height / 2) as f32;
+            let ratio = div(
+                mul(
+                    f32::from_bits(0x3faaaaab),
+                    mul(f32::from_bits(0x3f892492), height as f32),
+                ),
+                width as f32,
+            );
+            (
+                quaternion_rows([0., 0., 0., 1.], [0., 0., -320.]),
+                [-x, -y, 100., 1.],
+                [x, y, 1800., 1.],
+                x,
+                ratio,
+            )
+        };
+        Ok(
+            FrustumPlanes::from_camera_fields(&world, low, high, scale, ratio)
+                .ok()
+                .map(|planes| ObjectCamera {
+                    planes,
+                    view: inverse_rotate(&world),
+                }),
+        )
+    }
+
     /// The main camera's frustum from the frame this Run's camera stage
     /// produced: the planes built from the camera's `scale_x`, its second
     /// projection factor and its window.
@@ -91,6 +179,9 @@ impl World {
             .iter()
             .map(|mesh| crate::actors::ClipOutMesh {
                 node: mesh.node,
+                flags: mesh.flags,
+                camera_bound: mesh.camera_bound,
+                facing_parent: mesh.facing_parent,
                 centre: mesh.centre,
                 radius: mesh.radius,
                 culled: false,
@@ -124,7 +215,7 @@ impl World {
         let planes = self.clip_out_planes();
         let kept = self.cull_character_meshes(assets, planes.as_ref())?;
         self.sync_character_engine_flags(assets);
-        self.cull_particle_engines(planes.as_ref());
+        self.cull_particle_engines(assets, planes.as_ref())?;
         // View culling runs occlusion culling after the frustum pass, over the
         // objects it kept.
         self.occlusion_culling(assets, planes.as_ref(), &kept)?;
@@ -184,24 +275,23 @@ impl World {
             // A character drawn through its own specified camera
             // is tested against that camera, which the engine does not
             // publish; it counts as in view.
-            let specified = self
-                .actors
-                .get(id)
-                .is_some_and(|actor| actor.specified_camera.is_some());
-            if specified {
-                if let Some(list) = self
-                    .actors
-                    .get_mut(id)
-                    .and_then(|actor| actor.clip_out_list.as_mut())
-                {
-                    for (mesh, skipped) in list.meshes.iter_mut().zip(&skipped) {
-                        if !skipped {
-                            mesh.culled = false;
-                        }
-                    }
-                }
-                continue;
-            }
+            let actor = self.actors.get(id).unwrap();
+            let slot = actor.specified_camera;
+            let bound = slot.is_some()
+                || actor
+                    .clip_out_list
+                    .as_ref()
+                    .is_some_and(|l| l.meshes.iter().any(|m| m.camera_bound));
+            let holder = if bound {
+                self.object_camera(assets, slot)?
+            } else {
+                None
+            };
+            let main_view = self
+                .camera_system
+                .frame
+                .as_ref()
+                .map(|f| crate::dynamics::inverse_rotate(&f.world));
             let Some(root) = self.actors.get(id).map(|actor| {
                 actor.handler_made.unwrap_or_else(|| {
                     actor
@@ -234,6 +324,37 @@ impl World {
                     Some(skeleton) => skeleton.render_world(mesh.node as usize),
                     None => root,
                 };
+                if mesh.flags & 0x400 != 0 {
+                    mesh.culled = false;
+                    continue;
+                }
+                let alternate = slot.is_some() || mesh.camera_bound;
+                let (planes, view) = if alternate {
+                    let Some(camera) = holder.as_ref() else {
+                        mesh.culled = true;
+                        continue;
+                    };
+                    (&camera.planes, Some(&camera.view))
+                } else {
+                    (planes, main_view.as_ref())
+                };
+                if mesh.flags & 2 != 0
+                    && let Some(view) = view
+                {
+                    let parent = mesh
+                        .facing_parent
+                        .filter(|_| mesh.flags & 0x4000 != 0)
+                        .and_then(|n| skeleton.as_mut().map(|s| s.render_world(n as usize)));
+                    if crate::particles::clip_out::facing_coefficient(
+                        view,
+                        parent.as_ref().unwrap_or(&world),
+                    )
+                    .is_some_and(|v| v > 0.)
+                    {
+                        mesh.culled = true;
+                        continue;
+                    }
+                }
                 let tested = lycoris_core::frustum::world_sphere(&world, mesh.centre, mesh.radius)
                     .and_then(|(centre, radius)| {
                         Ok((centre, radius, planes.classify_sphere(centre, radius)?))
@@ -241,7 +362,7 @@ impl World {
                 // A transient nonfinite matrix keeps the last answer.
                 if let Ok((centre, radius, class)) = tested {
                     mesh.culled = class == SphereFrustumClass::Outside;
-                    if !mesh.culled {
+                    if !mesh.culled && !alternate {
                         kept.push(super::occlusion::KeptSphere {
                             actor: id,
                             mesh: index,

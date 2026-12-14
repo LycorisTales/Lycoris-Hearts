@@ -754,7 +754,8 @@ impl super::World {
                 };
                 // Frustum and occlusion culling set the culled bit (0x10).
                 if culling.is_some_and(|culling| {
-                    culling.culled(&world, mesh.authored_centre, mesh.authored_radius)
+                    culling.faces_away(&mesh.facing, &world, |n| animated_world(n, mesh.tree))
+                        || culling.culled(&world, mesh.authored_centre, mesh.authored_radius)
                 }) {
                     continue;
                 }

@@ -152,6 +152,7 @@ pub struct DepthWave {
 /// One drawn mesh node.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DepthMesh {
+    pub facing: crate::clip_out_model::FacingGate,
     /// The FSS tree's index among the package's trees.
     pub tree: u32,
     /// The FSS tree segment's package offset (`ColourObjectId::tree_offset`).
@@ -603,6 +604,7 @@ impl DepthModel {
         };
         let (centre, radius) = bounding_sphere(&positions);
         Ok(Some(DepthMesh {
+            facing: crate::clip_out_model::FacingGate::new(tree, parents, index, inherit),
             tree: tree_index,
             tree_offset,
             local: u32::try_from(index).map_err(io::Error::other)?,

@@ -18,6 +18,7 @@ fn listed(world: &mut World, number: u32, armed: bool) -> io::Result<ActorId> {
         centre: [0.0; 3],
         radius: 1.0,
         culled: true,
+        ..Default::default()
     };
     entry.clip_out_list = Some(ClipOutList {
         meshes: vec![mesh, ClipOutMesh { node: 1, ..mesh }],
@@ -106,6 +107,7 @@ impl EventAssets for OneMeshModel {
                     node: 1,
                     centre: [0.0; 3],
                     radius: 1.0,
+                    ..Default::default()
                 }],
             },
         )))
@@ -212,6 +214,14 @@ fn the_planes_span_what_the_window_shows() -> io::Result<()> {
     assert_eq!(class(&world, beside)?, SphereFrustumClass::Outside);
     assert_ne!(class(&world, above)?, SphereFrustumClass::Outside);
 
+    let camera = world.object_camera(&mut NoAssets, None)?.unwrap();
+    for (z, outside) in [(-230., true), (-210., false), (1470., false), (1490., true)] {
+        assert_eq!(
+            camera.planes.classify_sphere([0., 0., z], 1.)? == SphereFrustumClass::Outside,
+            outside
+        );
+    }
+    assert!(world.object_camera(&mut NoAssets, Some(0))?.is_none());
     // A window never shows less than the native 4:3 one.
     world.set_view_extent([0.5, f32::NAN]);
     assert_eq!(world.view_extent(), [1.0; 2]);

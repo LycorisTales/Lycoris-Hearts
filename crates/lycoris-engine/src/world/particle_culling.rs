@@ -2,8 +2,8 @@
 //! emitter read on the next Run, from the engine's own sphere
 //! ([`crate::particles::clip_out`]). With no main camera every bit stays.
 //! Draw flags `& 0x49` skip the engine with its bit kept. An engine with a
-//! specified camera (FSS node `+0x8C` bit 0, or a talk bust-up's) counts as
-//! in view, as the character clip-out does. FSS node `+0x1C` bit 0 → 0x2 is
+//! specified camera (FSS node `+0x8C` bit 0, or a talk bust-up's) uses that view
+//! for facing and sphere tests and skips the main camera's box and occlusion. FSS node `+0x1C` bit 0 → 0x2 is
 //! the facing gate, tested before the sphere against the main camera's view,
 //! on the engine's own matrix or with 0x4000 (node bit 15) the parent's.
 //! Facing away keeps the bit; with 0x800 a facing engine fades itself first.
@@ -18,12 +18,22 @@ use lycoris_formats::ssf::OBJECT_FACING_GATE;
 impl World {
     /// Called from the clip-out phase with the main camera's frustum (`None`
     /// when this Run produced no camera frame).
-    pub(super) fn cull_particle_engines(&mut self, planes: Option<&FrustumPlanes>) {
+    pub(super) fn cull_particle_engines(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        planes: Option<&FrustumPlanes>,
+    ) -> std::io::Result<()> {
         let Some(planes) = planes else {
-            return;
+            return Ok(());
         };
         self.resolve_particle_texture_radii();
         let held = self.specified_camera_engines();
+        let mut cameras = std::collections::BTreeMap::new();
+        for &(_, slot) in &held {
+            if let std::collections::btree_map::Entry::Vacant(entry) = cameras.entry(slot) {
+                entry.insert(self.object_camera(assets, slot)?);
+            }
+        }
         // The planes' own camera.
         let view = self
             .camera_system
@@ -34,13 +44,23 @@ impl World {
             if engine.draw_flags & 0x49 != 0 {
                 continue;
             }
-            if held.contains(&index) {
+            if engine.draw_flags & 0x400 != 0 {
                 engine.clip_out.culled = false;
                 continue;
             }
+            let holder = held.iter().find(|(engine, _)| *engine == index);
+            let (planes, view) = if let Some((_, slot)) = holder {
+                let Some(camera) = cameras[slot].as_ref() else {
+                    engine.clip_out.culled = true;
+                    continue;
+                };
+                (&camera.planes, Some(&camera.view))
+            } else {
+                (planes, view.as_ref())
+            };
             // A transient nonfinite matrix keeps the last answer.
             if engine.draw_flags & OBJECT_FACING_GATE != 0
-                && let Some(view) = view.as_ref()
+                && let Some(view) = view
             {
                 match engine
                     .clip_out
@@ -54,32 +74,41 @@ impl World {
                     None => continue,
                 }
             }
-            if let Ok(class) = engine.clip_out.classify(&engine.matrix, planes) {
+            let decision = if holder.is_some() {
+                planes.classify_sphere(
+                    engine.clip_out.world_centre(&engine.matrix),
+                    engine.clip_out.radius,
+                )
+            } else {
+                engine.clip_out.classify(&engine.matrix, planes)
+            };
+            if let Ok(class) = decision {
                 engine.clip_out.culled = class == SphereFrustumClass::Outside;
             }
         }
+        Ok(())
     }
 
     /// Engines that hold a specified camera.
-    pub(super) fn specified_camera_engines(&self) -> Vec<usize> {
+    pub(super) fn specified_camera_engines(&self) -> Vec<(usize, Option<u8>)> {
         let mut held = Vec::new();
         for owner in &self.actor_particle_owners {
             let Some(pack) = owner.pack.as_ref() else {
                 continue;
             };
-            let forced = self
+            let camera = self
                 .actors
                 .get(owner.actor)
-                .is_some_and(|actor| actor.specified_camera.is_some());
+                .and_then(|actor| actor.specified_camera);
             for (node, &emitter) in pack.tree.iter().zip(&owner.emitters) {
                 // A together emitter's engine never gets the camera.
-                if node.parameters.together || !(forced || node.specified_camera) {
+                if node.parameters.together || !(camera.is_some() || node.specified_camera) {
                     continue;
                 }
                 if let Some(entry) = self.particles.emitters.get(emitter)
                     && entry.engine != NO_ENGINE
                 {
-                    held.push(entry.engine);
+                    held.push((entry.engine, camera));
                 }
             }
         }

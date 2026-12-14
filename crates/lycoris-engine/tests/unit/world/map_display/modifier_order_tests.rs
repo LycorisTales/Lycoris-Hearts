@@ -24,6 +24,7 @@ fn dropping_wave() -> Arc<WaveLayout> {
             category: 0,
             node_type: 1,
             instanced: false,
+            facing: Default::default(),
             sphere: ([0.0; 3], 1.0),
             static_world: None,
             root: None,

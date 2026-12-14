@@ -249,7 +249,7 @@ fn rows(matrix: &Matrix) -> Matrix {
 /// The facing coefficient as `lycoris_assets::camera::facing_coefficient`
 /// computes it: the cosine between the object's origin and its local +Z,
 /// both in view space. Copied for the same reason as [`facing_view`].
-fn facing_coefficient(view: &Matrix, world: &Matrix) -> Option<f32> {
+pub(crate) fn facing_coefficient(view: &Matrix, world: &Matrix) -> Option<f32> {
     if !view
         .iter()
         .flatten()

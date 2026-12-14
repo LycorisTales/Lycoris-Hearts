@@ -53,6 +53,8 @@ pub struct WaveOwner {
     /// The mesh object's sphere, as the view frustum cull tests it.
     #[serde(default)]
     pub sphere: ([f32; 3], f32),
+    #[serde(default)]
+    pub facing: crate::clip_out_model::FacingGate,
     /// The mesh's matrix with the authored channels and no Root shift.
     #[serde(default)]
     pub static_world: Option<crate::dynamics::Matrix>,
@@ -153,6 +155,15 @@ impl WaveLayout {
                     node_type: place.node_type,
                     instanced: place.instanced,
                     sphere: place.sphere,
+                    facing: crate::clip_out_model::FacingGate::new(
+                        &tree,
+                        parents.unwrap_or_default(),
+                        parent,
+                        !tree
+                            .commands
+                            .iter()
+                            .any(|cmd| cmd.opcode == 4 && cmd.payload.get(0x1d) == Some(&1)),
+                    ),
                     static_world: place.static_world,
                     root: place.root,
                 });

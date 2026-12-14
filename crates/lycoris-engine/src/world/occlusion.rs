@@ -52,6 +52,23 @@ pub(super) struct ObjectCulling {
 }
 
 impl ObjectCulling {
+    pub(super) fn faces_away(
+        &self,
+        gate: &crate::clip_out_model::FacingGate,
+        world: &Matrix,
+        animated: impl FnOnce(u32) -> Option<Matrix>,
+    ) -> bool {
+        if !gate.enabled {
+            return false;
+        }
+        let parent = gate.parent.and_then(animated).or(gate.parent_world);
+        crate::particles::clip_out::facing_coefficient(
+            &self.camera.view,
+            parent.as_ref().unwrap_or(world),
+        )
+        .is_some_and(|v| v > 0.)
+    }
+
     /// View-frustum culling of the authored sphere through the object's
     /// world, then occlusion culling for a sphere the frustum kept. None: the
     /// sphere's arithmetic failed.
@@ -174,7 +191,9 @@ impl World {
             .iter()
             .enumerate()
             .filter(|(index, engine)| {
-                engine.draw_flags & 0x49 == 0 && !engine.clip_out.culled && !held.contains(index)
+                engine.draw_flags & 0x449 == 0
+                    && !engine.clip_out.culled
+                    && !held.iter().any(|(i, _)| i == index)
             })
             .filter_map(|(index, engine)| {
                 let centre = engine.clip_out.world_centre(&engine.matrix);
@@ -382,6 +401,15 @@ impl World {
                     world
                 }
             };
+            if culling.faces_away(&owner.facing, &world, |i| {
+                animated
+                    .as_ref()
+                    .filter(|_| owner.tree == 0)
+                    .and_then(|w| w.get(i as usize).copied().flatten())
+            }) {
+                culled[index] = true;
+                continue;
+            }
             let (centre, radius) = owner.sphere;
             if let Some(bit) = culling.classify(&world, centre, radius) {
                 culled[index] = bit;
