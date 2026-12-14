@@ -27,7 +27,11 @@ impl World {
                 )
                 .map_err(|error| io::Error::other(error.to_string()))?;
         }
-        self.audio.prepared_map_bank = None;
+        // Block new playback immediately. Already admitted requests still
+        // need the resident source when the audio service drains its queue.
+        if let Some(bank) = self.audio.prepared_map_bank.as_mut() {
+            bank.sequence_count = Some(0);
+        }
         Ok(())
     }
 

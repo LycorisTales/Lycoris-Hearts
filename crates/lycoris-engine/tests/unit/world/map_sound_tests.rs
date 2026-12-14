@@ -135,3 +135,18 @@ fn map_count_and_dc_publish_before_a_same_run_room_wait() {
     }
     assert_eq!(world.audio, restored.audio);
 }
+
+#[test]
+fn detaching_disables_new_sequences_but_keeps_the_queued_sound_source() {
+    let mut world = world();
+    world
+        .attach_map_sound_bank(&mut Assets(Some(member(1))), 7, true)
+        .unwrap();
+    let bank = world.audio.pending_map_bank.take().unwrap();
+    world.audio.prepared_map_bank = Some(bank);
+    world.stop_map_sound_bank().unwrap();
+    let detached = world.audio.prepared_map_bank.unwrap();
+    assert_eq!(detached.sequence_count, Some(0));
+    assert_eq!(detached.request, bank.request);
+    assert_eq!(detached.content_digest, bank.content_digest);
+}
