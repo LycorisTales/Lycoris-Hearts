@@ -485,10 +485,16 @@ impl CharacterFiles {
         ReleaseResult::Removed
     }
 
-    /// Script release selector zero scans the append-ordered list.
+    /// Action selector zero scans the append-ordered list. Algorithm lists always match exactly.
     /// Removing a row advances to its successor before the loop increment,
     /// so the immediate successor is skipped.
     pub fn release_selection(&mut self, selection: CharacterFileKey, mut amount: u32) {
+        if selection.kind == ALGORITHM_KIND {
+            if let Some(serial) = self.incarnation(selection) {
+                self.release_amount(selection, serial, amount);
+            }
+            return;
+        }
         let mut order: Vec<_> = self
             .nodes
             .iter()

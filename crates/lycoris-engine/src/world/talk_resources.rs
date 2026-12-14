@@ -85,6 +85,8 @@ pub struct TalkResources {
     slots: [Option<Slot>; SLOT_COUNT],
     active_window: Option<u8>,
     next_ticket: u64,
+    #[serde(default)]
+    source_keys: [Option<u64>; SLOT_COUNT],
 }
 
 impl Default for TalkResources {
@@ -93,6 +95,7 @@ impl Default for TalkResources {
             slots: std::array::from_fn(|_| None),
             active_window: None,
             next_ticket: 1,
+            source_keys: [None; SLOT_COUNT],
         }
     }
 }
@@ -182,12 +185,26 @@ impl TalkResources {
         if usize::from(index) >= SLOT_COUNT {
             return None;
         }
-        // Content, not allocation: a loaded snapshot holds its own copy of a
-        // file the provider hands out again as a fresh allocation.
+        self.attach_source(index, identity, bytes, None)
+    }
+
+    pub(super) fn attach_source(
+        &mut self,
+        index: u8,
+        identity: u32,
+        bytes: Arc<[u8]>,
+        key: Option<u64>,
+    ) -> Option<Release> {
+        if usize::from(index) >= SLOT_COUNT {
+            return None;
+        }
+        // Restoring a snapshot may reallocate a resource. Only its owning
+        // file and member can establish equivalence across allocations.
         if matches!(self.slot(index), Some(Slot {
+            source: SlotSource::Attached { identity: previous },
             phase: SlotPhase::Ready { bytes: old_bytes, .. },
-            ..
-        }) if *old_bytes == bytes)
+        }) if *previous == identity && self.source_keys[usize::from(index)] == key &&
+            (Arc::ptr_eq(old_bytes,&bytes) || (key.is_some() && *old_bytes == bytes)))
         {
             return Some(Release {
                 had_file: false,
@@ -198,6 +215,7 @@ impl TalkResources {
             return None;
         }
         let released = self.release(index);
+        self.source_keys[usize::from(index)] = key;
         self.slots[usize::from(index)] = Some(Slot {
             source: SlotSource::Attached { identity },
             phase: ready_phase(bytes),
@@ -224,6 +242,7 @@ impl TalkResources {
                 closed_window: false,
             };
         };
+        self.source_keys[usize::from(index)] = None;
         let had_file = slot.take().is_some();
         let closed_window = self.active_window == Some(index);
         if closed_window {
@@ -384,5 +403,24 @@ fn ready_phase(bytes: Arc<[u8]>) -> SlotPhase {
     SlotPhase::Ready {
         bytes,
         digest: hasher.finish(),
+    }
+}
+
+#[cfg(test)]
+mod binding_tests {
+    use super::*;
+    #[test]
+    fn equal_bytes_do_not_transfer_a_live_window_to_a_different_owner() {
+        let mut files = TalkResources::default();
+        let data = || Arc::<[u8]>::from(vec![1, 2, 3]);
+        files.attach_source(2, 7, data(), Some(1)).unwrap();
+        assert!(files.open_window(2));
+        assert!(files.attach_source(2, 7, data(), Some(1)).is_some());
+        assert!(files.attach_source(2, 7, data(), Some(2)).is_none());
+        assert!(files.attach_source(2, 8, data(), Some(1)).is_none());
+        files.close_window();
+        assert!(files.attach_source(2, 8, data(), Some(1)).unwrap().had_file);
+        assert!(files.release_script(7).is_none());
+        assert!(files.release_script(8).unwrap().had_file);
     }
 }

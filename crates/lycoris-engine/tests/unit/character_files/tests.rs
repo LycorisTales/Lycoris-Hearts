@@ -81,3 +81,16 @@ fn failed_slz_decode_removes_node_without_reusing_incarnation() {
         Some(incarnation)
     );
 }
+
+#[test]
+fn algorithm_release_zero_matches_only_list_zero() {
+    let mut files = CharacterFiles::default();
+    for list in 0..4 {
+        files.load(CharacterFileKey::algorithm(7, list), Some(span()), None);
+    }
+    files.release_selection(CharacterFileKey::algorithm(7, 0), 1);
+    assert!(!files.contains(CharacterFileKey::algorithm(7, 0)));
+    for list in 1..4 {
+        assert!(files.contains(CharacterFileKey::algorithm(7, list)));
+    }
+}

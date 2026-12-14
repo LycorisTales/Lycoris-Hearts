@@ -11691,6 +11691,31 @@ impl World {
         );
     }
 
+    fn bind_talk_source(
+        &mut self,
+        slot: u8,
+        identity: u32,
+        character: (u16, u16),
+        bytes: Arc<[u8]>,
+    ) -> Option<talk_resources::Release> {
+        let key = match slot {
+            0 => self
+                .actors
+                .find(character.0.into(), character.1.into())
+                .and_then(|id| {
+                    self.action_bindings
+                        .get(&id)
+                        .and_then(|binding| self.character_files.incarnation(binding.key))
+                        .or_else(|| self.actors.get(id)?.action.map(u64::from))
+                }),
+            2 => self.event_file.map(|file| file as u64),
+            3 => self.map.data_resource().map(|r| r.serial),
+            _ => None,
+        };
+        self.talk_resources
+            .attach_source(slot, identity, bytes, key)
+    }
+
     fn resolve_message_asset(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -11849,10 +11874,10 @@ impl World {
                             crate::message::AttachMode::None => unreachable!(),
                         };
                         if self
-                            .talk_resources
-                            .attach_ready(
+                            .bind_talk_source(
                                 request.attach_mode.file_slot() as u8,
                                 identity,
+                                character,
                                 bytes.clone(),
                             )
                             .is_none()
@@ -12426,8 +12451,7 @@ impl World {
             if let Some(bytes) = action_bytes {
                 let identity = u32::from(defaults.character);
                 if self
-                    .talk_resources
-                    .attach_ready(0, identity, bytes)
+                    .bind_talk_source(0, identity, (defaults.character, defaults.variant), bytes)
                     .is_none()
                     && self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
                 {
@@ -12622,8 +12646,7 @@ impl World {
         };
         self.sync_talk_window_owner();
         if self
-            .talk_resources
-            .attach_ready(kind, identity, bytes)
+            .bind_talk_source(kind, identity, character, bytes)
             .is_some()
         {
             return Ok(Some(kind));
