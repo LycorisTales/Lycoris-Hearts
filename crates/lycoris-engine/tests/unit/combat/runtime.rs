@@ -227,7 +227,12 @@ impl BattleLifecycleHost for Host {
                     .attach_status = 3;
                 Ok(BattleReply::Done)
             }
-            BattleEffect::AttachCharacterSecond(id) => {
+            BattleEffect::AttachCharacterSecond {
+                character: id,
+                ambush,
+            } => {
+                // This host always accepts negation.
+                assert!(!*ambush);
                 self.evidence
                     .characters
                     .as_mut()

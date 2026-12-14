@@ -3081,6 +3081,7 @@ impl World {
         assets: &mut dyn EventAssets,
         mut interpreter: Option<&mut Interpreter>,
         id: ActorId,
+        ambush: bool,
     ) -> io::Result<()> {
         if self.battle.plugins[&id].loader_status == 3 {
             self.battle_loader_action_run(assets, interpreter.as_deref_mut(), id)?;
@@ -3104,11 +3105,6 @@ impl World {
                 {
                     ailment = value;
                 }
-                let ambush = self
-                    .battle
-                    .runtime
-                    .as_ref()
-                    .is_some_and(|runtime| runtime.settings().flags & 1 != 0);
                 if snapshot.team == 0 && ambush && self.battle_can_ever_inflict_ailment(id, 2)? {
                     ailment = 2;
                 }
@@ -3626,7 +3622,17 @@ impl World {
             let status = self.battle_update_attach_status(id)?;
             if status == 2 {
                 if self.battle_attach_character(assets, interpreter.as_deref_mut(), id)? >= 0 {
-                    self.battle_attach_character_second(assets, interpreter.as_deref_mut(), id)?;
+                    let ambush = self
+                        .battle
+                        .runtime
+                        .as_ref()
+                        .is_some_and(|r| r.settings().flags & 1 != 0);
+                    self.battle_attach_character_second(
+                        assets,
+                        interpreter.as_deref_mut(),
+                        id,
+                        ambush,
+                    )?;
                     self.battle
                         .plugins
                         .get_mut(&id)
@@ -5288,9 +5294,9 @@ impl World {
                 }
                 BattleReply::Done
             }
-            E::AttachCharacterSecond(character) => {
+            E::AttachCharacterSecond { character, ambush } => {
                 if let Some(id) = self.battle.identity(character) {
-                    self.battle_attach_character_second(assets, interpreter, id)?;
+                    self.battle_attach_character_second(assets, interpreter, id, ambush)?;
                 }
                 BattleReply::Done
             }

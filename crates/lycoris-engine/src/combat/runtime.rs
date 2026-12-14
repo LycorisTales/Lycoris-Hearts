@@ -238,7 +238,11 @@ pub enum BattleEffect {
     /// Reply must be Integer(the active loader animation type).
     ReadAnimationType(BattleId),
     AttachCharacter(BattleId),
-    AttachCharacterSecond(BattleId),
+    /// Capture the flag after the negation roll, before host callbacks.
+    AttachCharacterSecond {
+        character: BattleId,
+        ambush: bool,
+    },
     /// Reply must be Boolean(the unsigned Random(100) < summed revision roll).
     RollAmbushNegation,
     SetScriptSubject {
@@ -1453,7 +1457,14 @@ impl BattleRuntime {
                     .iter()
                     .filter(|c| c.team == 0 && !c.order_not_attached)
                 {
-                    emit(host, out, E::AttachCharacterSecond(character.id))?;
+                    emit(
+                        host,
+                        out,
+                        E::AttachCharacterSecond {
+                            character: character.id,
+                            ambush: self.setup.settings.flags & 1 != 0,
+                        },
+                    )?;
                 }
                 self.phase = P::AttachPartyWait;
             }
@@ -1631,7 +1642,14 @@ impl BattleRuntime {
                     .iter()
                     .filter(|c| c.team != 0 && !c.order_not_attached)
                 {
-                    emit(host, out, E::AttachCharacterSecond(character.id))?;
+                    emit(
+                        host,
+                        out,
+                        E::AttachCharacterSecond {
+                            character: character.id,
+                            ambush: self.setup.settings.flags & 1 != 0,
+                        },
+                    )?;
                 }
                 emit(host, out, E::MakeTacticsAttackParameters)?;
                 emit(host, out, E::MakeItemAttackParameters)?;
