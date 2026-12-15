@@ -997,24 +997,10 @@ pub fn prepare_pack(pack: &MapParticlePack) -> io::Result<PackDraw> {
 
 const BLEND_INDEX: usize = 0x2f;
 
-const ALPHA_TABLE: [u32; 11] = [
-    0x0000_0000, // Cs                — opaque, no blend
-    0x0000_0148, // Cs*As + Cd        — additive
-    0x0000_0044, // (Cs-Cd)*As + Cd   — alpha
-    0x0000_0142, // -Cs*As + Cd       — subtractive
-    0x0000_0049, // Cd*As + Cd
-    0x0000_0046, // Cd*(1-As)
-    0x0000_0009, // Cd*As + Cs
-    0x0000_0006, // -Cd*As + Cs
-    0x0000_0054, // (Cs-Cd)*Ad + Cd
-    0x0000_0058, // Cs*Ad + Cd
-    0x0000_0052, // -Cs*Ad + Cd
-];
-
-/// Map a blend index to its equation. Indices 4..10 have no BlendMode representation and return
-/// explicit errors.
+/// Particle and polygon overrides use the same eleven-entry table.
+/// Modes without a supported scene equation still return an error.
 pub fn blend_mode(index: u8) -> io::Result<BlendMode> {
-    let raw = ALPHA_TABLE
+    let raw = crate::blend::TRANSPARENT_ALPHA_TABLE
         .get(usize::from(index))
         .copied()
         .ok_or_else(|| {

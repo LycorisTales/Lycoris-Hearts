@@ -230,7 +230,8 @@ fn one_draw_per_engine_and_none_for_a_together_emitter() -> io::Result<()> {
     assert_eq!(particle_draw::blend_mode(1)?, BlendMode::Add);
     assert_eq!(particle_draw::blend_mode(2)?, BlendMode::Alpha);
     assert_eq!(particle_draw::blend_mode(3)?, BlendMode::Subtract);
-    for unnamed in [4u8, 5, 6, 7, 8, 9, 10, 11] {
+    assert_eq!(particle_draw::blend_mode(4)?, BlendMode::DestinationAdd);
+    for unnamed in [5u8, 6, 7, 8, 9, 10, 11] {
         assert!(particle_draw::blend_mode(unnamed).is_err(), "{unnamed}");
     }
     Ok(())
