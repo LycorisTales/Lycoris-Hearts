@@ -470,7 +470,9 @@ fn hardware_blend_output(input: VertexOutput, source: vec4<f32>) -> SceneOutput 
     // Source alpha is the RGB coefficient, independent of the stored byte.
     let source_alpha = source.a / GS_ONE;
     var out_rgb = source.rgb / GS_MAX;
-    if (input.flags & FLAG_PREMULTIPLY) != 0u {
+    if (input.flags & FLAG_DESTINATION_ADD) != 0u {
+        out_rgb = vec3<f32>(source_alpha);
+    } else if (input.flags & FLAG_PREMULTIPLY) != 0u {
         if (input.flags & FLAG_GS_ADD_TRUNCATE) != 0u {
             // GS Add truncates the integer-byte source contribution before
             // fixed-function ONE+ONE adds the destination.

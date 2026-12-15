@@ -219,7 +219,7 @@ impl LayoutProbe {
 fn pipeline_keys() -> impl Iterator<Item = PipelineKey> {
     BlendMode::ALL
         .into_iter()
-        .filter(|blend| *blend != BlendMode::DestinationAdd)
+        .filter(|blend| *blend != BlendMode::DestinationAdd || fast_alpha())
         .flat_map(|blend| {
             [false, true].into_iter().flat_map(move |depth_write| {
                 [Cull::None, Cull::Back].into_iter().flat_map(move |cull| {
@@ -227,6 +227,8 @@ fn pipeline_keys() -> impl Iterator<Item = PipelineKey> {
                         // Alpha prewarms both its hardware and exact pipelines.
                         let hardware = if blend == BlendMode::Alpha {
                             &[false, true][..]
+                        } else if blend == BlendMode::DestinationAdd {
+                            &[true][..]
                         } else {
                             &[false][..]
                         };
@@ -580,7 +582,7 @@ impl PipelineKey {
     /// The feedback shader reads the equation from each vertex. Both
     /// equations bind the same pipeline, including staged and fetch draws.
     fn variant(self) -> Self {
-        if self.blend == BlendMode::DestinationAdd {
+        if self.blend == BlendMode::DestinationAdd && self.exact_alpha() {
             Self {
                 blend: BlendMode::Alpha,
                 hardware_alpha: false,
@@ -609,7 +611,9 @@ impl PipelineKey {
             },
             textured: item.textured,
             destination_alpha: false,
-            hardware_alpha: item.blend == BlendMode::Alpha && !item.shadow && fast_alpha(),
+            hardware_alpha: matches!(item.blend, BlendMode::Alpha | BlendMode::DestinationAdd)
+                && !item.shadow
+                && fast_alpha(),
         }
     }
 
@@ -647,11 +651,17 @@ impl PipelineKey {
     /// record always reads the destination.
     #[must_use]
     pub fn exact_alpha(self) -> bool {
-        self.blend == BlendMode::DestinationAdd
-            || (self.blend == BlendMode::Alpha && (!self.hardware_alpha || self.destination_alpha))
+        matches!(self.blend, BlendMode::Alpha | BlendMode::DestinationAdd)
+            && (!self.hardware_alpha || self.destination_alpha)
     }
 
     /// Alpha blended in fixed-function hardware.
+    // Normalized blend factors clamp above one. Keep destination addition
+    // on feedback when a changing texture or vertex leaves its peak unknown.
+    fn needs_alpha_feedback(self, peak: Option<u32>) -> bool {
+        peak.map_or(self.blend == BlendMode::DestinationAdd, |value| value > 128)
+    }
+
     fn hardware_alpha_blend(self) -> bool {
         self.blend == BlendMode::Alpha && !self.exact_alpha()
     }
@@ -665,6 +675,18 @@ impl PipelineKey {
         };
         if self.blend == BlendMode::Opaque || self.exact_alpha() {
             return None;
+        }
+        // The shader supplies As/128 in RGB. Multiplication by the destination
+        // leaves the source alpha channel free for the framebuffer byte.
+        if self.blend == BlendMode::DestinationAdd {
+            return Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Dst,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent::REPLACE,
+            });
         }
         // The second source carries the coefficient, so the record still
         // writes its own alpha byte.
@@ -3796,9 +3818,11 @@ impl ScenePass {
             .iter()
             .enumerate()
             .filter(|(index, item)| {
-                item.key.hardware_alpha_blend()
+                item.key.hardware_alpha
                     && !item.shadow
-                    && self.alpha_known_to_pass_one(*index, item, &peaks)
+                    && item
+                        .key
+                        .needs_alpha_feedback(self.alpha_peak(*index, item, &peaks))
             })
             .map(|(index, _)| index)
             .collect();
@@ -3806,8 +3830,9 @@ impl ScenePass {
         for index in exact {
             let key = &mut self.items[index].key;
             key.hardware_alpha = false;
-            if !self.pipelines.contains_key(key) && !missing.contains(key) {
-                missing.push(*key);
+            let key = key.variant();
+            if !self.pipelines.contains_key(&key) && !missing.contains(&key) {
+                missing.push(key);
             }
         }
         for key in missing {
@@ -3823,15 +3848,13 @@ impl ScenePass {
         self.build_missing_alpha_stage_pipelines(device);
     }
 
-    /// Whether `item`'s texel alpha times its vertex alpha is known to pass
-    /// 128. Unread or Fresnel-rewritten vertices, and textures whose texels
-    /// can change or were not measured, are not known to.
-    fn alpha_known_to_pass_one(
+    /// Maximum modulated alpha for measured, fixed inputs.
+    fn alpha_peak(
         &self,
         index: usize,
         item: &SceneItem,
         peaks: &BTreeMap<usize, u8>,
-    ) -> bool {
+    ) -> Option<u32> {
         let (bytes, local) = if index >= self.particle_offset.item_base {
             (
                 self.particles.vertex_bytes.as_slice(),
@@ -3839,20 +3862,13 @@ impl ScenePass {
                     .checked_sub(self.particle_offset.vertex_base),
             )
         } else {
-            let Some(package) = self
+            let package = self
                 .offsets
                 .partition_point(|offset| offset.item_base <= index)
-                .checked_sub(1)
-            else {
-                return false;
-            };
-            let (Some(build), Some(offset)) = (self.builds.get(package), self.offsets.get(package))
-            else {
-                return false;
-            };
-            let Some(local) = item.vertex_base.checked_sub(offset.vertex_base) else {
-                return false;
-            };
+                .checked_sub(1)?;
+            let build = self.builds.get(package)?;
+            let offset = self.offsets.get(package)?;
+            let local = item.vertex_base.checked_sub(offset.vertex_base)?;
             // Fresnel rewrites these vertices' alpha each picture.
             let end = local.saturating_add(item.vertex_count);
             if build.reflect_records.iter().any(|record| {
@@ -3860,41 +3876,31 @@ impl ScenePass {
                     && record.vertex_base < end
                     && local < record.vertex_base + record.positions.len()
             }) {
-                return false;
+                return None;
             }
             (build.vertex_bytes.as_slice(), Some(local))
         };
-        let Some(local) = local else {
-            return false;
-        };
+        let local = local?;
         let stride = VERTEX_STRIDE as usize;
-        let Some(range) = local
+        let range = local
             .checked_mul(stride)
             .zip(
                 local
                     .checked_add(item.vertex_count)
                     .and_then(|end| end.checked_mul(stride)),
             )
-            .and_then(|(start, end)| bytes.get(start..end))
-        else {
-            return false;
-        };
-        let Some(vertex) = range
+            .and_then(|(start, end)| bytes.get(start..end))?;
+        let vertex = range
             .chunks_exact(stride)
             .map(|vertex| vertex[COLOUR_LANE_OFFSET + 3])
-            .max()
-        else {
-            return false;
-        };
+            .max()?;
         let peak = if item.key.textured {
-            let Some(&texel) = peaks.get(&item.material) else {
-                return false;
-            };
+            let texel = *peaks.get(&item.material)?;
             u32::from(texel) * u32::from(vertex) >> 7
         } else {
             u32::from(vertex)
         };
-        peak > 128
+        Some(peak)
     }
 
     /// The stage pipelines of every Alpha key [`Self::pipelines`] holds that

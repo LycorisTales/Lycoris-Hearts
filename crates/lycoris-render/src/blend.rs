@@ -119,7 +119,7 @@ pub fn transparent_override(mode: u8, slot_blends_already: bool) -> io::Result<O
 
 pub const COLOUR_RATE_TRANSPARENT_MODE: u8 = 2;
 
-/// Supported blend equations. DestinationAdd requires scene feedback.
+/// Supported blend equations. DestinationAdd scales the destination colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BlendMode {

@@ -2293,9 +2293,41 @@ fn waiting_draws_need_footprints_apart_from_the_alpha_layers() {
 }
 
 #[test]
+fn destination_add_keeps_feedback_for_unknown_or_over_range_coefficients() {
+    let mut source = item();
+    source.blend = BlendMode::DestinationAdd;
+    let key = PipelineKey {
+        hardware_alpha: true,
+        ..PipelineKey::from_item(&source, BackfacePolicy::default())
+    };
+    assert!(!key.needs_alpha_feedback(Some(128)));
+    assert!(key.needs_alpha_feedback(Some(129)));
+    assert!(key.needs_alpha_feedback(None));
+    let tested = PipelineKey {
+        destination_alpha: true,
+        ..key
+    };
+    assert!(tested.exact_alpha());
+    assert_eq!(tested.variant().blend, BlendMode::Alpha);
+    assert!(tested.blend_state().is_none());
+}
+
+#[test]
 fn feedback_modes_share_variants_but_keep_their_own_vertex_equation() {
     let keys: Vec<_> = pipeline_keys().collect();
-    assert_eq!(keys.len(), 40);
+    assert_eq!(keys.len(), if fast_alpha() { 48 } else { 40 });
+    for key in keys
+        .iter()
+        .filter(|key| key.blend == BlendMode::DestinationAdd)
+    {
+        assert!(!key.exact_alpha());
+        assert_eq!(key.variant(), *key);
+        assert_eq!(key.fragment_entry(), "fs_main");
+        let state = key.blend_state().unwrap();
+        assert_eq!(state.color.src_factor, wgpu::BlendFactor::Dst);
+        assert_eq!(state.color.dst_factor, wgpu::BlendFactor::One);
+        assert_eq!(state.alpha, wgpu::BlendComponent::REPLACE);
+    }
     for alpha in keys.iter().copied().filter(|k| k.exact_alpha()) {
         for destination_alpha in [false, true] {
             let plain = PipelineKey {
