@@ -1447,17 +1447,16 @@ impl Presenter {
     /// A paused restore has only one target packet: do not permanently bake
     /// it before its asynchronous map-name text has arrived.
     fn overlay_dependencies_ready(&self, packet: &FramePacket) -> bool {
-        let Some(plate) = packet
-            .overlay
-            .message
-            .as_ref()
-            .and_then(|message| message.windows.map_name.as_ref())
-        else {
+        let Some(message) = packet.overlay.message.as_ref() else {
             return true;
         };
-        // A talk's name plate draws the speaker's
-        // name or the talk's own packet, never the map's packet.
-        if plate.text.source == lycoris_engine::message::window_camp::MapNameSource::Talk {
+        let Some(plate) = message.windows.map_name.as_ref() else {
+            return true;
+        };
+        // Only older snapshots without an attached title still need a separate read.
+        if plate.text.source == lycoris_engine::message::window_camp::MapNameSource::Talk
+            || message.windows.name_packets[lycoris_engine::message::window::MAP_PLATE].is_some()
+        {
             return true;
         }
         let Some(loader) = self

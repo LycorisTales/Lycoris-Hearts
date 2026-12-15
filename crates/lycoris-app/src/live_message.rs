@@ -2745,6 +2745,7 @@ pub fn name_plates_live(snapshot: &lycoris_engine::message::MessageSnapshot) -> 
 /// glyph sprites and their shadows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct NameTextRamp {
+    record: usize,
     text: u8,
     shadow: u8,
 }
@@ -2944,8 +2945,7 @@ fn compose_name_plates(
 ) -> io::Result<()> {
     use lycoris_engine::message::NameSource;
     let live = (disp.record & 1) as usize;
-    // The talk's own request: the only place a packet's bytes, or a roster
-    // name for a session without personal data, reach this path.
+    // Older snapshots only published the current request.
     let request = snapshot
         .name_window
         .filter(|window| snapshot.window_open() && window.window == 6);
@@ -2966,12 +2966,18 @@ fn compose_name_plates(
         let param = record.text;
         let mut words: Vec<u16> = Vec::new();
         let source = if param.simple {
-            request
-                .filter(|window| {
-                    window.source() == NameSource::RmfPacket
-                        && window.message == param.simple_packet
+            snapshot.windows.name_packets[index]
+                .as_ref()
+                .map(|asset| asset.packet.as_ref())
+                .or_else(|| {
+                    request
+                        .filter(|window| {
+                            window.source() == NameSource::RmfPacket
+                                && window.message == param.simple_packet
+                                && snapshot.file_slot as u16 == param.simple_file
+                        })
+                        .and(plate.simple_packet)
                 })
-                .and(plate.simple_packet)
                 .map(|raw| NameText::Packet(param.simple_packet, raw))
         } else if let Some(name) = param.name {
             words.extend(name.iter().copied().take_while(|word| *word != 0));
@@ -3007,7 +3013,7 @@ fn compose_name_plates(
                     "window 6 record {index} (state {}) names {wanted} and this tick publishes no text for it, so the record is left out",
                     record.state,
                 ),
-                evidence: "the plate's text is either a message or a character's name, both named by the record; a published snapshot carries the personal name words and the live talk's own packet only"
+                evidence: "the plate's text is either a message or a character's name, both named by the record; the saved plate has no matching text resource"
                     .to_owned(),
             });
             continue;
@@ -3081,6 +3087,7 @@ fn compose_name_plates(
             name_ramps.push((
                 pending.len(),
                 NameTextRamp {
+                    record: index,
                     text: record.text_alpha,
                     shadow: record.shadow_alpha,
                 },
@@ -3731,7 +3738,35 @@ pub fn compose_published(
                 ..
             } = item;
             let mut missing = Vec::new();
-            let source_atlases = if index >= message_box_first {
+            let ramp = name_ramps
+                .iter()
+                .find(|(at, _)| *at == index)
+                .map(|(_, ramp)| *ramp);
+            // A departing plate can still reference the preceding file's local font.
+            let own_atlases;
+            let source_atlases = if let Some(ramp) = ramp
+                && let Some(asset) = snapshot.windows.name_packets[ramp.record].as_ref()
+                && page
+                    .revealed_glyphs(revealed)
+                    .any(|glyph| glyph.font_page == 0)
+                && asset.local_tiles.as_deref().map(std::ptr::from_ref)
+                    != plate.local_tiles.map(std::ptr::from_ref)
+            {
+                let (set, images) = build_atlases(
+                    font,
+                    asset.local_tiles.as_deref(),
+                    &page_slots(&page, revealed, bank),
+                    first_key + 0x2000 + ramp.record as u64 * 0x1000,
+                    raster,
+                )?;
+                own_atlases = set;
+                for image in images {
+                    if !out.images.iter().any(|held| held.key == image.key) {
+                        out.images.push(image);
+                    }
+                }
+                &own_atlases
+            } else if index >= message_box_first {
                 &box_atlases
             } else {
                 &atlases
@@ -3745,9 +3780,9 @@ pub fn compose_published(
             )?;
             run.quads = quads.len();
             run.missing = missing.iter().map(|(word, _)| *word).collect();
-            match name_ramps.iter().find(|(at, _)| *at == index) {
-                Some((_, ramp)) => {
-                    push_name_glyph_items(&mut out.items, &quads, priority, *ramp, &mut sequence);
+            match ramp {
+                Some(ramp) => {
+                    push_name_glyph_items(&mut out.items, &quads, priority, ramp, &mut sequence);
                 }
                 None => {
                     push_glyph_items(&mut out.items, &quads, priority, shadow_pass, &mut sequence);
@@ -5730,7 +5765,8 @@ pub fn compose_presented_with_name_asset(
                 // speaker as a character name. Only a script's plate names a
                 // packet of the map's own messages.
                 let talk = plate.text.source == MapNameSource::Talk;
-                let raw = if talk {
+                let retained = snapshot.windows.name_packets[lycoris_engine::message::window::MAP_PLATE].as_ref();
+                let raw = if talk || retained.is_some() {
                     None
                 } else {
                     let name = assets.map_name_packets.as_ref().map(|packets| packets.packet(plate.map, plate.packet)).transpose();
@@ -5742,8 +5778,7 @@ pub fn compose_presented_with_name_asset(
                         }
                     }
                 };
-                // A talk's packet name is the live request's packet, published
-                // only while the talk's name command naming it is current.
+                // Older snapshots can supply the current talk packet.
                 let talk_packet = name_asset.simple_packet.filter(|_| {
                     snapshot.name_window.is_some_and(|window| {
                         window.window == 5 && window.message == plate.text.packet
@@ -5762,16 +5797,19 @@ pub fn compose_presented_with_name_asset(
                             .as_ref()
                             .map(|roster| roster.name(u32::from(plate.text.character)))
                     });
-                // A talk packet name whose request is gone is left out; the
-                // plate itself still draws.
-                let run = if !talk {
+                // A retained title survives both a new request and a closed talk.
+                let run = if let Some(asset) = retained {
+                    Some(MapNameRun::Packet(&asset.packet))
+                } else if !talk {
                     raw.as_ref().map(|raw| MapNameRun::Packet(&raw.packet[..]))
                 } else if plate.text.simple {
                     talk_packet.map(MapNameRun::Packet)
                 } else {
                     roster_name.map(MapNameRun::Words)
                 };
-                let local_tiles = if talk {
+                let local_tiles = if let Some(asset) = retained {
+                    asset.local_tiles.as_deref()
+                } else if talk {
                     name_asset.local_tiles
                 } else {
                     raw.as_ref().and_then(|raw| raw.local_tiles.as_deref())
@@ -5785,8 +5823,8 @@ pub fn compose_presented_with_name_asset(
                 )?;
                 out.item_card_quads += drawn;
                 if let Some(run) = run {
-                    out.item_card_quads += crate::item_window_draw::draw_map_name_run(
-                        &mut out.items, &mut out.images, &assets.font, run, local_tiles, plate,
+                    out.item_card_quads += crate::item_window_draw::draw_map_name_run_with_drops(
+                        &mut out.items, &mut out.images, &assets.font, run, local_tiles, plate, snapshot.windows.map_name_dropped,
                         assets.glyph_raster().as_ref(),
                     )?;
                 }

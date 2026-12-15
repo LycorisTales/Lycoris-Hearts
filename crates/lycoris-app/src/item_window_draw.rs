@@ -1690,6 +1690,19 @@ pub fn draw_map_name_run(
     snapshot: &lycoris_engine::message::window_camp::MapNameSnapshot,
     raster: Option<&crate::live_message::GlyphRaster<'_>>,
 ) -> io::Result<usize> {
+    draw_map_name_run_with_drops(items, images, font, run, local_tiles, snapshot, 0, raster)
+}
+
+pub(crate) fn draw_map_name_run_with_drops(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    font: &Font,
+    run: MapNameRun<'_>,
+    local_tiles: Option<&lycoris_formats::font::TilePage>,
+    snapshot: &lycoris_engine::message::window_camp::MapNameSnapshot,
+    dropped: u32,
+    raster: Option<&crate::live_message::GlyphRaster<'_>>,
+) -> io::Result<usize> {
     use lycoris_engine::message::layout::DrawKind;
     use lycoris_engine::message::window_camp::name_plate as plate;
     let (style, y_offset) = map_name_text_style(font.build());
@@ -1697,7 +1710,7 @@ pub fn draw_map_name_run(
     // The name itself is measured before the anonymous marks replace its
     // sprites; a name with no sprite returns before either.
     let (_, name_width) = map_name_glyph_span(&named);
-    let page = if snapshot.text.anonymous {
+    let mut page = if snapshot.text.anonymous {
         let any = named
             .revealed_glyphs(named.drawn)
             .any(|glyph| glyph.kind == DrawKind::Glyph);
@@ -1709,6 +1722,13 @@ pub fn draw_map_name_run(
         named
     };
 
+    if dropped != 0 {
+        for glyph in page.lines.iter_mut().flat_map(|line| &mut line.glyphs) {
+            if glyph.draw_index < 32 && dropped & (1 << glyph.draw_index) != 0 {
+                glyph.dropped = true;
+            }
+        }
+    }
     let (first, own_width) = map_name_glyph_span(&page);
     let width = if snapshot.text.anonymous {
         name_width

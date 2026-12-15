@@ -258,13 +258,40 @@ fn routed_name_plates_draw_both_records_and_outlive_the_window() -> io::Result<(
         2
     );
 
-    // A script's simple packet is not published to this path.
+    // A retained packet continues to draw after the talk changes or closes.
     let mut packet = record(false);
     packet.text = NameDispParam {
         simple: true,
         simple_packet: 7,
         ..NameDispParam::default()
     };
+    packet.state = 4;
+    let mut switched = routed_snapshot([Some(packet), Some(record(false))]);
+    switched.windows.name_packets[0] = Some(lycoris_engine::message::window::NamePacket {
+        packet: std::sync::Arc::from([2, 0, 0, 0, 0, 0, 0, 0, 0x6c, 0, 0x7d, 0, 0, 0]),
+        local_tiles: None,
+    });
+    for closed in [false, true] {
+        if closed {
+            switched.file_slot = -1;
+            switched.name_window = None;
+        }
+        let out = compose_routed(&switched, &font)?;
+        assert_eq!(
+            out.items
+                .iter()
+                .filter(|item| item.priority == overlay::priority::NAME_PLATE)
+                .count(),
+            2
+        );
+        let counts: Vec<_> = out
+            .runs
+            .iter()
+            .filter(|run| run.priority == NAME_TEXT_PRIORITY)
+            .map(|run| run.total)
+            .collect();
+        assert_eq!(counts, [2, 5]);
+    }
     let out = compose_routed(&routed_snapshot([None, Some(packet)]), &font)?;
     assert!(out.items.is_empty());
     assert!(
