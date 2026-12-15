@@ -44,3 +44,33 @@ fn the_warp_location_code_is_script_global_35() -> io::Result<()> {
     assert_eq!(state.config.warp_location_code(), 2042);
     Ok(())
 }
+
+#[test]
+fn lottery_events_survive_publication_and_reuse_live_writes() -> io::Result<()> {
+    let mut state = PersistentGameState::blank()?;
+    let mut live = state.global_values;
+    live[91] = 4;
+    live[92] = i32::MAX as u32;
+    state.increment_lottery_counters(Some(&mut live), true, false);
+    state.increment_lottery_counters(Some(&mut live), false, true);
+    state.update_script_domains(&state.flags.clone(), live);
+    assert_eq!(&state.config.global_values()[91..93], &[5, i32::MAX as u32]);
+    state.increment_lottery_counters(None, true, false);
+    assert_eq!(state.global_values[91], 6);
+    assert_eq!(state.config.global_values()[91], 6);
+    Ok(())
+}
+
+#[test]
+fn selection_reflects_empty_active_rows_and_clock_keeps_map_byte() -> io::Result<()> {
+    let mut config = ConfigState::cleared()?;
+    config.set_party([1, 62, 215, 230, 9]);
+    config.reflect_party_selection([1, 62, 215, 0, 0]);
+    assert_eq!(config.party_words(), [1, 62, 215, 1 << 16, 9]);
+    config.add_party(3, false);
+    assert_eq!(config.party_words()[3], (1 << 16) | 3);
+    config.set_target_time(0, 1, 77);
+    config.set_clock_target(6, 55);
+    assert_eq!(config.target_time(), [6, 55, 77]);
+    Ok(())
+}

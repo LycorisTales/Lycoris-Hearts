@@ -430,7 +430,7 @@ impl ConfigState {
                     .unwrap_or(0)
             };
             flags &= !1;
-            if character != 0 && character == active {
+            if character == active {
                 flags |= 1;
             }
             self.put_u32(
@@ -464,14 +464,6 @@ impl ConfigState {
         self.put_u32(12, clock.counters[1] as u32);
     }
 
-    pub fn increment_lottery_counters(&mut self, played: bool, won: bool) {
-        for (offset, increment) in [(0x57c, played), (0x580, won)] {
-            if increment {
-                let value = (self.u32(offset) as i32).saturating_add(1);
-                self.put_u32(offset, value as u32);
-            }
-        }
-    }
     pub fn return_location(&self) -> ReturnLocation {
         ReturnLocation {
             map: self.u32(0x7f8),
@@ -511,9 +503,13 @@ impl ConfigState {
     }
 
     pub fn set_target_time(&mut self, hour: u8, minute: u8, transition: u8) {
+        self.set_clock_target(hour, minute);
+        self.bytes[0x84a] = transition;
+    }
+
+    pub(crate) fn set_clock_target(&mut self, hour: u8, minute: u8) {
         self.bytes[0x848] = hour;
         self.bytes[0x849] = minute;
-        self.bytes[0x84a] = transition;
     }
 
     pub fn target_time(&self) -> [u8; 3] {
@@ -669,6 +665,29 @@ impl PersistentGameState {
             config,
             people,
         })
+    }
+
+    /// Window counters alias the script words, including writes earlier in this update.
+    pub(crate) fn increment_lottery_counters(
+        &mut self,
+        mut live: Option<&mut [u32; 256]>,
+        played: bool,
+        won: bool,
+    ) {
+        for (index, increment) in [(91, played), (92, won)] {
+            if !increment {
+                continue;
+            }
+            let old = live
+                .as_ref()
+                .map_or(self.global_values[index], |values| values[index]);
+            let next = (old as i32).saturating_add(1) as u32;
+            if let Some(values) = live.as_deref_mut() {
+                values[index] = next;
+            }
+            self.global_values[index] = next;
+            self.config.put_u32(VALUES_OFFSET + index * 4, next);
+        }
     }
 
     pub fn update_script_domains(&mut self, flags: &EventFlags, values: [u32; 256]) {

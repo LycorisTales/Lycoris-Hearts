@@ -793,6 +793,11 @@ impl super::World {
         let tick = self.tick;
         let load_hold = self.policy.time_transition_frames;
         let armed = TimeTransition::armed(&command, hour, minute, tick, load_hold);
+        if let Some(seed) = &mut self.session_seed {
+            seed.state
+                .config
+                .set_clock_target(armed.target_hour, armed.target_minute);
+        }
 
         match self.map.time_transition.as_mut() {
             Some(existing) => {
@@ -851,6 +856,9 @@ impl super::World {
                     // Field step 2 writes mode 3 into the same request bits
                     // when arming the midnight change.
                     self.application.flags_174 = (self.application.flags_174 & !0x0c) | 0x0c;
+                    if let Some(seed) = &mut self.session_seed {
+                        seed.state.config.set_clock_target(0, 1);
+                    }
                     self.map.time_transition = Some(TimeTransition {
                         mode: 3,
                         target_hour: 0,

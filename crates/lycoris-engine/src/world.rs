@@ -13992,9 +13992,11 @@ impl World {
             && let Some(seed) = self.session_seed.as_mut()
         {
             for effects in lottery_effects {
-                seed.state
-                    .config
-                    .increment_lottery_counters(effects.played, effects.won);
+                seed.state.increment_lottery_counters(
+                    interpreter.as_deref_mut().map(|vm| &mut vm.values.global),
+                    effects.played,
+                    effects.won,
+                );
             }
         }
         if let Some(party) = self.messages.windows.take_party_change() {
