@@ -301,11 +301,11 @@ impl TextPool {
     /// A name plate's text on the pool, for a plate created with `id`:
     /// - id 0: nothing is set.
     /// - simple: the packet message starts with template id `id`; -1 ->
-    ///   `clear`. Its glyphs are not looked up (that packet is not laid here).
+    ///   `clear`. Resolved packets share glyph cells with all other messages.
     /// - character name: character 0 returns; no name words -> `clear`; else
     ///   the words are written with speed 0 and every glyph is looked up at
     ///   once (font page 1); a -1 slot makes no sprites.
-    /// - when no sprite was made, an anonymous plate drops its id (from the
+    /// - when sprites were made, an anonymous plate drops its id (from the
     ///   slots and the cache) and shows three `？`.
     ///
     /// `name` is `None` when the engine does not hold the words (the slot is
@@ -315,6 +315,16 @@ impl TextPool {
         id: u8,
         param: &super::window::NameDispParam,
         question: Option<u16>,
+    ) -> NamePlateText {
+        self.name_plate_page(id, param, question, None)
+    }
+
+    pub fn name_plate_page(
+        &mut self,
+        id: u8,
+        param: &super::window::NameDispParam,
+        question: Option<u16>,
+        page: Option<&super::layout::LaidPage>,
     ) -> NamePlateText {
         let mut answer = NamePlateText::default();
         if id == 0 {
@@ -328,7 +338,35 @@ impl TextPool {
                 return answer;
             }
             answer.slot = slot;
-            made_sprites = true;
+            made_sprites = if let Some(page) = page {
+                let mut count = 0;
+                for glyph in page.lines.iter().flat_map(|line| &line.glyphs) {
+                    if glyph.kind != super::layout::DrawKind::Glyph {
+                        continue;
+                    }
+                    if self.put_glyph(id, glyph_key(glyph.word, glyph.font_page))
+                        == GlyphCell::Dropped
+                    {
+                        if glyph.draw_index < 32 {
+                            answer.dropped |= 1 << glyph.draw_index;
+                        }
+                    } else {
+                        count += 1;
+                    }
+                }
+                // The primitive clears itself if its entire sprite array fills.
+                if count >= 32 {
+                    answer.cleared = true;
+                    return answer;
+                }
+                count != 0
+            } else {
+                self.clear(slot);
+                return NamePlateText {
+                    cleared: true,
+                    ..Default::default()
+                };
+            };
         } else {
             if param.character == 0 {
                 answer.dropped = u32::MAX;

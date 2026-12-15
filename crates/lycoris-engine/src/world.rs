@@ -12618,6 +12618,24 @@ impl World {
                 self.apply_field_item_get_grant()?;
             }
         }
+        if let WindowParam::Name {
+            character,
+            variant,
+            attach_mode,
+            words,
+            ..
+        } = param
+            && self.messages.windows.get(dispatch.window).is_some()
+        {
+            let mode = crate::message::AttachMode::from_bits(attach_mode);
+            let packet = self
+                .resolve_message_asset(assets, mode, origin, (character, variant), words[1] as u16)?
+                .map(|asset| crate::message::window::NamePacket {
+                    packet: asset.packet,
+                    local_tiles: asset.local_tiles,
+                });
+            self.apply_window_text(packet);
+        }
         if let WindowParam::MessageBox(box_param) = &param {
             let box_param = *box_param;
             self.attach_message_box_text(assets, origin, &box_param)?;
@@ -14973,7 +14991,7 @@ impl World {
         // What the window list released from the shared text pool (a message
         // box's Delete, a name plate's Clear) happened inside the list, ahead
         // of the talk's text output below.
-        self.apply_window_text();
+        self.apply_window_text(None);
         // The field camp-style windows' Updates and deletes (their
         // message-object text, inside the same window list).
         self.apply_field_window_text(assets);
@@ -15174,7 +15192,7 @@ impl World {
         // The window text work the talk's messages to the windows made (the
         // name window runs inside the text put, between the talk's own text
         // output calls).
-        self.apply_window_text();
+        self.apply_window_text(None);
 
         // The talk step rebuilt its snapshot after the window list and the
         // bust-ups published theirs, and its callbacks may have sent them
@@ -15196,9 +15214,12 @@ impl World {
 
     /// The windows' work on the shared text pool since the last call, in the
     /// order it was made: their own releases (a message box's Delete), then
-    /// window 6's name plates, Clear's releases and Disp's text sets
-    /// (TextPool::name_plate_text).
-    fn apply_window_text(&mut self) {
+    /// the name plates' releases and new text in windows 5 and 6.
+    fn apply_window_text(&mut self, packet: Option<crate::message::window::NamePacket>) {
+        use crate::message::{
+            MessagePacket,
+            layout::{FixedPitch, GlyphMetrics, PageStyle, SpacingTable},
+        };
         for op in self.messages.windows.take_text_ops() {
             self.talk.runtime.text_pool.apply(op);
         }
@@ -15214,11 +15235,41 @@ impl World {
             .font()
             .and_then(|font| font.glyph_for_shift_jis(0x4881));
         for (record, param, id) in requests {
-            let text = self
-                .talk
-                .runtime
-                .text_pool
-                .name_plate_text(id, &param, question);
+            let source = packet.as_ref().filter(|_| param.simple);
+            let style = PageStyle {
+                speed: 0,
+                ..PageStyle::default()
+            };
+            let page = source.and_then(|source| {
+                let message = match MessagePacket::parse(
+                    usize::from(param.simple_packet),
+                    &source.packet,
+                    style,
+                    talk::MAX_PACKET_TOKENS,
+                ) {
+                    Ok(message) => message,
+                    Err(error) => {
+                        self.note_once(
+                            "session.window.name_packet_invalid",
+                            error.to_string(),
+                            None,
+                        );
+                        return None;
+                    }
+                };
+                let table = self.talk.font().map(SpacingTable::new);
+                let metrics: &dyn GlyphMetrics = match table.as_ref() {
+                    Some(table) => table,
+                    None => &FixedPitch,
+                };
+                Some(message.simple_page_with_style([0, 0], style, metrics))
+            });
+            self.messages.windows.name_packets[record] = source.cloned();
+            let text =
+                self.talk
+                    .runtime
+                    .text_pool
+                    .name_plate_page(id, &param, question, page.as_ref());
             for op in self.messages.windows.set_name_plate_text(
                 record,
                 text.slot,
@@ -15451,6 +15502,15 @@ impl World {
                 self.window_list_changed();
                 if !sent {
                     self.talk.snapshot.name_window = self.talk.runtime.refuse_flipped_name_window();
+                } else {
+                    // Resolve this callback's packet before another speaker replaces it.
+                    let packet = self.talk.message_asset.as_ref().and_then(|asset| {
+                        Some(crate::message::window::NamePacket {
+                            packet: asset.simple_packet(window.message)?.clone(),
+                            local_tiles: asset.local_tiles.clone(),
+                        })
+                    });
+                    self.apply_window_text(packet);
                 }
             }
             // The dialogue's end hides the name plate.

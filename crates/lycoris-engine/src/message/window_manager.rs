@@ -114,6 +114,7 @@ pub struct WindowRuntime {
     /// Text pool releases the message box windows made on deletion that the
     /// world has not applied to the shared text pool yet, oldest first.
     text_ops: Vec<super::text_pool::TextPoolOp>,
+    pub(crate) name_packets: [Option<window::NamePacket>; 3],
     /// Code overlay numbers 0..=5 that are loaded, one bit each. Resident (0)
     /// is always available; the application task owner changes the other
     /// bits at load/release.
@@ -202,6 +203,17 @@ pub struct WindowRuntime {
     /// message ids and slots (`field_text`).
     #[serde(default)]
     pub field_text: field_text::FieldText,
+}
+
+fn release_plate(ops: &mut Vec<super::text_pool::TextPoolOp>, slot: i32, id: u8) {
+    use super::text_pool::TextPoolOp;
+    if slot > 0 {
+        ops.push(TextPoolOp::Clear(slot));
+    }
+    if id != 0 {
+        ops.push(TextPoolOp::ClearById(i32::from(id)));
+        ops.push(TextPoolOp::ClearTextCache(i32::from(id)));
+    }
 }
 
 impl WindowRuntime {
@@ -524,6 +536,15 @@ impl WindowRuntime {
                     _ => None,
                 }),
             name_disp_routed: self.talk_name_routed,
+            name_packets: self.name_packets.clone(),
+            map_name_dropped: self
+                .processes
+                .iter()
+                .find_map(|p| match &p.state {
+                    WindowProcessState::MapName(window) => Some(window.dropped_glyphs),
+                    _ => None,
+                })
+                .unwrap_or(0),
             field_text: self.field_text.snapshot(),
             party_sort_type: self
                 .processes
@@ -1068,7 +1089,7 @@ impl WindowRuntime {
         std::mem::take(&mut self.text_ops)
     }
 
-    /// Window 6's text work for the pool, in record order: each plate's
+    /// The two speaker plates and the map title share the pool. Consume each plate's
     /// pending clear releases, then the plates whose display asked for their
     /// text `(record, parameter, id)`.
     pub fn take_name_plate_text(
@@ -1077,22 +1098,27 @@ impl WindowRuntime {
         Vec<super::text_pool::TextPoolOp>,
         Vec<(usize, super::window::NameDispParam, u8)>,
     ) {
-        use super::text_pool::TextPoolOp;
         let mut releases = Vec::new();
         let mut requests = Vec::new();
         for process in &mut self.processes {
+            if let WindowProcessState::MapName(window) = &mut process.state {
+                let id = window_camp::name_plate::TEXT_MESSAGE_ID;
+                if let Some(slot) = window.text_release.take() {
+                    self.name_packets[window::MAP_PLATE] = None;
+                    release_plate(&mut releases, slot, id);
+                }
+                if std::mem::take(&mut window.text_wanted) {
+                    requests.push((window::MAP_PLATE, window.drawn_parameter(), id));
+                }
+                continue;
+            }
             let WindowProcessState::NameDisp(window) = &mut process.state else {
                 continue;
             };
             for (record, plate) in window.plates.iter_mut().enumerate() {
                 if let Some((slot, id)) = plate.text_release.take() {
-                    if slot > 0 {
-                        releases.push(TextPoolOp::Clear(slot));
-                    }
-                    if id != 0 {
-                        releases.push(TextPoolOp::ClearById(i32::from(id)));
-                        releases.push(TextPoolOp::ClearTextCache(i32::from(id)));
-                    }
+                    self.name_packets[record] = None;
+                    release_plate(&mut releases, slot, id);
                 }
                 if std::mem::take(&mut plate.text_wanted) {
                     requests.push((record, plate.text, plate.text_id));
@@ -1113,9 +1139,24 @@ impl WindowRuntime {
         dropped: u32,
         cleared: bool,
     ) -> Vec<super::text_pool::TextPoolOp> {
-        use super::text_pool::TextPoolOp;
         let mut releases = Vec::new();
         for process in &mut self.processes {
+            if record == window::MAP_PLATE
+                && let WindowProcessState::MapName(window) = &mut process.state
+            {
+                window.text_slot = slot.max(0);
+                window.dropped_glyphs = dropped;
+                if cleared {
+                    window.clear_plate();
+                    self.name_packets[record] = None;
+                    release_plate(
+                        &mut releases,
+                        window.text_release.take().unwrap_or(0),
+                        window_camp::name_plate::TEXT_MESSAGE_ID,
+                    );
+                }
+                break;
+            }
             let WindowProcessState::NameDisp(window) = &mut process.state else {
                 continue;
             };
@@ -1127,13 +1168,8 @@ impl WindowRuntime {
             if cleared {
                 plate.clear_text();
                 if let Some((slot, id)) = plate.text_release.take() {
-                    if slot > 0 {
-                        releases.push(TextPoolOp::Clear(slot));
-                    }
-                    if id != 0 {
-                        releases.push(TextPoolOp::ClearById(i32::from(id)));
-                        releases.push(TextPoolOp::ClearTextCache(i32::from(id)));
-                    }
+                    self.name_packets[record] = None;
+                    release_plate(&mut releases, slot, id);
                 }
             }
         }
@@ -1877,6 +1913,27 @@ impl WindowRuntime {
             && window.stage != super::window::box_stage::IDLE
         {
             self.text_ops.extend(message_box_text_release());
+        }
+        // A window can be removed in the same pass that queued its final clear.
+        match &self.processes[index].state {
+            WindowProcessState::NameDisp(window) => {
+                for (i, plate) in window.plates.iter().enumerate() {
+                    let (slot, id) = plate
+                        .text_release
+                        .unwrap_or((plate.text_slot, plate.text_id));
+                    release_plate(&mut self.text_ops, slot, id);
+                    self.name_packets[i] = None;
+                }
+            }
+            WindowProcessState::MapName(window) => {
+                release_plate(
+                    &mut self.text_ops,
+                    window.text_release.unwrap_or(window.text_slot),
+                    window_camp::name_plate::TEXT_MESSAGE_ID,
+                );
+                self.name_packets[window::MAP_PLATE] = None;
+            }
+            _ => {}
         }
         self.processes.remove(index);
         self.card_cursors.retain(|owner| owner.window != id);

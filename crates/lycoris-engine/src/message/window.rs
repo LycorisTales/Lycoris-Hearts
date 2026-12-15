@@ -1503,8 +1503,7 @@ impl NameDispParam {
     }
 
     /// The parameter a script's command 0x1B sends windows 5 and 6. The
-    /// attached message data's slot is not carried by [`WindowParam::Name`];
-    /// the attach mode stands in for it.
+    /// attachment selects a file slot before the window receives the parameter.
     #[must_use]
     pub fn from_script(param: &WindowParam) -> Option<Self> {
         let WindowParam::Name {
@@ -1527,7 +1526,7 @@ impl NameDispParam {
             y: (words[0] >> 16) as u16 as i16,
             frames: words[1] >> 16,
             simple: true,
-            simple_file: u16::from(*attach_mode),
+            simple_file: super::AttachMode::from_bits(*attach_mode).file_slot() as u16,
             simple_packet: words[1] as u16,
             anonymous: *flag_7,
             name: None,
@@ -2280,6 +2279,9 @@ pub struct WindowsSnapshot {
     pub warp: Option<super::warp::WarpSnapshot>,
     /// Window 6's live name plates (the name display window).
     pub name_disp: Option<NameDispSnapshot>,
+    /// Speaker records 0 and 1 followed by the field title.
+    pub name_packets: [Option<NamePacket>; 3],
+    pub map_name_dropped: u32,
     /// Whether a talk name command has reached window 6 through the manager
     /// this session, so the overlay draws talk plates from `name_disp` alone.
     pub name_disp_routed: bool,
@@ -2290,6 +2292,17 @@ pub struct WindowsSnapshot {
     /// Window 13, the party select sort-type window.
     #[serde(default)]
     pub party_sort_type: Option<super::camp_windows::PartySortTypeSnapshot>,
+}
+
+pub const MAP_PLATE: usize = 2;
+
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NamePacket {
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
+    pub packet: std::sync::Arc<[u8]>,
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
+    pub local_tiles: Option<std::sync::Arc<lycoris_formats::font::TilePage>>,
 }
 
 impl WindowsSnapshot {

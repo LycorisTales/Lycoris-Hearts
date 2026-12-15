@@ -4188,6 +4188,10 @@ pub struct MapNameWindow {
     pub text: MapNameText,
     /// The text the last draw set on the plate.
     drawn_text: MapNameText,
+    pub(super) text_wanted: bool,
+    pub(super) text_slot: i32,
+    pub(super) text_release: Option<i32>,
+    pub(super) dropped_glyphs: u32,
 }
 
 /// Who sent window 5 its kind-5 parameter. Both senders name a message-data
@@ -4425,7 +4429,13 @@ impl MapNameWindow {
 
     /// Hides the plate, releases the helper and the text, and zeroes the
     /// anchor, both targets, the state word and the exit delay.
-    fn clear_plate(&mut self) {
+    pub(super) fn clear_plate(&mut self) {
+        if self.text_slot > 0 {
+            self.text_release = Some(self.text_slot);
+        }
+        self.text_slot = 0;
+        self.text_wanted = false;
+        self.dropped_glyphs = 0;
         self.show_bit = false;
         self.hidden = true;
         self.anchor = [0, 0];
@@ -4463,6 +4473,7 @@ impl MapNameWindow {
         self.phase = NamePlatePhase::Created;
         self.anchor = [self.plate_x, self.plate_y];
         self.drawn_text = self.text;
+        self.text_wanted = true;
         self.plate_target_bits = name_plate::WIPE_UNITS.to_bits();
         self.text_target_bits = name_plate::TEXT_RAMP_END.to_bits();
         self.wipe_bits = 0f32.to_bits();
@@ -4613,6 +4624,20 @@ impl MapNameWindow {
             _ => {}
         }
         self.countdown = self.phase.word();
+    }
+
+    pub(super) fn drawn_parameter(&self) -> super::window::NameDispParam {
+        let text = self.drawn_text;
+        super::window::NameDispParam {
+            character: text.character,
+            variant: text.variant,
+            simple: text.simple,
+            simple_file: text.simple_file,
+            simple_packet: text.packet,
+            anonymous: text.anonymous,
+            name: text.name,
+            ..Default::default()
+        }
     }
 
     /// The plate as the overlay consumes it: the plate's own anchor, side and

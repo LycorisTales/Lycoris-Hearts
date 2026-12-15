@@ -233,3 +233,64 @@ fn releasing_a_bound_speaker_closes_dialogue_but_a_different_variant_does_not() 
     }
     Ok(())
 }
+
+#[test]
+fn name_packets_share_cells_and_live_until_their_own_clear() -> io::Result<()> {
+    use crate::message::{MessageAsset, MessageEvent, NameWindow, window::Overlay};
+    let mut world = talking_world(3, &[], &WAIT_FOR_EVER)?;
+    let mut asset = MessageAsset::packet_only(Arc::from([]));
+    let bytes: Arc<[u8]> = Arc::from([3, 0, 0, 0, 0, 0, 0, 0, 0x70, 0, 0x71, 0, 0x70, 0, 0, 0]);
+    asset.simple_packets = Arc::new([(7, bytes.clone())].into_iter().collect());
+    world.talk.message_asset = Some(asset);
+    world
+        .messages
+        .windows
+        .set_overlay_running(Overlay::Field, true);
+    world.messages.windows.set_session(&[], 0, 12);
+    let name = NameWindow {
+        mode: 2,
+        window: 6,
+        y: 96,
+        message: 7,
+        speaker: Some(0),
+        name: None,
+        flipped: false,
+    };
+    world.route_message_event(&MessageEvent::NameWindow(name));
+    let snap = world.messages.windows.publish();
+    assert_eq!(snap.name_packets[1].as_ref().unwrap().packet, bytes);
+    assert_eq!(world.talk.runtime.text_pool.held_cells(), 2);
+    let before = world.talk.runtime.text_pool.live_slots();
+    world.route_message_event(&MessageEvent::NameWindow(NameWindow {
+        mode: 10,
+        window: 5,
+        ..name
+    }));
+    assert_eq!(world.talk.runtime.text_pool.live_slots(), before + 1);
+    assert_eq!(world.talk.runtime.text_pool.held_cells(), 2);
+    assert_eq!(
+        (world.talk.runtime.text_pool.cell(0).unwrap() >> 24) & 0xffff,
+        0x0c0e
+    );
+    world.messages.windows.set_session(&[], 0, 13);
+    world.messages.windows.run(1, 1.0, None, None);
+    world.apply_window_text(None);
+    assert_eq!(world.talk.runtime.text_pool.live_slots(), before);
+    assert_eq!(world.talk.runtime.text_pool.held_cells(), 2);
+    assert!(world.messages.windows.publish().name_packets[2].is_none());
+    world.talk.message_asset = None;
+    world.route_message_event(&MessageEvent::NameWindow(NameWindow { mode: 1, ..name }));
+    let mut restored = world.clone();
+    for tick in 2..=4 {
+        restored.messages.windows.run(tick, 1.0, None, None);
+        restored.apply_window_text(None);
+        assert!(restored.messages.windows.publish().name_packets[1].is_some());
+    }
+    for tick in 5..=12 {
+        restored.messages.windows.run(tick, 1.0, None, None);
+        restored.apply_window_text(None);
+    }
+    assert!(restored.messages.windows.publish().name_packets[1].is_none());
+    assert_eq!(restored.talk.runtime.text_pool.held_cells(), 0);
+    Ok(())
+}
