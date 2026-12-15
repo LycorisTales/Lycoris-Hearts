@@ -537,6 +537,11 @@ impl Actor {
             | (u32::from(self.floor.battle.contact) << 8)
     }
 
+    /// The script reads all owned lanes of the character status word.
+    pub fn status_word(&self) -> u32 {
+        self.fall_character_bits | self.fall_flags_0c() | (u32::from(self.status_bit1) << 1)
+    }
+
     pub fn set_fall_flags_0c(&mut self, bits: u32) {
         self.fall_character_bits = (self.fall_character_bits & !0x21) | (bits & 0x21);
     }

@@ -18559,6 +18559,57 @@ impl ScriptHost for WorldHost<'_> {
                 0
             });
         }
+        if code == 63 {
+            let number = self.native_character_number(character)?;
+            if self.world.application.task_readiness(4) == 4 {
+                let Some(actor) = self
+                    .world
+                    .battle_action_parameter_character(number, variant)
+                else {
+                    return Some(0);
+                };
+                // Only the standard parameter implements these two script virtuals.
+                if !self
+                    .world
+                    .battle
+                    .plugins
+                    .get(&actor)
+                    .is_some_and(|plugin| plugin.ids[3] == 0x401)
+                {
+                    return Some(0);
+                }
+                let Some(value) = store else {
+                    return self
+                        .world
+                        .battle_get_volty(actor)
+                        .ok()
+                        .map(|g| u32::from(g.value));
+                };
+                let owner = self.world.battle_volty_owner(actor).ok()?;
+                let mut gauge = crate::combat::character::VoltyGauge::default();
+                gauge.set(value as i32);
+                self.world.battle_commit_volty(owner, gauge).ok()?;
+            } else {
+                let Some(person) = self
+                    .world
+                    .session_seed
+                    .as_mut()
+                    .and_then(|seed| seed.state.people.get_mut(number))
+                else {
+                    return Some(0);
+                };
+                let Some(value) = store else {
+                    return Some(u32::from(person.prefix()[0x24]));
+                };
+                person.prefix_mut()[0x24] = (value as i32).clamp(0, 100) as u8;
+            }
+            self.world.stats.character_parameter_writes = self
+                .world
+                .stats
+                .character_parameter_writes
+                .saturating_add(1);
+            return Some(0);
+        }
         if code == 62 {
             // Ready task 4, getter mode, a search by number id, then the battle
             // character's status byte & 0x1F. This is the enemy status variant;
@@ -19041,19 +19092,13 @@ impl ScriptHost for WorldHost<'_> {
             if store.is_some() {
                 return Some(0);
             }
+            let character = self.native_character_number(character)?;
             let status = self
                 .world
                 .actors
                 .find(character, variant)
                 .and_then(|id| self.world.actors.get(id))
-                .map_or(0, |actor| {
-                    (u32::from(actor.kick_contact) << 2)
-                        | (u32::from(actor.event_leave_hold) << 3)
-                        | (u32::from(actor.reaction_disabled) << 4)
-                        // Code 24 reads the character's fall bits. Escape's
-                        // bit 11 gates item 8's authored 4099 effect.
-                        | (actor.fall_character_bits & 0x800)
-                });
+                .map_or(0, |actor| actor.status_word());
             return Some(status);
         }
 

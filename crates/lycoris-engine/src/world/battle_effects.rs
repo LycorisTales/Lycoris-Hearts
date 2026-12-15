@@ -1065,6 +1065,51 @@ mod status_reference_tests {
         );
     }
     #[test]
+    fn script_gauge_assignment_uses_the_active_owner_and_clears_carry() {
+        use crate::interpreter::ScriptHost;
+        let mut world = world();
+        let access = |world: &mut World, number, value| {
+            WorldHost {
+                world,
+                assets: &mut NoAssets,
+            }
+            .character_parameter(number, 0, 63, value)
+        };
+        for (input, expected) in [(u32::MAX, 0), (150, 100), (50, 50)] {
+            assert_eq!(access(&mut world, 2, Some(input)), Some(0));
+            assert_eq!(access(&mut world, 2, None), Some(expected));
+        }
+        world.application.records[0] = super::super::application::ProcessTask {
+            status: 7,
+            number: 4,
+            task_present: true,
+            task_ready_byte: 1,
+            flags: 0,
+        };
+        world
+            .battle
+            .plugins
+            .get_mut(&id(2))
+            .unwrap()
+            .leader_status_owner = Some(id(1));
+        assert_eq!(access(&mut world, 2, None), Some(20));
+        assert_eq!(access(&mut world, 2, Some(20)), Some(0));
+        world.battle_add_volty(id(2), 0.5).unwrap();
+        assert_eq!(
+            world.battle_get_volty(id(1)).unwrap(),
+            VoltyGauge {
+                value: 20,
+                carry: 0.5
+            }
+        );
+        for class in [0x400, 0x402] {
+            world.battle.plugins.get_mut(&id(2)).unwrap().ids[3] = class;
+            assert_eq!(access(&mut world, 2, Some(80)), Some(0));
+            assert_eq!(access(&mut world, 2, None), Some(0));
+            assert_eq!(access(&mut world, 1, None), Some(20));
+        }
+    }
+    #[test]
     fn promotion_uses_new_leaders_own_gauge_and_preserves_dormant_status() {
         let mut world = world();
         let mut random = EngineRandom::from_seed(7);

@@ -357,3 +357,19 @@ fn escape_property24_drives_authored_item_success_branch_and_survives_fall_and_r
     assert_eq!(parameter(&mut world, 1, 0, 24, None), Some(0x10));
     Ok(())
 }
+
+#[test]
+fn status_reads_keep_falling_turning_and_connection_bits() -> io::Result<()> {
+    let mut world = fixture();
+    let id = character(&mut world, 1, 0, 0)?;
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.status_bit1 = true;
+    actor.fall_character_bits = 0xc21;
+    actor.kick_contact = true;
+    assert_eq!(parameter(&mut world, 1, 0, 24, None), Some(0xc27));
+    world.actors.get_mut(id).unwrap().set_fall_flags_0c(0);
+    assert_eq!(parameter(&mut world, 1, 0, 24, None), Some(0xc06));
+    assert_eq!(parameter(&mut world, 1, 0, 24, Some(0)), Some(0));
+    assert_eq!(parameter(&mut world, 1, 0, 24, None), Some(0xc06));
+    Ok(())
+}
