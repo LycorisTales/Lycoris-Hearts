@@ -45,13 +45,20 @@ struct OrderedProjected { rows: array<array<vec4<f32>, 4>, ORDERED_PRIMITIVES> }
 "#;
 const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
+/// Encoded in primitive.data.z for the integer replay shader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub(crate) enum Equation {
+    Alpha = 0,
+    Add = 1,
+    DestinationAdd = 2,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Footprint {
     pub rect: [u32; 4],
     pub fba: bool,
-    /// GS Add, `(Cs - 0) * As >> 7 + Cd`: an additive record between two
-    /// Alpha records stays in their span instead of splitting it.
-    pub additive: bool,
+    pub equation: Equation,
     /// TEST_1 DATE=1, DATM=1: the replay skips this primitive where the
     /// destination alpha byte it meets is below 128.
     pub date: bool,
@@ -349,14 +356,17 @@ fn blend(@builtin(global_invocation_id) id: vec3<u32>) {
                 let cd = vec3<i32>(round(previous.rgb * 255.0));
                 let alpha = source.a;
                 var rgb: vec3<i32>;
-                if primitive.data.z != 0u {
+                if primitive.data.z == 1u {
                     // The hardware Add path: the truncated source term is a
                     // unorm output (clamped to 0..255) before ONE+ONE.
                     let term = clamp((cs * vec3<i32>(alpha)) >> vec3<u32>(7u),
                                      vec3<i32>(0), vec3<i32>(255));
                     rgb = min(term + cd, vec3<i32>(255));
                 } else {
-                    let product = (cs - cd) * vec3<i32>(alpha);
+                    // Destination addition uses the result of the preceding primitive
+                    // at this sample. Truncate and saturate before the next write.
+                    let difference = select(cs - cd, cd, primitive.data.z == 2u);
+                    let product = difference * vec3<i32>(alpha);
                     rgb = clamp((product >> vec3<u32>(7u)) + cd, vec3<i32>(0), vec3<i32>(255));
                 }
                 var alpha_byte = u32(max(alpha, 0));
@@ -787,7 +797,7 @@ impl Gpu {
                 words.extend([
                     plan.bases[index],
                     u32::from(plan.footprints[index].fba),
-                    u32::from(plan.footprints[index].additive),
+                    plan.footprints[index].equation as u32,
                     u32::from(plan.footprints[index].date),
                 ]);
             } else {

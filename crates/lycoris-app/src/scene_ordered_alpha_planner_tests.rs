@@ -4,7 +4,7 @@ fn footprint(rect: [u32; 4], fba: bool) -> Footprint {
     Footprint {
         rect,
         fba,
-        additive: false,
+        equation: Equation::Alpha,
         date: false,
     }
 }

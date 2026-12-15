@@ -701,8 +701,10 @@ fn layered_layers(triangles: &[Triangle], limit: usize) -> Option<Vec<u64>> {
         a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
     };
     let mut passes = Vec::new();
-    for stretch in triangles.chunk_by(|a, b| a.footprint.additive == b.footprint.additive) {
-        if stretch[0].footprint.additive {
+    for stretch in triangles.chunk_by(|a, b| {
+        (a.footprint.equation == gpu::Equation::Add) == (b.footprint.equation == gpu::Equation::Add)
+    }) {
+        if stretch[0].footprint.equation == gpu::Equation::Add {
             passes.push(0);
             if passes.len() > limit {
                 return None;
@@ -775,6 +777,8 @@ fn plan(
                         if count != 0
                             && !item.shadow
                             && item.key.exact_alpha()
+                            && (item.key.blend != BlendMode::DestinationAdd
+                                || scene.sample_count == 1)
                             && !item.key.destination_alpha
                         {
                             PassIsolation::Submission
@@ -850,18 +854,27 @@ fn plan(
             // An Add record joins only a pending span. Otherwise each one
             // between two Alpha records (a fading model's glow layer) ends the
             // span, and every span repeats the capture/blend/commit passes.
-            let additive = blend == Some(BlendMode::Add) && !pending.is_empty();
-            if blend != Some(BlendMode::Alpha) && !additive {
-                flush_run(
-                    &mut result,
-                    &mut pending,
-                    &mut trailing,
-                    size,
-                    scene.sample_count,
-                )?;
-                push_legacy(&mut result, unit);
-                continue;
-            }
+            let equation = match blend {
+                Some(BlendMode::Alpha) => gpu::Equation::Alpha,
+                // The collector shades once per pixel. Multisampled destination
+                // addition must keep the original per-sample texture inputs.
+                Some(BlendMode::DestinationAdd) if scene.sample_count == 1 => {
+                    gpu::Equation::DestinationAdd
+                }
+                Some(BlendMode::Add) if !pending.is_empty() => gpu::Equation::Add,
+                _ => {
+                    flush_run(
+                        &mut result,
+                        &mut pending,
+                        &mut trailing,
+                        size,
+                        scene.sample_count,
+                    )?;
+                    push_legacy(&mut result, unit);
+                    continue;
+                }
+            };
+            let additive = equation == gpu::Equation::Add;
             let (item, start, count) = if unit.indices.is_some() {
                 scene.range_triangle_draw(&state.draws, &unit)?
             } else {
@@ -957,7 +970,7 @@ fn plan(
                     footprint: gpu::Footprint {
                         rect,
                         fba,
-                        additive,
+                        equation,
                         date: false,
                     },
                 };
@@ -1079,12 +1092,16 @@ fn uniform_fba(
             | FLAG_ALPHA_TEST
             | FLAG_FOGGED
             | FLAG_SPHERE_MAP
+            | FLAG_DESTINATION_ADD
             | FLAG_GS_ADD_TRUNCATE
             | FLAG_GS_SUBTRACT_CEIL
             | FLAG_FRAMEBUFFER_ALPHA
             | FLAG_SCREEN_CAPTURE
             | FLAG_UV_ISLAND;
-        if flags & !known != 0 || (flags & FLAG_TEXTURED != 0) != item.key.textured {
+        if flags & !known != 0
+            || (flags & FLAG_TEXTURED != 0) != item.key.textured
+            || (flags & FLAG_DESTINATION_ADD != 0) != (item.key.blend == BlendMode::DestinationAdd)
+        {
             return None;
         }
         if same.is_some_and(|previous| previous != flags) {

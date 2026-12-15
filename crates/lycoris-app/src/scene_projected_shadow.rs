@@ -711,7 +711,7 @@ impl ScenePass {
                             footprints.push(ordered_alpha::gpu::Footprint {
                                 rect,
                                 fba: false,
-                                additive: false,
+                                equation: ordered_alpha::gpu::Equation::Alpha,
                                 date,
                             });
                         }
@@ -720,7 +720,7 @@ impl ScenePass {
                             footprints: vec![ordered_alpha::gpu::Footprint {
                                 rect,
                                 fba: false,
-                                additive: false,
+                                equation: ordered_alpha::gpu::Equation::Alpha,
                                 date,
                             }],
                         }),

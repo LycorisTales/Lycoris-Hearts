@@ -9,7 +9,11 @@ fn triangle(rect: [u32; 4], additive: bool) -> Triangle {
         footprint: gpu::Footprint {
             rect,
             fba: false,
-            additive,
+            equation: if additive {
+                gpu::Equation::Add
+            } else {
+                gpu::Equation::Alpha
+            },
             date: false,
         },
     }
@@ -68,5 +72,18 @@ fn a_layered_run_returns_one_unit_per_partition_with_merged_slices() {
             vec![(4..5, Some(0..6)), (5..6, Some(0..3)), (4..5, Some(9..12))],
             vec![(9..10, Some(6..9))],
         ]
+    );
+}
+
+#[test]
+fn destination_add_depends_on_overlapping_alpha_and_itself() {
+    let a = triangle([0, 0, 10, 10], false);
+    let mut b = triangle([0, 0, 10, 10], false);
+    b.footprint.equation = gpu::Equation::DestinationAdd;
+    let mut c = triangle([0, 0, 10, 10], false);
+    c.footprint.equation = gpu::Equation::DestinationAdd;
+    assert_eq!(
+        layered_layers(&[a, b, c], usize::MAX),
+        Some(vec![100, 100, 100])
     );
 }
