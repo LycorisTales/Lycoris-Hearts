@@ -217,30 +217,33 @@ impl LayoutProbe {
 /// The complete finite state space, without merging textured/untextured keys.
 /// Prewarming this set changes neither state selection nor draw order.
 fn pipeline_keys() -> impl Iterator<Item = PipelineKey> {
-    BlendMode::ALL.into_iter().flat_map(|blend| {
-        [false, true].into_iter().flat_map(move |depth_write| {
-            [Cull::None, Cull::Back].into_iter().flat_map(move |cull| {
-                [false, true].into_iter().flat_map(move |textured| {
-                    // Alpha prewarms both its hardware and exact pipelines.
-                    let hardware = if blend == BlendMode::Alpha {
-                        &[false, true][..]
-                    } else {
-                        &[false][..]
-                    };
-                    hardware.iter().map(move |&hardware_alpha| PipelineKey {
-                        blend,
-                        depth_write,
-                        cull,
-                        textured,
-                        // Only flag-0x400 mesh nodes test it; their pipelines
-                        // are built when such a node is first prepared.
-                        destination_alpha: false,
-                        hardware_alpha,
+    BlendMode::ALL
+        .into_iter()
+        .filter(|blend| *blend != BlendMode::DestinationAdd)
+        .flat_map(|blend| {
+            [false, true].into_iter().flat_map(move |depth_write| {
+                [Cull::None, Cull::Back].into_iter().flat_map(move |cull| {
+                    [false, true].into_iter().flat_map(move |textured| {
+                        // Alpha prewarms both its hardware and exact pipelines.
+                        let hardware = if blend == BlendMode::Alpha {
+                            &[false, true][..]
+                        } else {
+                            &[false][..]
+                        };
+                        hardware.iter().map(move |&hardware_alpha| PipelineKey {
+                            blend,
+                            depth_write,
+                            cull,
+                            textured,
+                            // Only flag-0x400 mesh nodes test it; their pipelines
+                            // are built when such a node is first prepared.
+                            destination_alpha: false,
+                            hardware_alpha,
+                        })
                     })
                 })
             })
         })
-    })
 }
 
 /// The colour attachment format. Never an `…Srgb` variant.
@@ -574,6 +577,20 @@ pub struct PipelineKey {
 }
 
 impl PipelineKey {
+    /// The feedback shader reads the equation from each vertex. Both
+    /// equations bind the same pipeline, including staged and fetch draws.
+    fn variant(self) -> Self {
+        if self.blend == BlendMode::DestinationAdd {
+            Self {
+                blend: BlendMode::Alpha,
+                hardware_alpha: false,
+                ..self
+            }
+        } else {
+            self
+        }
+    }
+
     /// The pipeline one paint item asks for.
     ///
     /// `zmsk` is `None` when the record inherits its whole state block, which
@@ -3551,13 +3568,10 @@ impl ScenePass {
             }
         }
         for item in &assembled.items {
-            if pipelines.contains_key(&item.key) {
-                continue;
-            }
-            pipelines.insert(
-                item.key,
-                build_pipeline(device, &layout, &shader, item.key, sample_count),
-            );
+            let key = item.key.variant();
+            pipelines
+                .entry(key)
+                .or_insert_with(|| build_pipeline(device, &layout, &shader, key, sample_count));
         }
         let pipeline_time = probe.mark();
         let mut stats = assembled.stats;
@@ -4037,17 +4051,17 @@ impl ScenePass {
         let assemble_time = probe.mark();
         let mut added_pipelines = BTreeMap::new();
         for item in &assembled.items {
-            if !self.pipelines.contains_key(&item.key) && !added_pipelines.contains_key(&item.key) {
-                added_pipelines.insert(
-                    item.key,
+            let key = item.key.variant();
+            if !self.pipelines.contains_key(&key) {
+                added_pipelines.entry(key).or_insert_with(|| {
                     build_pipeline(
                         device,
                         &self.pipeline_layout,
                         &self.shader,
-                        item.key,
+                        key,
                         self.sample_count,
-                    ),
-                );
+                    )
+                });
             }
         }
         let pipeline_time = probe.mark();
@@ -4560,9 +4574,10 @@ impl ScenePass {
         // module and layout; every pipeline the scene already has is kept.
         let mut missing: Vec<PipelineKey> = Vec::new();
         for item in &self.items {
-            if !self.pipelines.contains_key(&item.key) && !missing.contains(&item.key) {
+            let key = item.key.variant();
+            if !self.pipelines.contains_key(&key) && !missing.contains(&key) {
                 missing.try_reserve(1).map_err(other)?;
-                missing.push(item.key);
+                missing.push(key);
             }
         }
         for key in missing {
@@ -6108,9 +6123,9 @@ impl ScenePass {
             let staged = feedback
                 && !self.alpha_stage_pipelines.is_empty()
                 && selected.iter().all(|&(item, _, _)| {
-                    self.items
-                        .get(item)
-                        .is_some_and(|item| self.alpha_stage_pipelines.contains_key(&item.key))
+                    self.items.get(item).is_some_and(|item| {
+                        self.alpha_stage_pipelines.contains_key(&item.key.variant())
+                    })
                 });
             let stencil_ops = staged.then(|| {
                 let load = if stencil_layer == 0 || stencil_layer == u32::from(u8::MAX) {
@@ -6586,26 +6601,27 @@ impl ScenePass {
                 );
                 camera_is_sub = use_sub;
             }
-            if current != Some(item.key) {
+            let variant = item.key.variant();
+            if current != Some(variant) {
                 let fetched = self
                     .fetch_pipelines
                     .as_ref()
                     // A DATE record keeps the snapshot pipeline: its layers
                     // were captured for it like the non-fetch Alpha path.
-                    .filter(|_| item.key.exact_alpha() && !item.key.destination_alpha);
+                    .filter(|_| variant.exact_alpha() && !variant.destination_alpha);
                 let staged = match stage {
                     AlphaStage::Whole => None,
-                    AlphaStage::Pixel => self.alpha_stage_pipelines.get(&item.key).map(|p| &p[0]),
-                    AlphaStage::Edges => self.alpha_stage_pipelines.get(&item.key).map(|p| &p[1]),
+                    AlphaStage::Pixel => self.alpha_stage_pipelines.get(&variant).map(|p| &p[0]),
+                    AlphaStage::Edges => self.alpha_stage_pipelines.get(&variant).map(|p| &p[1]),
                 };
                 pass.set_pipeline(match staged {
                     Some(pipeline) => pipeline,
                     None => fetched
                         .unwrap_or(&self.pipelines)
-                        .get(&item.key)
+                        .get(&variant)
                         .ok_or_else(|| other("no pipeline for a submitted state"))?,
                 });
-                current = Some(item.key);
+                current = Some(variant);
                 stats.pipeline_sets += 1;
             }
             if material != Some(item.material) {

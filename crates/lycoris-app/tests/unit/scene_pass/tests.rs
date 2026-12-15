@@ -2291,3 +2291,26 @@ fn waiting_draws_need_footprints_apart_from_the_alpha_layers() {
     waiting.flush(&mut result);
     assert_eq!(result.len(), 1);
 }
+
+#[test]
+fn feedback_modes_share_variants_but_keep_their_own_vertex_equation() {
+    let keys: Vec<_> = pipeline_keys().collect();
+    assert_eq!(keys.len(), 40);
+    for alpha in keys.iter().copied().filter(|k| k.exact_alpha()) {
+        for destination_alpha in [false, true] {
+            let plain = PipelineKey {
+                destination_alpha,
+                ..alpha
+            };
+            let add = PipelineKey {
+                blend: BlendMode::DestinationAdd,
+                ..plain
+            };
+            assert_eq!(add.variant(), plain);
+            assert_eq!(
+                add.shader_flags(AlphaTestPolicy::Off) ^ plain.shader_flags(AlphaTestPolicy::Off),
+                FLAG_DESTINATION_ADD
+            );
+        }
+    }
+}

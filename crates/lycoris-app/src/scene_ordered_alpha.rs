@@ -812,7 +812,7 @@ fn plan(
                     continue;
                 }
                 if scene.materials.bind(item_ref.material).is_none()
-                    || !scene.pipelines.contains_key(&item_ref.key)
+                    || !scene.pipelines.contains_key(&item_ref.key.variant())
                 {
                     return Err(other(
                         "ordered Alpha prepared draw has no material or pipeline",

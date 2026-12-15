@@ -118,7 +118,7 @@ impl BundleCache {
             if item.shadow {
                 continue;
             }
-            let Some(pipeline) = scene.pipelines.get(&item.key) else {
+            let Some(pipeline) = scene.pipelines.get(&item.key.variant()) else {
                 self.stats.fallback += 1;
                 return;
             };
@@ -168,7 +168,7 @@ fn matches_draws(scene: &ScenePass, draws: &[(usize, u32, u32)], cached: &[Draw]
         if old.key != item.key
             || old.start != start
             || Some(old.end) != start.checked_add(count)
-            || scene.pipelines.get(&item.key) != Some(&old.pipeline)
+            || scene.pipelines.get(&item.key.variant()) != Some(&old.pipeline)
             || scene.materials.bind(item.material) != Some(&old.material)
         {
             return false;
