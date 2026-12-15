@@ -115,6 +115,9 @@ pub struct DrawItem {
     pub sphere: Option<BoundingSphere>,
 
     pub forced_sort_depth: Option<f32>,
+    /// Effective material or object transparency places this record at the
+    /// back of a partitioned polygon. Its additional passes travel with it.
+    pub transparent_tail: bool,
 }
 
 /// The build-order item list for one scene, before any paint ordering.
@@ -324,7 +327,29 @@ impl PaintList {
             .try_reserve_exact(records.len())
             .map_err(io::Error::other)?;
         for object in objects {
-            order.extend_from_slice(&records[object.start..object.end]);
+            let indices = &records[object.start..object.end];
+            if indices.len() == 1 || !indices.iter().any(|&i| self.items[i].transparent_tail) {
+                order.extend_from_slice(indices);
+                continue;
+            }
+            // Material inheritance was resolved in file order. The polygon
+            // writer fills from opposite ends, preserving pass order per record.
+            let groups =
+                indices.chunk_by(|&a, &b| self.items[a].record_index == self.items[b].record_index);
+            let mut tail = order.len() + indices.len();
+            let mut head = order.len();
+            order.resize(tail, 0);
+            for group in groups {
+                let start = if self.items[group[0]].transparent_tail {
+                    tail -= group.len();
+                    tail
+                } else {
+                    let pos = head;
+                    head += group.len();
+                    pos
+                };
+                order[start..start + group.len()].copy_from_slice(group);
+            }
         }
         Ok(order)
     }

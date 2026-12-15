@@ -389,6 +389,16 @@ fn append_node(
     } else {
         0
     };
+    let header = fps::transparency_header(segment).ok();
+    // The internal polygon mode precedes any camera bucket override.
+    let partitioned = header.is_some_and(|h| {
+        h.kind_3c == 0
+            && (h.field_04 != 0
+                || h.flags_54 & 1 != 0
+                || render_flags & FORCED_TRANSPARENT != 0
+                || extend_transparent_mode != 0
+                || options.runtime_bucket == Some(bucket::RUNTIME_LAYER))
+    });
     let paint_bucket = match options.runtime_bucket {
         Some(value) => value,
         None => bucket::assign(bucket::BucketInputs {
@@ -397,7 +407,7 @@ fn append_node(
             forced_transparent: render_flags & FORCED_TRANSPARENT != 0,
             runtime_layer: false,
             extend_transparent: extend_transparent_mode != 0,
-            header: fps::transparency_header(segment).ok(),
+            header,
         })?,
     };
     let light_enabled = segment
@@ -477,6 +487,9 @@ fn append_node(
             colour_sum,
             sphere,
             forced_sort_depth: None,
+            transparent_tail: partitioned
+                && (extend_transparent_mode != 0
+                    || material.is_some_and(|m| m.raw[0x66] & 0x20 != 0)),
         });
         append_second_pass(
             segment,

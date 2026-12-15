@@ -1298,6 +1298,7 @@ fn build_particle_content(
             colour_sum: 0.0,
             sphere: Some(draw.sphere),
             forced_sort_depth: None,
+            transparent_tail: false,
         };
         // The same two functions every mesh submission uses, so a particle and
         // a record with the same state cannot end up on different pipelines.
@@ -14203,8 +14204,11 @@ fn standalone_items(
             &records,
             lycoris_render::blend::UnnamedAlphaPolicy::default(),
         )?;
+        let header = fps::transparency_header(segment).ok();
+        let partitioned =
+            header.is_some_and(|h| h.kind_3c == 0 && (h.field_04 != 0 || h.flags_54 & 1 != 0));
         let paint_bucket = bucket::assign(bucket::BucketInputs {
-            header: fps::transparency_header(segment).ok(),
+            header,
             ..Default::default()
         })?;
         let scissoring = segment
@@ -14249,6 +14253,11 @@ fn standalone_items(
                 colour_sum: 0.0,
                 sphere: None,
                 forced_sort_depth: None,
+                transparent_tail: partitioned
+                    && mesh
+                        .material
+                        .and_then(|slot| instance.prepared.materials.get(slot))
+                        .is_some_and(|m| m.raw[0x66] & 0x20 != 0),
             });
             output.try_reserve(1).map_err(other)?;
             output.push((index, record_index));

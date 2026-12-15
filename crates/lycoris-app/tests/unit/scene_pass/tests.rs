@@ -534,6 +534,7 @@ fn item() -> DrawItem {
         colour_sum: 0.0,
         sphere: None,
         forced_sort_depth: None,
+        transparent_tail: false,
     }
 }
 

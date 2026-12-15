@@ -72,6 +72,7 @@ fn item(bucket: u8, node: u32, sphere: Option<BoundingSphere>) -> DrawItem {
         colour_sum: 0.0,
         sphere,
         forced_sort_depth: None,
+        transparent_tail: false,
     }
 }
 
@@ -189,5 +190,25 @@ fn equal_depth_partition_counts_only_admitted_objects() -> io::Result<()> {
     };
     assert_eq!(order(10)?, [0, 1, 2, 3, 4, 11, 5, 6, 7, 8, 9]);
     assert_eq!(order(11)?, [10, 9, 8, 7, 6, 5, 4, 11, 3, 2, 1, 0]);
+    Ok(())
+}
+
+#[test]
+fn polygon_tail_reverses_records_without_reversing_passes() -> io::Result<()> {
+    let mut list = PaintList::default();
+    for (record, tail) in [true, false, true, false, true].into_iter().enumerate() {
+        let mut draw = item(2, 7, at(1.));
+        draw.record_index = record as u32;
+        draw.transparent_tail = tail;
+        list.items.push(draw.clone());
+        if record == 2 {
+            draw.second_pass = true;
+            list.items.push(draw);
+        }
+    }
+    assert_eq!(
+        list.paint_order([0.; 3], DepthPolicy::default())?,
+        [1, 4, 5, 2, 3, 0]
+    );
     Ok(())
 }

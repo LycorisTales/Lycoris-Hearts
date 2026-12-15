@@ -509,6 +509,7 @@ fn particle_and_mesh_objects_interleave_in_one_paint_order() -> io::Result<()> {
             radius: 0.0,
         }),
         forced_sort_depth: None,
+        transparent_tail: false,
     };
     let mut list = PaintList {
         // An opaque object, then two bucket-5 meshes at 20 and 40 units.

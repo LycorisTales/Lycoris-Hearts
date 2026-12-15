@@ -87,6 +87,7 @@ pub(super) fn append_content(
                 radius: draw.sphere[3],
             }),
             forced_sort_depth: None,
+            transparent_tail: false,
         };
         let key = PipelineKey::from_item(&paint, options.backface);
         let flags = resolved_vertex_flags(key.shader_flags(options.alpha_test), draw.fog);

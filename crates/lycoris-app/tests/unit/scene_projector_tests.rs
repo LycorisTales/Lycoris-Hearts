@@ -176,6 +176,7 @@ fn a_receiving_record_gets_a_projector_submission_over_its_triangles() {
         colour_sum: 0.0,
         sphere: None,
         forced_sort_depth: None,
+        transparent_tail: false,
     };
     let item = SceneItem {
         node: Some((0, 3)),
