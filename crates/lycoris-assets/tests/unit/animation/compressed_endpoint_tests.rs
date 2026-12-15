@@ -201,3 +201,15 @@ fn compressed_endpoints_match_full_fill_bits_and_refusals() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn vector_curve_accumulates_four_rounded_products() {
+    let v = crate::animation::vector_hermite(
+        [0., 16., 12.],
+        [-15.51234; 3],
+        [2.77; 3],
+        [0.83; 3],
+        [0.83; 3],
+    );
+    assert_eq!(v.map(f32::to_bits), [0xbe285fd4; 3]);
+}

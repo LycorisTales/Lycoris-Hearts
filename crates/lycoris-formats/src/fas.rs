@@ -177,7 +177,9 @@ impl CompRotKey {
         let x = f32::from(self.components[0]) * COMP_ROT_SCALE;
         let y = f32::from(self.components[1]) * COMP_ROT_SCALE;
         let z = f32::from(self.components[2]) * COMP_ROT_SCALE;
-        [x, y, z, (1.0 - x * x - y * y - z * z).max(0.0).sqrt()]
+        use lycoris_core::r5900::vector::{mul, sqrt, sub};
+        let remainder = sub(sub(sub(1.0, mul(x, x)), mul(y, y)), mul(z, z));
+        [x, y, z, sqrt(remainder)]
     }
     pub fn time_frames(self) -> f32 {
         f32::from(self.time)

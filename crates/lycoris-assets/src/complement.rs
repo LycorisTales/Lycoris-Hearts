@@ -523,10 +523,13 @@ pub fn complement_position(
             let Some(tangent) = key.tangent_in else {
                 return Err(Refusal::ComplementTangent);
             };
-            let s = complement_parameter(ControllerClass::VectorHermite, t, blend, key.time);
-            Ok(std::array::from_fn(|lane| {
-                hermite_from_snapshot(snapshot[lane], key.value[lane], tangent[lane], s)
-            }))
+            Ok(crate::animation::vector_hermite(
+                [-blend, key.time, t],
+                snapshot,
+                key.value,
+                [0.; 3],
+                [tangent[0], tangent[1], tangent[2]],
+            ))
         }
         Some(ControllerClass::VectorLinear) => {
             let s = complement_parameter(ControllerClass::VectorLinear, t, blend, key.time);

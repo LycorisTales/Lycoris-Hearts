@@ -549,13 +549,12 @@ pub fn fast_slerp(a: [f32; 4], b: [f32; 4], s: f32) -> [f32; 4] {
     let theta = if flip { -dot } else { dot }.clamp(-1.0, 1.0).acos();
     let sign = if flip { -1.0f32 } else { 1.0f32 };
     let out = if theta < FAST_SLERP_ANGLE_EPSILON {
-        let wa = sign * (1.0 - s);
-        [
-            b[0] * s + a[0] * wa,
-            b[1] * s + a[1] * wa,
-            b[2] * s + a[2] * wa,
-            b[3] * s + a[3] * wa,
-        ]
+        use lycoris_core::r5900::{
+            add_register,
+            vector::{add, mul},
+        };
+        let wa = sign * add_register(1.0, -s);
+        std::array::from_fn(|i| add(mul(b[i], s), mul(a[i], wa)))
     } else {
         let sine = theta.sin();
         let wa = sign * ((1.0 - s) * theta).sin();
@@ -612,6 +611,39 @@ fn squad_inner_parameter(s: f32) -> f32 {
 fn vector_of(key: &VectorKey) -> [f32; 3] {
     key.value
 }
+/// The coefficients use scalar instructions. The four products then
+/// accumulate in vector lanes in endpoint, endpoint, tangent, tangent order.
+pub(crate) fn vector_hermite(
+    times: [f32; 3],
+    start: [f32; 3],
+    end: [f32; 3],
+    outgoing: [f32; 3],
+    incoming: [f32; 3],
+) -> [f32; 3] {
+    use lycoris_core::r5900::{
+        add_register as add, div_register as div, mul_register as mul, vector,
+    };
+    let [t0, t1, time] = times;
+    let span = add(t1, -t0);
+    let s = div(add(time, -t0), if span == 0. { 1. } else { span });
+    let twice = mul(2., s);
+    let inv = add(1., -s);
+    let delta = add(s, -1.);
+    let square = mul(s, s);
+    let h = [
+        mul(mul(delta, delta), add(1., twice)),
+        mul(square, add(3., -twice)),
+        mul(mul(inv, inv), s),
+        mul(delta, square),
+    ];
+    std::array::from_fn(|i| {
+        let first = vector::mul(start[i], h[0]);
+        let second = vector::add(first, vector::mul(end[i], h[1]));
+        let third = vector::add(second, vector::mul(outgoing[i], h[2]));
+        vector::add(third, vector::mul(incoming[i], h[3]))
+    })
+}
+
 fn vector_tangent(tangent: Option<[f32; 4]>) -> [f32; 3] {
     let quad = tangent.unwrap_or([0.0; 4]);
     [quad[0], quad[1], quad[2]]
@@ -676,14 +708,13 @@ fn sample_vector_keys(
         // Nibble 2 keeps the far endpoint's *time* and takes key 0's value.
         let far = if cycle_endpoint { &keys[0] } else { kb };
         if hermite {
-            let s = hermite_parameter(ka.time, kb.time, frame);
-            let h = hermite_basis(s);
-            let ma = vector_tangent(ka.tangent_out);
-            let mb = vector_tangent(far.tangent_in);
-            std::array::from_fn(|lane| {
-                (((h[0] * ka.value[lane]) + (h[1] * far.value[lane])) + (h[2] * ma[lane]))
-                    + (h[3] * mb[lane])
-            })
+            vector_hermite(
+                [ka.time, kb.time, frame],
+                ka.value,
+                far.value,
+                vector_tangent(ka.tangent_out),
+                vector_tangent(far.tangent_in),
+            )
         } else {
             let s = linear_ratio(ka.time, kb.time, frame);
             std::array::from_fn(|lane| ka.value[lane] + s * (far.value[lane] - ka.value[lane]))

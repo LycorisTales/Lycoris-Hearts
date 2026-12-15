@@ -724,3 +724,21 @@ fn unreproduced_engine_behaviour_is_refused_with_a_named_reason() -> io::Result<
     );
     Ok(())
 }
+
+#[test]
+fn compact_rotation_blends_round_each_vector_operation() {
+    let decode = |components| {
+        lycoris_formats::fas::CompRotKey {
+            components,
+            time: 0,
+        }
+        .quaternion()
+    };
+    let a = decode([-2000, 333, 32655]);
+    let b = decode([-2001, 332, 32653]);
+    assert_eq!(a[3].to_bits(), 0x3d62736c);
+    assert_eq!(
+        lycoris_assets::animation::fast_slerp(a, b, 0.6).map(f32::to_bits),
+        [0xbd7a1337, 0x3c263335, 0x3f7f1b9d, 0x3d650f40]
+    );
+}
