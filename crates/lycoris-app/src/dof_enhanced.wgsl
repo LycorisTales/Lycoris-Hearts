@@ -335,8 +335,10 @@ fn half_texel(at: vec2<f32>) -> vec4<f32> {
 @fragment fn gather(@builtin(position) p: vec4<f32>) -> Gathered {
     let centre = half_texel(p.xy);
     let c0 = centre.a;
-    let tile = textureLoad(second, vec2<i32>(floor(p.xy / TILE)), 0);
-    let radius = max(abs(c0), tile.x);
+    var radius = abs(c0);
+    if lens.coc.z > 0.0 {
+        radius = max(radius, textureLoad(second, vec2<i32>(floor(p.xy / TILE)), 0).x);
+    }
     var out: Gathered;
     if radius < 0.5 * K {
         out.background = vec4(centre.rgb, c0);
@@ -555,7 +557,10 @@ fn foreground(p: vec2<f32>) -> vec4<f32> {
     }
     var colour = mix(sharp, bg, t);
 
-    var fg = foreground(p.xy);
+    var fg = vec4(0.);
+    if lens.coc.z > 0.0 {
+        fg = foreground(p.xy);
+    }
     // Along a near silhouette (a near pixel the working coverage leaves
     // see-through, or a far one it reaches) where every near surface that
     // could reach the pixel blurs no wider than the window, the near field

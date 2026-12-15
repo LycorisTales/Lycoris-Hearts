@@ -286,18 +286,25 @@ fn a_frame_encodes_without_validation_errors() -> Result<(), Box<dyn std::error:
         let composite = view(&device, format, size, 1);
         let continuation = (samples > 1).then(|| view(&device, format, size, samples));
         let pass = EnhancedPass::new(&device, format, size.0, size.1, samples, &colour, &depth);
-        let mut encoder = device.create_command_encoder(&Default::default());
-        for rect in [[0, 0, 64, 48], [0, 6, 64, 36]] {
+        let mut state = fade_in_state();
+        state.front = false;
+        let far_only = FrameFocus::resolve(&state, 64.0, &perspective(38.4, 16_770_000.0)).unwrap();
+        for (focus, rect) in [
+            (&focus, [0, 0, 64, 48]),
+            (&far_only, [0, 6, 64, 36]),
+            (&focus, [0, 6, 64, 36]),
+        ] {
+            let mut encoder = device.create_command_encoder(&Default::default());
             pass.encode(
                 &queue,
                 &mut encoder,
                 rect,
-                &focus,
+                focus,
                 continuation.as_ref().unwrap_or(&composite),
                 continuation.as_ref().map(|_| &composite),
             );
+            queue.submit([encoder.finish()]);
         }
-        queue.submit([encoder.finish()]);
         if let Some(error) = pollster::block_on(scope.pop()) {
             panic!("{samples} samples: {error}");
         }

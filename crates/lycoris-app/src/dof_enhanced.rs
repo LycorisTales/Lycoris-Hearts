@@ -853,51 +853,56 @@ impl EnhancedPass {
                 half,
             );
         }
-        draw(
-            "enhanced dof tile reduce",
-            &[&self.tile_steps],
-            &self.programs.tile_reduce_pipeline,
-            &self.groups.tile_reduce,
-            (
-                half.0.div_ceil(TILE_STEP).max(1),
-                half.1.div_ceil(TILE_STEP).max(1),
-            ),
-        );
-        draw(
-            "enhanced dof tile max",
-            &[&self.tiles],
-            &self.programs.tile_pipeline,
-            &self.groups.tile,
-            tiles,
-        );
-        draw(
-            "enhanced dof dilate h",
-            &[&self.tile_ping],
-            &self.programs.dilate_h_pipeline,
-            &self.groups.dilate_h,
-            tiles,
-        );
-        draw(
-            "enhanced dof dilate v",
-            &[&self.dilated],
-            &self.programs.dilate_v_pipeline,
-            &self.groups.dilate_v,
-            tiles,
-        );
-        draw(
-            "enhanced dof near rows",
-            &[&self.near_rows],
-            &self.programs.near_rows_pipeline,
-            &self.groups.near_rows,
-            half,
-        );
-        draw(
-            "enhanced dof near columns",
-            &[&self.near_around],
-            &self.programs.near_columns_pipeline,
-            &self.groups.near_columns,
-            half,
-        );
+        // A zero front cap cannot produce a negative circle of confusion.
+        // The gather and composite guard the matching reads, including the
+        // first far-only frame after a frame with foreground blur.
+        if side_caps(focus).1 > 0.0 {
+            draw(
+                "enhanced dof tile reduce",
+                &[&self.tile_steps],
+                &self.programs.tile_reduce_pipeline,
+                &self.groups.tile_reduce,
+                (
+                    half.0.div_ceil(TILE_STEP).max(1),
+                    half.1.div_ceil(TILE_STEP).max(1),
+                ),
+            );
+            draw(
+                "enhanced dof tile max",
+                &[&self.tiles],
+                &self.programs.tile_pipeline,
+                &self.groups.tile,
+                tiles,
+            );
+            draw(
+                "enhanced dof dilate h",
+                &[&self.tile_ping],
+                &self.programs.dilate_h_pipeline,
+                &self.groups.dilate_h,
+                tiles,
+            );
+            draw(
+                "enhanced dof dilate v",
+                &[&self.dilated],
+                &self.programs.dilate_v_pipeline,
+                &self.groups.dilate_v,
+                tiles,
+            );
+            draw(
+                "enhanced dof near rows",
+                &[&self.near_rows],
+                &self.programs.near_rows_pipeline,
+                &self.groups.near_rows,
+                half,
+            );
+            draw(
+                "enhanced dof near columns",
+                &[&self.near_around],
+                &self.programs.near_columns_pipeline,
+                &self.groups.near_columns,
+                half,
+            );
+        }
         draw(
             "enhanced dof gather",
             &[&self.background, &self.foreground],
