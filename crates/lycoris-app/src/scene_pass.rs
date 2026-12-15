@@ -1678,7 +1678,10 @@ fn alpha_test_discards_triangle(
     let Some(item) = items.get(item_index) else {
         return false;
     };
-    if item.shadow || item.key.blend != BlendMode::Alpha || item_index >= particle_item_base {
+    if item.shadow
+        || !matches!(item.key.blend, BlendMode::Alpha | BlendMode::DestinationAdd)
+        || item_index >= particle_item_base
+    {
         return false;
     }
     let Some(package) = offsets
@@ -1736,6 +1739,7 @@ fn alpha_test_discards_triangle(
             | FLAG_ALPHA_TEST
             | FLAG_FOGGED
             | FLAG_SPHERE_MAP
+            | FLAG_DESTINATION_ADD
             | FLAG_GS_ADD_TRUNCATE
             | FLAG_GS_SUBTRACT_CEIL
             | FLAG_FRAMEBUFFER_ALPHA
@@ -1903,6 +1907,7 @@ struct Waiting {
     units: Vec<ScenePassRange>,
     ordinary: Vec<PixelBounds>,
     alpha: Vec<PixelBounds>,
+    bounded: usize,
 }
 
 impl Waiting {
@@ -1913,6 +1918,7 @@ impl Waiting {
         }
         self.ordinary.clear();
         self.alpha.clear();
+        self.bounded = 0;
     }
 }
 
@@ -2523,6 +2529,58 @@ impl TriangleCoverage {
                     })
                 })
             })
+    }
+
+    /// Cover a large sloped triangle with horizontal bands. The true vertices
+    /// lie inside the corner intervals. The same barycentric weights on
+    /// their centres give a point at most the largest half-width away.
+    /// Expand each band in Y before clipping and expand the result in X.
+    fn capture_bands(self, rect: [u32; 4], boxes: &mut Vec<[u32; 4]>) {
+        let [left, top, right, bottom] = rect;
+        let area = right.saturating_sub(left) as u64 * bottom.saturating_sub(top) as u64;
+        let Some(corners) = self.corners.filter(|_| area >= 65536 && bottom - top >= 64) else {
+            boxes.push(rect);
+            return;
+        };
+        let mut error = [0.0f64; 2];
+        let points = corners.map(|c| {
+            std::array::from_fn::<_, 2, _>(|i| {
+                let (lo, hi) = c.screen[i];
+                error[i] = error[i].max((hi - lo) * 0.5 + 1.);
+                (hi + lo) * 0.5
+            })
+        });
+        let bands = if area >= 262144 { 8 } else { 4 };
+        let step = (bottom - top).div_ceil(bands).next_multiple_of(2);
+        let mut y = top;
+        while y < bottom {
+            let end = (y + step).min(bottom);
+            let low = f64::from(y) - error[1];
+            let high = f64::from(end) + error[1];
+            let mut min = f64::INFINITY;
+            let mut max = f64::NEG_INFINITY;
+            for i in 0..3 {
+                let [x0, y0] = points[i];
+                let [x1, y1] = points[(i + 1) % 3];
+                if y0 >= low && y0 <= high {
+                    min = min.min(x0);
+                    max = max.max(x0);
+                }
+                for cut in [low, high] {
+                    if cut > y0.min(y1) && cut < y0.max(y1) {
+                        let x = x0 + (x1 - x0) * ((cut - y0) / (y1 - y0));
+                        min = min.min(x);
+                        max = max.max(x);
+                    }
+                }
+            }
+            if min <= max {
+                let x0 = (((min - error[0]) * 0.5).floor() * 2.) as u32;
+                let x1 = (((max + error[0]) * 0.5).ceil() * 2.) as u32;
+                boxes.push([left.max(x0), y, right.min(x1), end]);
+            }
+            y = end;
+        }
     }
 
     fn has_disjoint_shared_edge(self, other: Self) -> bool {
@@ -5606,33 +5664,48 @@ impl ScenePass {
                     })
                 })?
             };
-            for unit in units {
+            let unit_count = units.len();
+            for (position, unit) in units.into_iter().enumerate() {
                 let selected = draws
                     .get(unit.submissions.clone())
                     .ok_or_else(|| other("submission span is outside the prepared order"))?;
                 if selected.len() != 1 || !needs_feedback(selected[0])? {
+                    // Only a crossing of ordinary and feedback draws needs
+                    // the bounds test. Consecutive feedback units are projected
+                    // by the layer planner, and a final ordinary unit stays last.
                     if !feedback.is_empty()
+                        && (one_partition || position + 1 < unit_count)
                         && let Some(bounds) = self.deferrable_bounds(state, target, &unit)
-                        && !bounds_meet(&bounds, &waiting.alpha)
                     {
-                        waiting.ordinary.extend(bounds);
-                        waiting.units.push(unit);
-                        continue;
+                        for pending in &feedback[waiting.bounded..] {
+                            waiting.alpha.extend(
+                                self.unit_bounds(state, target, pending)
+                                    .unwrap_or_else(|| vec![PixelBounds::EVERYWHERE]),
+                            );
+                        }
+                        waiting.bounded = feedback.len();
+                        if !bounds_meet(&bounds, &waiting.alpha) {
+                            waiting.ordinary.extend(bounds);
+                            waiting.units.push(unit);
+                            continue;
+                        }
                     }
                     self.append_feedback_groups(state, target, &mut feedback, &mut result)?;
                     waiting.flush(&mut result);
                     result.push(vec![unit]);
                     continue;
                 }
-                // Unknown bounds meet everything.
-                let bounds = self
-                    .unit_bounds(state, target, &unit)
-                    .unwrap_or_else(|| vec![PixelBounds::EVERYWHERE]);
-                if bounds_meet(&bounds, &waiting.ordinary) {
-                    self.append_feedback_groups(state, target, &mut feedback, &mut result)?;
-                    waiting.flush(&mut result);
+                if !waiting.units.is_empty() {
+                    let bounds = self
+                        .unit_bounds(state, target, &unit)
+                        .unwrap_or_else(|| vec![PixelBounds::EVERYWHERE]);
+                    if bounds_meet(&bounds, &waiting.ordinary) {
+                        self.append_feedback_groups(state, target, &mut feedback, &mut result)?;
+                        waiting.flush(&mut result);
+                    }
+                    waiting.alpha.extend(bounds);
+                    waiting.bounded = feedback.len() + 1;
                 }
-                waiting.alpha.extend(bounds);
                 feedback.push(unit);
             }
             if !one_partition {
@@ -5929,17 +6002,24 @@ impl ScenePass {
         let [x, y, width, height] = scissor;
         let mut boxes = Vec::new();
         for (item, triangle) in triangles {
-            let Some(bounds) = self.feedback_triangle_bounds(state, target, item, triangle) else {
+            let Some(coverage) = self.feedback_triangle_coverage(state, target, item, triangle)
+            else {
                 return vec![scissor];
             };
+            let bounds = coverage.bounds;
             // Bounds are finite, integral, nonnegative target pixels. A box
             // left empty by the scissor cannot cover a sample.
-            boxes.push([
+            let rect = [
                 (bounds.minimum[0] as u32).max(x),
                 (bounds.minimum[1] as u32).max(y),
                 (bounds.maximum[0] as u32).min(x.saturating_add(width)),
                 (bounds.maximum[1] as u32).min(y.saturating_add(height)),
-            ]);
+            ];
+            if self.items[item].key.blend == BlendMode::DestinationAdd && self.sample_count > 1 {
+                coverage.capture_bands(rect, &mut boxes);
+            } else {
+                boxes.push(rect);
+            }
         }
         scene_feedback::covering_rects(boxes)
     }

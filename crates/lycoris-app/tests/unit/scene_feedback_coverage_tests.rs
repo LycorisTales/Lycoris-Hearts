@@ -691,3 +691,30 @@ fn particle_corners_read_the_uploaded_stream() {
         );
     }
 }
+
+#[test]
+fn destination_capture_bands_cover_guarded_triangle_and_clipped_scissor() {
+    let frame = PassViewport {
+        target: [1024, 1024],
+        viewport: [0, 0, 1024, 1024],
+    };
+    let points = [[-1., 1., 0.5], [1., 1., 0.5], [-1., -1., 0.5]];
+    let triangle = triangle_coverage(&[0, 1, 2], &points, &IDENTITY, frame).unwrap();
+    let mut boxes = Vec::new();
+    triangle.capture_bands([8, 12, 1000, 998], &mut boxes);
+    let rects = scene_feedback::covering_rects(boxes);
+    let area: u32 = rects.iter().map(|r| r[2] * r[3]).sum();
+    assert!(area < 800_000);
+    for y in 12..998 {
+        for x in [8, (1025 - y).min(999)] {
+            assert!(
+                rects
+                    .iter()
+                    .any(|&[a, b, w, h]| x >= a && x < a + w && y >= b && y < b + h)
+            );
+        }
+    }
+    let mut boxes = Vec::new();
+    boxed_coverage([0., 0.], [1024., 1024.]).capture_bands([8, 12, 1000, 998], &mut boxes);
+    assert_eq!(boxes, [[8, 12, 1000, 998]]);
+}

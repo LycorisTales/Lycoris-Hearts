@@ -369,10 +369,23 @@ impl OrderedAlpha {
                         .iter()
                         .map(|batch| {
                             let region = u64::from(batch.region[2]) * u64::from(batch.region[3]);
+                            // Destination-only runs with a wide mask can spend
+                            // more time in collection and replay than in the
+                            // tighter snapshot layers. Weight their area twice
+                            // in this estimate without changing mixed runs.
+                            let area_cost = if batch
+                                .footprints
+                                .iter()
+                                .all(|f| f.equation == gpu::Equation::DestinationAdd)
+                            {
+                                2 * ORDERED_SAMPLE_BYTES
+                            } else {
+                                ORDERED_SAMPLE_BYTES
+                            };
                             ORDERED_BATCH_BYTES
                                 + ORDERED_BATCH_PASSES * PASS_CPU_BYTES
                                 + tile_batch
-                                + region * samples * ORDERED_SAMPLE_BYTES
+                                + region * samples * area_cost
                                 + 2 * batch.source_bytes
                         })
                         .sum();

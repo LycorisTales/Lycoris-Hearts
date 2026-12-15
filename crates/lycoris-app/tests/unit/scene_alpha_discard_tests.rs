@@ -184,3 +184,16 @@ fn discard_retains_particles_unowned_ranges_and_unknown_flags() {
     inputs.offsets.clear();
     assert!(!inputs.rejected(2, 20));
 }
+
+#[test]
+fn destination_add_skips_only_fully_rejected_alpha_test_triangles() {
+    let mut inputs = Inputs::new();
+    inputs.items[2].key.blend = BlendMode::DestinationAdd;
+    for i in 3..6 {
+        inputs.vertex_mut(i)[24..28]
+            .copy_from_slice(&(FLAG_ALPHA_TEST | FLAG_DESTINATION_ADD).to_le_bytes());
+    }
+    assert!(inputs.rejected(2, 20));
+    inputs.vertex_mut(4)[COLOUR_LANE_OFFSET + 3] = 1;
+    assert!(!inputs.rejected(2, 20));
+}
