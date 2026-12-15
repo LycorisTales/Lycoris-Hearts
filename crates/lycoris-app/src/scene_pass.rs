@@ -1689,8 +1689,6 @@ struct ClipState {
     starts: Vec<usize>,
     /// `(item index, first index, index count)` in submission order.
     draws: Vec<(usize, u32, u32)>,
-    /// Reused staging bytes for the index upload; nothing is allocated per frame.
-    upload: Vec<u8>,
     rejected: usize,
     /// Position in `draws` the shadow resolve is inserted at, from
     /// `PaintList::shadow_resolve_index`. `None` means no receiver.
@@ -3071,42 +3069,70 @@ fn other(message: impl ToString) -> io::Error {
     io::Error::other(message.to_string())
 }
 
+fn package_contexts(
+    bytes: &[u8],
+) -> io::Result<Vec<(usize, lycoris_formats::ssf::MultipassContext)>> {
+    let mut contexts = Vec::new();
+    for (tree_segment, segment) in chain::segments(bytes, 65536)?
+        .iter()
+        .enumerate()
+        .filter(|(_, segment)| segment.magic == *b"FSS\0")
+    {
+        let tree = lycoris_formats::ssf::parse(segment, 65536, 65536)?;
+        contexts.extend(
+            tree.multipass_contexts()?
+                .into_iter()
+                .map(|context| (tree_segment, context)),
+        );
+    }
+    Ok(contexts)
+}
+
 fn multipass_sources(packages: &[ScenePackage<'_>]) -> io::Result<MultipassDiscovery> {
     let mut discovery = MultipassDiscovery::default();
     for (package_index, package) in packages.iter().enumerate() {
-        let segments = chain::segments(package.bytes, 65536)?;
-        for (tree_segment, segment) in segments
-            .iter()
-            .enumerate()
-            .filter(|(_, segment)| segment.magic == *b"FSS\0")
+        let uncached;
+        let contexts = if let Some(owner) = package
+            .prepared_materials
+            .filter(|m| m.matches(package.bytes))
         {
-            let tree = lycoris_formats::ssf::parse(segment, 65536, 65536)?;
-            for context in tree.multipass_contexts()? {
-                if context.mode != 0 {
-                    discovery.diagnostics.push(format!(
-                        "{} multipass context {}: unsupported camera mode {}",
-                        package.label, context.one_based_index, context.mode
-                    ));
-                    continue;
-                }
-                if discovery.sources.iter().any(|source: &MultipassSource| {
-                    source.one_based_index == context.one_based_index
-                }) {
-                    discovery.diagnostics.push(format!(
-                        "multipass context {} declared by several tables; first used",
-                        context.one_based_index
-                    ));
-                    continue;
-                }
-                discovery.sources.try_reserve(1).map_err(other)?;
-                discovery.sources.push(MultipassSource {
-                    package: package_index,
-                    tree_segment,
-                    one_based_index: context.one_based_index,
-                    camera_node: context.camera_node,
-                    dimension: context.dimension,
-                });
+            if let Some(saved) = owner.multipass.get() {
+                saved
+            } else {
+                let found = package_contexts(package.bytes)?;
+                owner.multipass.get_or_init(|| found)
             }
+        } else {
+            uncached = package_contexts(package.bytes)?;
+            &uncached
+        };
+        for &(tree_segment, context) in contexts {
+            if context.mode != 0 {
+                discovery.diagnostics.push(format!(
+                    "{} multipass context {}: unsupported camera mode {}",
+                    package.label, context.one_based_index, context.mode
+                ));
+                continue;
+            }
+            if discovery
+                .sources
+                .iter()
+                .any(|source: &MultipassSource| source.one_based_index == context.one_based_index)
+            {
+                discovery.diagnostics.push(format!(
+                    "multipass context {} declared by several tables; first used",
+                    context.one_based_index
+                ));
+                continue;
+            }
+            discovery.sources.try_reserve(1).map_err(other)?;
+            discovery.sources.push(MultipassSource {
+                package: package_index,
+                tree_segment,
+                one_based_index: context.one_based_index,
+                camera_node: context.camera_node,
+                dimension: context.dimension,
+            });
         }
     }
     discovery
@@ -4559,6 +4585,14 @@ impl ScenePass {
             self.extent = assembled.extent;
             self.stats = assembled.stats;
         } else {
+            // A growth reuploads the complete updated prefix to the new buffer.
+            let growing = particles_changed
+                && self
+                    .particle_offset
+                    .vertex_base
+                    .checked_mul(VERTEX_STRIDE as usize)
+                    .and_then(|base| base.checked_add(self.particles.vertex_bytes.len()))
+                    .is_none_or(|end| end > self.vertex_capacity);
             for &ChangedPackage {
                 index,
                 replanned,
@@ -4602,11 +4636,13 @@ impl ScenePass {
                         target.programmable_colour_rate = source.programmable_colour_rate;
                     }
                 }
-                queue.write_buffer(
-                    &self.vertices,
-                    offset.vertex_base as u64 * VERTEX_STRIDE,
-                    &build.vertex_bytes,
-                );
+                if !growing {
+                    queue.write_buffer(
+                        &self.vertices,
+                        offset.vertex_base as u64 * VERTEX_STRIDE,
+                        &build.vertex_bytes,
+                    );
+                }
             }
             if particles_changed {
                 self.splice_particles(device, queue, &mut rewrite)?;
@@ -5017,8 +5053,8 @@ impl ScenePass {
                 );
             }
         }
-        queue.write_buffer(&self.vertices, base, &self.particles.vertex_bytes);
-        rewrite.vertex_bytes += self.particles.vertex_bytes.len();
+        // The splice invalidates particle_axes. The first camera uploads all
+        // real corners, including the tail mesh, before consuming this range.
         let index_capacity: usize = self.items.iter().map(|item| item.triangles.len() * 3).sum();
         if index_capacity > self.index_capacity {
             self.indices = device.create_buffer(&wgpu::BufferDescriptor {
@@ -6656,6 +6692,7 @@ impl ScenePass {
         let mut previous_was_isolated = false;
         let mut saw_draw = false;
         let mut stats = self.draw_stats.get();
+        let mut pending: Option<std::ops::Range<u32>> = None;
         for &(index, start, count) in draws {
             if count == 0 {
                 continue;
@@ -6674,6 +6711,30 @@ impl ScenePass {
                     .get(index)
                     .ok_or_else(|| other("submission names no paint camera binding"))?
                     .screen_locked;
+            let end = start
+                .checked_add(count)
+                .ok_or_else(|| other("submission index range overflow"))?;
+            // Only join complete, adjacent opaque primitives in the same pass.
+            // Flush before changing any binding or crossing a feedback draw.
+            let mergeable = stage == AlphaStage::Whole
+                && pass_probe.is_none()
+                && item.key.blend == BlendMode::Opaque
+                && !item.key.destination_alpha
+                && count.is_multiple_of(3);
+            if let Some(range) = pending.take() {
+                if mergeable
+                    && range.end == start
+                    && camera_is_sub == use_sub
+                    && current == Some(item.key.variant())
+                    && material == Some(item.material)
+                {
+                    pending = Some(range.start..end);
+                    stats.logical_draws += 1;
+                    continue;
+                }
+                pass.draw_indexed(range, 0, 0..1);
+                stats.draw_calls += 1;
+            }
             if camera_is_sub != use_sub {
                 if use_sub && self.sub_camera.is_none() {
                     return Err(other("specified-camera draw has no SubCamera"));
@@ -6723,9 +6784,6 @@ impl ScenePass {
                 material = Some(item.material);
                 stats.material_sets += 1;
             }
-            let end = start
-                .checked_add(count)
-                .ok_or_else(|| other("submission index range overflow"))?;
             let isolated = item.key.blend != BlendMode::Opaque;
             // Reproduce the known public-pass boundary set once at every
             // transition involving an isolated record. Adjacent isolated
@@ -6734,7 +6792,9 @@ impl ScenePass {
             if attachment_boundary_probe && saw_draw && (isolated || previous_was_isolated) {
                 pass.insert_debug_marker("lycoris.dx12.attachment-boundary");
             }
-            if same_pass_additive_draws && item.key.blend == BlendMode::Add {
+            if mergeable {
+                pending = Some(start..end);
+            } else if same_pass_additive_draws && item.key.blend == BlendMode::Add {
                 if count % 3 != 0 {
                     return Err(other(
                         "same-pass additive diagnostic received a partial triangle",
@@ -6768,6 +6828,10 @@ impl ScenePass {
             previous_was_isolated = isolated;
             saw_draw = true;
             stats.logical_draws += 1;
+        }
+        if let Some(range) = pending {
+            pass.draw_indexed(range, 0, 0..1);
+            stats.draw_calls += 1;
         }
         self.draw_stats.set(stats);
         Ok(())
@@ -7354,19 +7418,20 @@ impl ScenePass {
                 .output
                 .get(..total)
                 .ok_or_else(|| other("compacted index range is short"))?;
-            state.upload.clear();
-            state.upload.try_reserve(total * 4).map_err(other)?;
-            for index in survivors {
-                state.upload.extend_from_slice(&index.to_le_bytes());
-            }
             let byte_base = u64::try_from(index_base).map_err(other)? * 4;
+            let size = std::mem::size_of_val(survivors) as u64;
             let end = byte_base
-                .checked_add(state.upload.len() as u64)
+                .checked_add(size)
                 .ok_or_else(|| other("index upload range overflow"))?;
             if end > (self.index_capacity as u64) * 4 {
                 return Err(other("prepared orders exceed uploaded index buffer"));
             }
-            queue.write_buffer(&self.indices, byte_base, &state.upload);
+            if let Some(size) = wgpu::BufferSize::new(size)
+                && let Some(mut staging) = queue.write_buffer_with(&self.indices, byte_base, size)
+            {
+                let (words, _) = staging.slice(..).into_chunks::<4>();
+                words.write_iter(survivors.iter().map(|i| i.to_le_bytes()));
+            }
         }
         if let Some(cost) = cost {
             cost.upload = preparation_mark(&mut phase);

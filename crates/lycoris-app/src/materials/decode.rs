@@ -899,6 +899,9 @@ fn mip_chain_bytes(dimensions: [u32; 2]) -> usize {
 
 #[derive(Debug)]
 pub struct PreparedMaterials {
+    // Successful topology scans belong to these immutable source bytes, not
+    // to a particular scene, package order or live camera.
+    pub(crate) multipass: std::sync::OnceLock<Vec<(usize, lycoris_formats::ssf::MultipassContext)>>,
     source: PreparedMaterialSource,
     digest: u64,
     entries: Vec<(Reference, PreparedImage)>,
@@ -927,6 +930,7 @@ impl PreparedMaterials {
     pub fn empty(source: PreparedMaterialSource) -> Self {
         let digest = super::content_digest(source.bytes());
         Self {
+            multipass: Default::default(),
             source,
             digest,
             entries: Vec::new(),
@@ -1120,6 +1124,7 @@ impl PreparedMaterials {
             })
             .collect();
         Some(Self {
+            multipass: self.multipass.clone(),
             source: self.source.clone(),
             digest: self.digest,
             entries,
