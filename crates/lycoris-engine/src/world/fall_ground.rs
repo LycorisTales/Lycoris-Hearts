@@ -904,7 +904,8 @@ fn group_height(
     point: [f32; 3],
     max_triangles: usize,
 ) -> io::Result<Option<GroupHeight>> {
-    use crate::fall_control::ee::{add, le, lt, mul, sub};
+    use crate::fall_control::ee::{add, le, lt};
+    use lycoris_core::landscape::{cross_point_y, directed_edge, local_xz, middle_point};
     use lycoris_formats::reader::Reader;
     if state.flags & 0x8000 != 0 {
         return Ok(None);
@@ -916,8 +917,7 @@ fn group_height(
             .map(f32::from_bits)
             .map_err(io::Error::other)
     };
-    let x = sub(point[0], state.origin[0]);
-    let z = sub(point[2], state.origin[2]);
+    let [x, z] = local_xz(point, state.origin);
     if !le(bound(0x18)?, x) || !le(bound(0x20)?, z) || lt(bound(0x24)?, x) || lt(bound(0x2c)?, z) {
         return Ok(None);
     }
@@ -937,13 +937,7 @@ fn group_height(
         }
         Ok(quad)
     };
-    // (q - p) x (point - p) in X/Z: mula.s, then msub.s's own product.
-    let edge = |p: [f32; 4], q: [f32; 4]| {
-        sub(
-            mul(sub(q[0], p[0]), sub(z, p[2])),
-            mul(sub(q[2], p[2]), sub(x, p[0])),
-        )
-    };
+    let edge = |p, q| directed_edge(p, q, [x, z]);
     for triangle in triangles {
         let reader = Reader::new(triangle);
         let index = |offset| reader.u16(offset).map_err(io::Error::other);
@@ -968,46 +962,6 @@ fn group_height(
     Ok(None)
 }
 
-/// VU0 macro lanes then FPU: the plane through a, b, c at local x/z. A zero
-/// is added before each product; a zero X/Z determinant divides by one.
-fn cross_point_y(x: f32, z: f32, a: [f32; 4], b: [f32; 4], c: [f32; 4]) -> f32 {
-    use crate::fall_control::ee::{add, div, eq, mul, sub};
-    let lift = |value| add(0.0, value);
-    let first = [sub(b[0], a[0]), sub(b[1], a[1]), sub(b[2], a[2])];
-    let second = [sub(c[0], a[0]), sub(c[1], a[1]), sub(c[2], a[2])];
-    let determinant = sub(lift(mul(first[0], second[2])), mul(first[2], second[0]));
-    let normal_x = sub(
-        mul(lift(first[1]), lift(second[2])),
-        mul(lift(first[2]), lift(second[1])),
-    );
-    let normal_z = sub(
-        mul(lift(first[0]), lift(second[1])),
-        mul(lift(first[1]), lift(second[0])),
-    );
-    let sum = add(
-        lift(mul(sub(x, a[0]), normal_x)),
-        mul(sub(z, a[2]), normal_z),
-    );
-    let divisor = if eq(0.0, determinant) {
-        1.0
-    } else {
-        determinant
-    };
-    add(div(sum, divisor), a[1])
-}
-
-/// The mean of the lowest and highest Y.
-fn middle_point(a: f32, b: f32, c: f32) -> f32 {
-    use crate::fall_control::ee::{add, le, lt, mul};
-    let (mut low, mut high) = if lt(a, b) { (a, b) } else { (b, a) };
-    if !le(low, c) {
-        low = c;
-    } else if lt(high, c) {
-        high = c;
-    }
-    mul(0.5, add(low, high))
-}
-
 /// The landscape's cross-line search in the first-crossing form the cross
 /// vector uses (nearest false), in EE words: local X/Z straddle tests per
 /// edge, the crossing as start + motion*num/den, and the outputs moved by the
@@ -1020,7 +974,8 @@ pub fn landscape_cross_line(
     to: NativeQuad,
     max_edges: usize,
 ) -> io::Result<Option<crate::movement::CrossSegment>> {
-    use crate::fall_control::ee::{add, div, eq, lt, mul, sub};
+    use crate::fall_control::ee::add;
+    use lycoris_core::landscape::{Cast, local_xz};
     use lycoris_formats::reader::Reader;
     let (edges, tail) = group.edges.as_chunks::<4>();
     if !tail.is_empty() || edges.len() > max_edges {
@@ -1030,9 +985,10 @@ pub fn landscape_cross_line(
         ));
     }
     let origin = state.origin;
-    let start = [sub(from.lane(0), origin[0]), sub(from.lane(2), origin[2])];
-    let end = [sub(to.lane(0), origin[0]), sub(to.lane(2), origin[2])];
-    let motion = [sub(end[0], start[0]), sub(end[1], start[1])];
+    let cast = Cast::new(
+        local_xz([from.lane(0), 0., from.lane(2)], origin),
+        local_xz([to.lane(0), 0., to.lane(2)], origin),
+    );
     let vertex = |index: u16| -> io::Result<[f32; 3]> {
         let reader = Reader::new(vertices);
         let base = usize::from(index) * 16;
@@ -1053,40 +1009,9 @@ pub fn landscape_cross_line(
         let reader = Reader::new(edge);
         let first = vertex(reader.u16(0).map_err(io::Error::other)?)?;
         let second = vertex(reader.u16(2).map_err(io::Error::other)?)?;
-        // The edge's ends lie on both sides of the motion.
-        let behind = sub(start[1], first[2]);
-        let side_a = add(
-            mul(motion[0], behind),
-            mul(motion[1], sub(first[0], start[0])),
-        );
-        let side_b = add(
-            mul(motion[0], sub(start[1], second[2])),
-            mul(motion[1], sub(second[0], start[0])),
-        );
-        if !lt(mul(side_a, side_b), 0.0) {
+        let Some(cross) = cast.intersection(first, second) else {
             continue;
-        }
-        // The motion's ends lie on both sides of the edge.
-        let span = [sub(second[0], first[0]), sub(second[2], first[2])];
-        let across = mul(span[1], sub(start[0], first[0]));
-        let side_from = add(mul(span[0], sub(first[2], start[1])), across);
-        let side_to = add(
-            mul(span[0], sub(first[2], end[1])),
-            mul(span[1], sub(end[0], first[0])),
-        );
-        if !lt(mul(side_from, side_to), 0.0) {
-            continue;
-        }
-        // The product divides, not a precomputed parameter.
-        let denominator = sub(mul(motion[0], span[1]), mul(motion[1], span[0]));
-        if eq(0.0, denominator) {
-            continue;
-        }
-        let numerator = sub(mul(span[0], behind), across);
-        let cross = [
-            add(start[0], div(mul(motion[0], numerator), denominator)),
-            add(start[1], div(mul(motion[1], numerator), denominator)),
-        ];
+        };
         return Ok(Some(crate::movement::CrossSegment {
             a: placed(first),
             b: placed(second),

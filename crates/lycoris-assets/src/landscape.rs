@@ -1,4 +1,8 @@
 //! Recovered RLF landscape operations; no inferred terrain or miss fallback.
+use lycoris_core::{
+    landscape::{Cast, cross_point_y, directed_edge, local_xz, middle_point, sub},
+    r5900::add_register as add,
+};
 use std::io;
 
 /// Scene adapter retains checked object identities across handler changes.
@@ -373,8 +377,8 @@ pub struct BackgroundSelection {
 impl BackgroundSelection {
     pub fn new(effective_y: f32) -> io::Result<Self> {
         const QUERY_DROP: f32 = 28.0;
-        let query_y = effective_y - QUERY_DROP;
-        let event_y = QUERY_DROP + query_y;
+        let query_y = sub(effective_y, QUERY_DROP);
+        let event_y = add(QUERY_DROP, query_y);
         if ![effective_y, query_y, event_y]
             .into_iter()
             .all(f32::is_finite)
@@ -401,7 +405,7 @@ impl BackgroundSelection {
     /// Group index replaces payload's high byte for normal/camera hits. Event
     /// lane masks preserve the payload's high byte.
     pub fn consider(&mut self, group_index: u8, flags: u16, hit: &GroupHit) -> io::Result<()> {
-        let delta = hit.height - self.query_y;
+        let delta = sub(hit.height, self.query_y);
         if !hit.height.is_finite() || !delta.is_finite() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -411,7 +415,7 @@ impl BackgroundSelection {
         let tagged = (hit.payload & 0x00ff_ffff) | (u32::from(group_index) << 24);
         match hit.kind {
             0 => {
-                if hit.height < self.query_y - 250. {
+                if hit.height < sub(self.query_y, 250.) {
                     return Ok(());
                 }
                 let accept = match self.normal_delta {
@@ -434,7 +438,7 @@ impl BackgroundSelection {
                 }
             }
             1 | 3 => {
-                let difference = hit.height - self.event_y;
+                let difference = sub(hit.height, self.event_y);
                 if !difference.is_finite() {
                     return Err(io::Error::new(
                         io::ErrorKind::Unsupported,
@@ -500,7 +504,7 @@ pub fn query_group(
             .map_err(io::Error::other)
     };
     let bounds = [float(0x18)?, float(0x20)?, float(0x24)?, float(0x2c)?];
-    let xz = [point[0] - state.origin[0], point[2] - state.origin[2]];
+    let xz = local_xz(point, state.origin);
     if !bounds
         .into_iter()
         .chain(xz)
@@ -537,7 +541,7 @@ pub fn query_group(
         let c = vertex(reader.u16(4).map_err(io::Error::other)?)?;
         let mut inside = true;
         for (a, b) in [(a, b), (b, c), (c, a)] {
-            let edge = (b[0] - a[0]) * (xz[1] - a[2]) - (b[2] - a[2]) * (xz[0] - a[0]);
+            let edge = directed_edge(a, b, xz);
             if !edge.is_finite() {
                 return Err(invalid());
             }
@@ -559,10 +563,7 @@ pub fn query_group(
                 if ![a[1], b[1], c[1]].into_iter().all(f32::is_finite) {
                     return Err(invalid());
                 }
-                (
-                    (a[1].min(b[1]).min(c[1]) + a[1].max(b[1]).max(c[1])) * 0.5,
-                    None,
-                )
+                (middle_point(a[1], b[1], c[1]), None)
             }
             _ => {
                 return Err(io::Error::new(
@@ -571,7 +572,7 @@ pub fn query_group(
                 ));
             }
         };
-        let height = height + state.origin[1];
+        let height = add(height, state.origin[1]);
         if !height.is_finite() {
             return Err(invalid());
         }
@@ -590,7 +591,7 @@ pub fn query_group(
 /// local X/Z point against a normal-group triangle. This does not test
 /// containment.
 /// Preserve the engine's zero-divisor substitution rather than rejecting a
-/// degenerate triangle. Ordered host f32, not exact VU exceptional arithmetic.
+/// degenerate triangle.
 pub fn triangle_height(vertices: [[f32; 3]; 3], point_xz: [f32; 2]) -> io::Result<f32> {
     let invalid = || {
         io::Error::new(
@@ -606,18 +607,9 @@ pub fn triangle_height(vertices: [[f32; 3]; 3], point_xz: [f32; 2]) -> io::Resul
     {
         return Err(invalid());
     }
-    let first = std::array::from_fn::<_, 3, _>(|i| vertices[1][i] - vertices[0][i]);
-    let second = std::array::from_fn::<_, 3, _>(|i| vertices[2][i] - vertices[0][i]);
-    let denominator = first[0] * second[2] - first[2] * second[0];
-    let normal_x = first[1] * second[2] - first[2] * second[1];
-    let normal_z = first[0] * second[1] - first[1] * second[0];
-    let x = (point_xz[0] - vertices[0][0]) * normal_x;
-    let z = (point_xz[1] - vertices[0][2]) * normal_z;
-    let height = (x + z) / if denominator == 0. { 1. } else { denominator } + vertices[0][1];
-    if ![denominator, normal_x, normal_z, x, z, height]
-        .into_iter()
-        .all(f32::is_finite)
-    {
+    let [a, b, c] = vertices.map(|[x, y, z]| [x, y, z, 1.0]);
+    let height = cross_point_y(point_xz[0], point_xz[1], a, b, c);
+    if !height.is_finite() {
         return Err(invalid());
     }
     Ok(height)
@@ -628,12 +620,6 @@ pub struct CrossSegment {
     pub a: [f32; 3],
     pub b: [f32; 3],
     pub cross: [f32; 3],
-}
-
-/// The engine's `c.lt.s` compare: false for an unordered pair, which is what
-/// the following `bc1f` branches on. `a >= b` would not reproduce that.
-fn is_less(a: f32, b: f32) -> bool {
-    matches!(a.partial_cmp(&b), Some(std::cmp::Ordering::Less))
 }
 
 pub fn search_cross_line(
@@ -681,18 +667,15 @@ pub fn search_cross_line_mode(
         }
         Ok(result)
     };
-    let start = [from[0] - state.origin[0], from[2] - state.origin[2]];
-    let end = [to[0] - state.origin[0], to[2] - state.origin[2]];
-    let motion = [end[0] - start[0], end[1] - start[1]];
-    if !start
+    if !from
         .into_iter()
-        .chain(end)
-        .chain(motion)
+        .chain(to)
         .chain(state.origin)
         .all(f32::is_finite)
     {
         return Err(invalid());
     }
+    let cast = Cast::new(local_xz(from, state.origin), local_xz(to, state.origin));
     let mut nearest = None;
     let mut distance = f32::MAX;
     for edge in edges {
@@ -700,65 +683,35 @@ pub fn search_cross_line_mode(
         let first = vertex(reader.u16(0).map_err(io::Error::other)?)?;
         let second = vertex(reader.u16(2).map_err(io::Error::other)?)?;
 
-        let side_a = motion[0] * (start[1] - first[2]) + motion[1] * (first[0] - start[0]);
-        let side_b = motion[0] * (start[1] - second[2]) + motion[1] * (second[0] - start[0]);
-        if !is_less(side_a * side_b, 0.) {
-            continue;
+        if !first.into_iter().chain(second).all(f32::is_finite) {
+            return Err(invalid());
         }
-
-        let span = [second[0] - first[0], second[2] - first[2]];
-        let side_from = span[0] * (first[2] - start[1]) + span[1] * (start[0] - first[0]);
-        let side_to = span[0] * (first[2] - end[1]) + span[1] * (end[0] - first[0]);
-        if !is_less(side_from * side_to, 0.) {
+        let Some(cross) = cast.intersection(first, second) else {
             continue;
-        }
-
-        let denominator = motion[0] * span[1] - motion[1] * span[0];
-        if denominator == 0. {
-            continue;
-        }
-        let parameter =
-            (span[0] * (start[1] - first[2]) - span[1] * (start[0] - first[0])) / denominator;
-        let cross = [
-            start[0] + motion[0] * parameter,
-            start[1] + motion[1] * parameter,
-        ];
-        let segment = CrossSegment {
-            a: [
-                first[0] + state.origin[0],
-                first[1] + state.origin[1],
-                first[2] + state.origin[2],
-            ],
-            b: [
-                second[0] + state.origin[0],
-                second[1] + state.origin[1],
-                second[2] + state.origin[2],
-            ],
-            cross: [cross[0] + state.origin[0], 0., cross[1] + state.origin[2]],
         };
-        if ![
-            side_a,
-            side_b,
-            side_from,
-            side_to,
-            denominator,
-            parameter,
-            cross[0],
-            cross[1],
-        ]
-        .into_iter()
-        .chain(segment.a)
-        .chain(segment.b)
-        .all(f32::is_finite)
+        let placed = |v: [f32; 3]| std::array::from_fn(|i| add(v[i], state.origin[i]));
+        let segment = CrossSegment {
+            a: placed(first),
+            b: placed(second),
+            cross: [
+                add(cross[0], state.origin[0]),
+                0.,
+                add(cross[1], state.origin[2]),
+            ],
+        };
+        if !segment
+            .cross
+            .into_iter()
+            .chain(segment.a)
+            .chain(segment.b)
+            .all(f32::is_finite)
         {
             return Err(invalid());
         }
         if !nearest_only {
             return Ok(Some(segment));
         }
-        let dx = segment.cross[0] - from[0];
-        let dz = segment.cross[2] - from[2];
-        let length = (dx * dx + dz * dz).sqrt();
+        let length = cast.distance(cross);
         if length < distance {
             nearest = Some(segment);
             distance = length;

@@ -2,6 +2,7 @@
 pub mod digest;
 pub mod file;
 pub mod frustum;
+pub mod landscape;
 pub mod r5900;
 pub mod snapshot;
 use serde::{Deserialize, Serialize};
