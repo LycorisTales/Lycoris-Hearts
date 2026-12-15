@@ -464,13 +464,17 @@ impl LightFlarePass {
         });
         let levels_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("light glare layers"),
-            entries: &std::array::from_fn::<_, 5, _>(|binding| wgpu::BindGroupLayoutEntry {
+            entries: &std::array::from_fn::<_, 6, _>(|binding| wgpu::BindGroupLayoutEntry {
                 binding: binding as u32,
                 visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
+                ty: if binding == 5 {
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)
+                } else {
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    }
                 },
                 count: None,
             }),
@@ -478,9 +482,13 @@ impl LightFlarePass {
         let glare_levels_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("light glare layers"),
             layout: &levels_layout,
-            entries: &std::array::from_fn::<_, 5, _>(|binding| wgpu::BindGroupEntry {
+            entries: &std::array::from_fn::<_, 6, _>(|binding| wgpu::BindGroupEntry {
                 binding: binding as u32,
-                resource: wgpu::BindingResource::TextureView(&levels[binding].view),
+                resource: if binding == 5 {
+                    wgpu::BindingResource::Sampler(&sampler)
+                } else {
+                    wgpu::BindingResource::TextureView(&levels[binding].view)
+                },
             }),
         });
         let glare_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
