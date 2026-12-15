@@ -607,6 +607,17 @@ pub fn triangle_height(vertices: [[f32; 3]; 3], point_xz: [f32; 2]) -> io::Resul
     {
         return Err(invalid());
     }
+    // The checked asset interface cannot represent extended register
+    // exponents. Reject overflowing edge deltas before products can cancel.
+    for vertex in &vertices[1..] {
+        if vertex
+            .iter()
+            .zip(vertices[0])
+            .any(|(v, base)| !(v - base).is_finite())
+        {
+            return Err(invalid());
+        }
+    }
     let [a, b, c] = vertices.map(|[x, y, z]| [x, y, z, 1.0]);
     let height = cross_point_y(point_xz[0], point_xz[1], a, b, c);
     if !height.is_finite() {
