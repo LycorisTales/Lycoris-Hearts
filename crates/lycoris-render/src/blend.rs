@@ -119,8 +119,7 @@ pub fn transparent_override(mode: u8, slot_blends_already: bool) -> io::Result<O
 
 pub const COLOUR_RATE_TRANSPARENT_MODE: u8 = 2;
 
-/// The four blend equations this family produces. Anything else is an
-/// unsupported layout, reported with its ALPHA selectors rather than drawn.
+/// Supported blend equations. DestinationAdd requires scene feedback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BlendMode {
@@ -160,7 +159,7 @@ impl BlendMode {
     ///
     /// `A == B` collapses to `Cs` whatever C and D select, so it is opaque.
     /// `(0,2,0,1)` is `Cs*As + Cd`, `(0,1,0,1)` is `Cs*As + Cd*(1-As)`, and
-    /// `(2,0,0,1)` is `Cd - Cs*As`, the subtractive blend. Every other
+    /// `(2,0,0,1)` is `Cd - Cs*As`. Selector 0x49 adds `Cd*As` to `Cd`. Other
     /// combination falls back to ordinary alpha blending, a permissive
     /// default: use [`Self::classify_checked`] where an unnamed combination
     /// must be reported.
@@ -194,7 +193,9 @@ impl BlendMode {
     /// Sprite pipelines lack a destination snapshot. Keep their existing refusal.
     pub(crate) fn classify_sprite(alpha: GsAlpha) -> io::Result<Self> {
         match Self::classify_checked(alpha)? {
-            Self::DestinationAdd => Err(unsupported("sprite blend requires destination feedback")),
+            Self::DestinationAdd => Err(unsupported(
+                "sprite blend requires destination feedback".to_owned(),
+            )),
             mode => Ok(mode),
         }
     }
