@@ -526,10 +526,14 @@ pub fn check_carried_copy_with(
             },
         )
         .collect();
-    for (layout, (reference_batches, carried_batches)) in
-        [(&batches, &arena_batches), (&small, &small)]
-            .into_iter()
-            .enumerate()
+    for (layout, (reference_batches, carried_batches)) in [
+        (batches.as_slice(), arena_batches.as_slice()),
+        (small.as_slice(), small.as_slice()),
+        // A single seven-primed batch can keep the receiver in slot zero.
+        (&small[..1], &small[..1]),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let mut pictures: Vec<Vec<u8>> = Vec::new();
         pictures.try_reserve_exact(2)?;

@@ -190,6 +190,11 @@ fn a_new_size_replaces_only_the_scene_copy() -> Result<(), Box<dyn std::error::E
     assert_eq!(pass.checkpoint(), before);
     assert_eq!(pass.history, history);
     assert_eq!(pass.composite_pipeline, composite);
-    assert!(pass.configure_target(&device, [0, 32], 1).is_err());
+    let visible = pass.visible.clone();
+    pass.configure_target(&device, [80, 32], 4)?;
+    assert_eq!(pass.visible, visible);
+    assert_eq!(pass.history, history);
+    assert_eq!(pass.checkpoint(), before);
+    assert!(pass.configure_target(&device, [0, 32], 4).is_err());
     Ok(())
 }

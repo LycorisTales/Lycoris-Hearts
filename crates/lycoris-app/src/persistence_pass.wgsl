@@ -14,6 +14,8 @@ struct Parameters {
 @group(0) @binding(3) var next: texture_storage_2d<rgba8unorm, write>;
 
 @group(0) @binding(4) var history_sampler: sampler;
+@group(0) @binding(5) var<storage, read_write> next_visible: atomic<u32>;
+@group(0) @binding(6) var<uniform> visible: vec4<u32>;
 
 fn texel(which: u32, at: vec2<i32>) -> vec4<u32> {
     if which == 0u {
@@ -90,6 +92,9 @@ fn history(@builtin(global_invocation_id) position: vec3<u32>) {
             destination = vec4(min(blended, vec3<u32>(255u)), source.a);
         }
     }
+    // Only zero alpha everywhere proves that all layer tests must fail.
+    // Keep RGB history even for transparent texels.
+    if destination.a != 0u { atomicStore(&next_visible, 1u); }
     textureStore(next, at, vec4<f32>(destination) / 255.0);
 }
 
@@ -112,7 +117,7 @@ fn layer_sample(u: i32, v: i32) -> vec4<u32> {
     let host = vec2<i32>(position.xy);
     let relative = host - vec2<i32>(parameters.viewport.xy);
     var destination = vec4<u32>(round(textureLoad(scene, host, 0) * 255.0));
-    if any(relative < vec2(0)) || any(relative >= vec2<i32>(parameters.viewport.zw)) {
+    if visible.x == 0u || any(relative < vec2(0)) || any(relative >= vec2<i32>(parameters.viewport.zw)) {
         return vec4<f32>(destination) / 255.0;
     }
     let at = vec2<i32>((vec2<f32>(relative) + vec2(0.5)) * vec2(576., 416.) / vec2<f32>(parameters.viewport.zw));

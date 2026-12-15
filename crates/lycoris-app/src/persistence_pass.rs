@@ -32,6 +32,8 @@ pub(crate) struct PersistencePass {
     samples: u32,
     scene: wgpu::Texture,
     history: [wgpu::Texture; 2],
+    // Each flag travels with its history slot, including on rewind.
+    visible: [wgpu::Buffer; 2],
     copy_pipeline: wgpu::RenderPipeline,
     copy_layout: wgpu::BindGroupLayout,
     compute_pipeline: wgpu::ComputePipeline,
@@ -116,12 +118,37 @@ impl PersistencePass {
             label: Some("persistence immutable scene snapshot"),
             entries: &[texture(0, wgpu::ShaderStages::FRAGMENT)],
         });
+        let visible = std::array::from_fn(|_| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("persistence history visibility"),
+                size: 16,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::UNIFORM
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+        let visibility_entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: wgpu::BindingType::Buffer {
+                ty,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
         let compute_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("persistence retained history update"),
             entries: &[
                 texture(0, wgpu::ShaderStages::COMPUTE),
                 texture(1, wgpu::ShaderStages::COMPUTE),
                 parameters(wgpu::ShaderStages::COMPUTE),
+                visibility_entry(
+                    5,
+                    wgpu::ShaderStages::COMPUTE,
+                    wgpu::BufferBindingType::Storage { read_only: false },
+                ),
                 wgpu::BindGroupLayoutEntry {
                     binding: 3,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -140,6 +167,11 @@ impl PersistencePass {
                 texture(0, wgpu::ShaderStages::FRAGMENT),
                 texture(1, wgpu::ShaderStages::FRAGMENT),
                 parameters(wgpu::ShaderStages::FRAGMENT),
+                visibility_entry(
+                    6,
+                    wgpu::ShaderStages::FRAGMENT,
+                    wgpu::BufferBindingType::Uniform,
+                ),
                 wgpu::BindGroupLayoutEntry {
                     binding: 4,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -229,6 +261,7 @@ impl PersistencePass {
             samples,
             scene,
             history,
+            visible,
             copy_pipeline,
             copy_layout,
             compute_pipeline,
@@ -295,6 +328,7 @@ impl PersistencePass {
         if self.samples != samples {
             let mut replacement = Self::with_samples(device, target, samples)?;
             std::mem::swap(&mut replacement.history, &mut self.history);
+            std::mem::swap(&mut replacement.visible, &mut self.visible);
             replacement.active = self.active;
             replacement.initialized = self.initialized;
             replacement.restarts = self.restarts;
@@ -387,6 +421,7 @@ impl PersistencePass {
             "persistence capture preceding buckets",
         );
         if advance {
+            encoder.clear_buffer(&self.visible[next_index], 0, None);
             let compute_bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("persistence old and next history"),
                 layout: &self.compute_layout,
@@ -398,6 +433,10 @@ impl PersistencePass {
                         resource: parameters.as_entire_binding(),
                     },
                     texture_binding(3, &next),
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: self.visible[next_index].as_entire_binding(),
+                    },
                 ],
             });
             {
@@ -416,6 +455,10 @@ impl PersistencePass {
             entries: &[
                 texture_binding(0, &snapshot),
                 texture_binding(1, &next),
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: self.visible[next_index].as_entire_binding(),
+                },
                 wgpu::BindGroupEntry {
                     binding: 4,
                     resource: wgpu::BindingResource::Sampler(&self.history_sampler),
@@ -458,6 +501,12 @@ impl PersistencePass {
         if pixels.len() != HISTORY_BYTES {
             return Err("the persistence history must contain 128x256 RGBA pixels".into());
         }
+        let visible = pixels.chunks_exact(4).any(|pixel| pixel[3] != 0);
+        queue.write_buffer(
+            &self.visible[self.active],
+            0,
+            &u32::from(visible).to_le_bytes(),
+        );
         queue.write_texture(
             self.history[self.active].as_image_copy(),
             pixels,

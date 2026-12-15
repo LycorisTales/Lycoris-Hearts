@@ -484,6 +484,82 @@ pub fn encode_scene_slots(
             batch.phase.framebuffer_alpha_msb,
         )?);
     }
+    // A constant seven prime never reads scene alpha, and only the
+    // counter bounds can pass the resolve. Preserve slot zero in place,
+    // keeping just that rectangle in slot one for the resolve shader.
+    if let ([batch], Some([width, height])) = (batches, viewport)
+        && samples > 1
+        && !whole_target_copy
+        && probe() == Probe::default()
+        && crate::shadow_resolve::constant_prime(batch.setup) == Some(7)
+        && batch.phase.resolve_colour
+    {
+        let bounds = resolve_scissor(batch.volumes, width, height);
+        let rect = scissor.map_or(bounds, |limit| {
+            crate::shadow_volume::intersect_scissor(bounds, limit)
+        });
+        let [x, y, w, h] = rect;
+        if !empty_rect(rect)
+            && u64::from(w) * u64::from(h) < u64::from(width) * u64::from(height) / 2
+        {
+            let saved = source_binding(
+                device,
+                colour,
+                cache,
+                1,
+                slots[1],
+                batch.rgb,
+                batch.alpha,
+                batch.phase.framebuffer_alpha_msb,
+            )?;
+            {
+                let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("shadow receiver region"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: slots[1],
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                pass.set_scissor_rect(x, y, w, h);
+                colour.copy(&mut pass, &bindings[0]);
+            }
+            encode(
+                encoder,
+                colour,
+                volume,
+                Attachments {
+                    output: slots[0],
+                    resolve: Some(resolved),
+                    receiver_depth: depth,
+                    viewport,
+                    carry: Some([0; 4]),
+                    settled: None,
+                    scissor,
+                },
+                Batch {
+                    source: &saved,
+                    volumes: batch.volumes,
+                    setup: batch.setup,
+                    resolve_colour: true,
+                },
+            );
+            return Ok(0);
+        }
+    }
     // The rectangle the previous batch's resolve may have written, which is the
     // only part of this batch's output slot that is out of date. `None` means
     // "not known", and the batch copies the whole target.
