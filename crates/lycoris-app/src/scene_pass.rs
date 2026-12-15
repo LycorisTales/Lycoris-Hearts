@@ -1129,6 +1129,9 @@ struct ParticleBuild {
     draws: Vec<EngineDraw>,
     /// Per submitting draw, in the same order: the shader flag word.
     flags: Vec<u32>,
+    // Maximum corner alpha per submitting engine draw, before texture modulation.
+    // Tail meshes follow these items and have no inferred bound.
+    alpha_peaks: Vec<u8>,
     /// Per source, in the same order as the tick's sources.
     digests: Vec<String>,
     engines: usize,
@@ -1153,6 +1156,7 @@ impl ParticleBuild {
         self.item_sources.clear();
         self.draws.clear();
         self.flags.clear();
+        self.alpha_peaks.clear();
         self.digests.clear();
         self.engines = 0;
         self.quads = 0;
@@ -1174,6 +1178,7 @@ impl ParticleBuild {
         self.item_sources.clone_from(&source.item_sources);
         self.draws.clone_from(&source.draws);
         self.flags.clone_from(&source.flags);
+        self.alpha_peaks.clone_from(&source.alpha_peaks);
         self.digests.clone_from(&source.digests);
         self.engines = source.engines;
         self.quads = source.quads;
@@ -1371,7 +1376,13 @@ fn build_particle_content(
         triangles
             .try_reserve_exact(draw.elements.len() * 2)
             .map_err(other)?;
+        let mut peak = 0u8;
         for (index, element) in draw.elements.iter().enumerate() {
+            // quad_for uses the same endpoint colours for every camera.
+            peak = peak.max(element.colour[3] as u8);
+            if let Some(tail) = element.tail_colour {
+                peak = peak.max(tail[3] as u8);
+            }
             let base = u32::try_from(vertex_base + index * 4).map_err(other)?;
             // The centre, once per corner: the near-plane stage and the depth
             // key see what VU1 sees.
@@ -1381,6 +1392,8 @@ fn build_particle_content(
             triangles.push([base, base + 1, base + 2]);
             triangles.push([base + 1, base + 2, base + 3]);
         }
+        build.alpha_peaks.try_reserve(1).map_err(other)?;
+        build.alpha_peaks.push(peak);
         build.quads += draw.elements.len();
         build.items.try_reserve(1).map_err(other)?;
         build.items.push(SceneItem {
@@ -3855,12 +3868,9 @@ impl ScenePass {
         item: &SceneItem,
         peaks: &BTreeMap<usize, u8>,
     ) -> Option<u32> {
-        let (bytes, local) = if index >= self.particle_offset.item_base {
-            (
-                self.particles.vertex_bytes.as_slice(),
-                item.vertex_base
-                    .checked_sub(self.particle_offset.vertex_base),
-            )
+        let vertex = if let Some(local) = index.checked_sub(self.particle_offset.item_base) {
+            // The camera-facing stream is still a placeholder during planning.
+            *self.particles.alpha_peaks.get(local)?
         } else {
             let package = self
                 .offsets
@@ -3878,22 +3888,14 @@ impl ScenePass {
             }) {
                 return None;
             }
-            (build.vertex_bytes.as_slice(), Some(local))
+            let stride = VERTEX_STRIDE as usize;
+            build
+                .vertex_bytes
+                .get(local.checked_mul(stride)?..end.checked_mul(stride)?)?
+                .chunks_exact(stride)
+                .map(|vertex| vertex[COLOUR_LANE_OFFSET + 3])
+                .max()?
         };
-        let local = local?;
-        let stride = VERTEX_STRIDE as usize;
-        let range = local
-            .checked_mul(stride)
-            .zip(
-                local
-                    .checked_add(item.vertex_count)
-                    .and_then(|end| end.checked_mul(stride)),
-            )
-            .and_then(|(start, end)| bytes.get(start..end))?;
-        let vertex = range
-            .chunks_exact(stride)
-            .map(|vertex| vertex[COLOUR_LANE_OFFSET + 3])
-            .max()?;
         let peak = if item.key.textured {
             let texel = *peaks.get(&item.material)?;
             u32::from(texel) * u32::from(vertex) >> 7

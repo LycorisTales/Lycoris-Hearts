@@ -448,6 +448,27 @@ fn a_line_segment_with_an_end_outside_the_clip_box_is_left_out() -> io::Result<(
 }
 
 #[test]
+fn particle_alpha_bounds_follow_both_endpoints_before_camera_expansion() -> io::Result<()> {
+    let mut draw = engine_draw(37, &[[0.0, 0.0, 30.0]]);
+    draw.elements[0].colour[3] = 64.0;
+    draw.elements[0].tail_colour = Some([0.0, 0.0, 0.0, 193.0]);
+    let mut build = ParticleBuild::default();
+    build_particle_content(
+        &particles(vec![draw]),
+        SceneOptions::default(),
+        None,
+        &mut Vec::new(),
+        &mut build,
+    )?;
+    let mut copy = ParticleBuild::default();
+    copy.clone_from_source(&build);
+    assert_eq!(copy.alpha_peaks, [193]);
+    copy.clear();
+    assert!(copy.alpha_peaks.is_empty());
+    Ok(())
+}
+
+#[test]
 fn particle_engines_take_fba_from_the_renderer_constructor() -> io::Result<()> {
     // Map 68/819's engines carry persistence flags 0x0E: bit 1 makes FBA_1 = 1,
     // so particles never enter the persistence filter's alpha-LESS-128 capture.
