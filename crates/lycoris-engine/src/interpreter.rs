@@ -2228,7 +2228,13 @@ impl Interpreter {
                         Ok(random.next_event_value())
                     })
                 })?;
-                host.request(EngineRequest::BackgroundLoad { origin, request })?;
+                // Replacing an attached primary must stop its map scripts while
+                // the outgoing tree is still available to their cleanup blocks.
+                self.request_with_script_values(
+                    host,
+                    index,
+                    EngineRequest::BackgroundLoad { origin, request },
+                )?;
                 Ok(0)
             }
             0x4c => host.background_global_command(crate::commands::request::BackgroundCommand {

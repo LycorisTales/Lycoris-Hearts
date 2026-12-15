@@ -347,6 +347,91 @@ fn state_four_holds_the_persons_with_flag_562_once_the_slot_has_loaded() -> io::
 }
 
 #[test]
+fn scripted_primary_load_retires_old_scripts_before_reusing_their_numbers() -> io::Result<()> {
+    use crate::{interpreter::Interpreter, rng::EngineRandom, world::WorldHost};
+    use std::sync::Arc;
+
+    fn program(words: &[u32]) -> Arc<[u8]> {
+        std::iter::once(0x0144_5645u32)
+            .chain(words.iter().copied())
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>()
+            .into()
+    }
+
+    let mut world = map_initializer_world()?;
+    world.field_active = true;
+    let mut scripts = Interpreter::new(
+        world.session_seed.as_ref().unwrap().state.flags.clone(),
+        EngineRandom::from_seed(19),
+    );
+    let mut host = WorldHost {
+        world: &mut world,
+        assets: &mut NoAssets,
+    };
+    // Duplicate class one: a live script of the same mode and number blocks
+    // the incoming map's initializer. The cleanup marker clears flag 22.
+    let old = program(&[2, 9, 0x0102, 0x00ff_fffe, 0xf000_00f0, 0x0110, 22, 0, 1, 5]);
+    scripts.flags.set(22, true);
+    for number in [17, 18] {
+        let started = scripts.set_prepared_script_number(
+            &mut host,
+            old.clone(),
+            MAP_SCRIPT_MODE,
+            number,
+            0,
+            0,
+            0.0,
+        )?;
+        assert!(started.slot.is_some());
+    }
+
+    // Dispatch actual load instructions. Reusing the primary, preloading a
+    // secondary and refusing an invalid map must all leave the scripts live.
+    let current = u32::from(host.world.map.slots.slots()[0].map);
+    let event = program(&[
+        0,
+        0,
+        0x0140,
+        current,
+        0x0001_0140,
+        12,
+        0x0140,
+        9999,
+        0x0140,
+        13,
+        0,
+    ]);
+    let caller = scripts
+        .set_prepared_script_number(&mut host, event, 1, 7, 0, 0, 0.0)?
+        .slot
+        .unwrap();
+    for _ in 0..3 {
+        scripts.step_process(&mut host, caller)?;
+        assert!(scripts.flags.get(22));
+        assert!(scripts.script_running(MAP_SCRIPT_MODE, 17));
+        assert!(scripts.script_running(MAP_SCRIPT_MODE, 18));
+    }
+    scripts.step_process(&mut host, caller)?;
+    assert_eq!(host.world.map.slots.slots()[0].map, 13);
+    assert!(!scripts.flags.get(22));
+    assert!(!scripts.script_running(MAP_SCRIPT_MODE, 17));
+    assert!(!scripts.script_running(MAP_SCRIPT_MODE, 18));
+    assert!(scripts.script_running(1, 7));
+    let incoming = scripts.set_prepared_script_number(
+        &mut host,
+        program(&[2, 0, 0]),
+        MAP_SCRIPT_MODE,
+        17,
+        0,
+        0,
+        0.0,
+    )?;
+    assert!(incoming.slot.is_some() && !incoming.duplicate_refused);
+    Ok(())
+}
+
+#[test]
 fn state_one_stops_a_running_mode_three_script_298() -> io::Result<()> {
     use crate::{interpreter::Interpreter, rng::EngineRandom};
     let mut world = map_initializer_world()?;
