@@ -73,6 +73,7 @@ const FLAG_PARTICLE_FILTER: u32 = 4096u;
 const FLAG_PROJECTOR: u32 = 8192u;
 // The island lanes are live: a filtered tap stays inside the UV island.
 const FLAG_UV_ISLAND: u32 = 16384u;
+const FLAG_DESTINATION_ADD: u32 = 32768u;
 
 // 128 is the GS 1.0. 255 is the byte ceiling every stage clamps to.
 const GS_ONE: f32 = 128.0;
@@ -503,7 +504,8 @@ fn feedback_blend(input: VertexOutput, source: vec4<f32>, previous: vec4<f32>) -
     let cs = vec3<i32>(source.rgb);
     let cd = vec3<i32>(round(previous.rgb * GS_MAX));
     let alpha = i32(source.a);
-    let product = (cs - cd) * vec3<i32>(alpha);
+    let difference = select(cs - cd, cd, (input.flags & FLAG_DESTINATION_ADD) != 0u);
+    let product = difference * vec3<i32>(alpha);
     let rgb = clamp((product >> vec3<u32>(7u)) + cd, vec3<i32>(0), vec3<i32>(255));
     return SceneOutput(
         vec4(vec3<f32>(rgb) / GS_MAX, framebuffer_alpha(source.a, input.flags)),

@@ -309,6 +309,7 @@ const FLAG_PROJECTOR: u32 = 8192;
 /// texels of its UV island (`uv_islands`). Texture coordinates only; the
 /// footprint and every other test are the triangle's as before.
 const FLAG_UV_ISLAND: u32 = 16384;
+const FLAG_DESTINATION_ADD: u32 = 32768;
 /// FSS node `+0x1C` (`ssf::Node::attributes`) bit that selects the test.
 const NODE_DESTINATION_ALPHA_TEST: u32 = 0x400;
 
@@ -610,6 +611,9 @@ impl PipelineKey {
         if self.blend == BlendMode::Add {
             flags |= FLAG_GS_ADD_TRUNCATE;
         }
+        if self.blend == BlendMode::DestinationAdd {
+            flags |= FLAG_DESTINATION_ADD;
+        }
         if self.blend == BlendMode::Subtract {
             flags |= FLAG_GS_SUBTRACT_CEIL;
         }
@@ -626,7 +630,8 @@ impl PipelineKey {
     /// record always reads the destination.
     #[must_use]
     pub fn exact_alpha(self) -> bool {
-        self.blend == BlendMode::Alpha && (!self.hardware_alpha || self.destination_alpha)
+        self.blend == BlendMode::DestinationAdd
+            || (self.blend == BlendMode::Alpha && (!self.hardware_alpha || self.destination_alpha))
     }
 
     /// Alpha blended in fixed-function hardware.
@@ -679,7 +684,7 @@ impl PipelineKey {
         if self.hardware_alpha_blend() {
             // `build_pipeline` takes the dual-source entry where it exists.
             "fs_hardware_alpha"
-        } else if self.blend == BlendMode::Alpha {
+        } else if self.exact_alpha() {
             // Already reads the destination; it applies the DATE test too.
             "fs_feedback"
         } else if self.destination_alpha {
@@ -6502,7 +6507,7 @@ impl ScenePass {
                     BlendMode::Opaque => {
                         probe.opaque_records = probe.opaque_records.saturating_add(1);
                     }
-                    BlendMode::Alpha => {
+                    BlendMode::Alpha | BlendMode::DestinationAdd => {
                         probe.alpha_records = probe.alpha_records.saturating_add(1);
                     }
                     BlendMode::Add => {
@@ -13381,6 +13386,24 @@ pub(crate) fn check_colour_arithmetic_on(
         framebuffer_alpha: false,
     });
 
+    for (name, alpha) in [
+        ("destination_add.zero", 0),
+        ("destination_add.half", 64),
+        ("destination_add.one", 128),
+        ("destination_add.high", 193),
+    ] {
+        cases.push(ColourProbe {
+            name,
+            destination: [80, 81, 213, 101],
+            source: [16, 200, 0, alpha],
+            blend: BlendMode::DestinationAdd,
+            bind: None,
+            fog: None,
+            exact: true,
+            framebuffer_alpha: false,
+        });
+    }
+
     // FBA affects the stored byte after RGB blending. As64 must keep its
     // half-strength RGB coefficient while producing framebuffer alpha192;
     // As0 with TEST disabled writes128 without making the RGB opaque.
@@ -13521,7 +13544,7 @@ pub(crate) fn check_colour_arithmetic_on(
         }
         // Read the stored destination left by the opaque triangle, just as
         // the live scene does at each Alpha primitive boundary.
-        if blend == BlendMode::Alpha && fetch.is_none() {
+        if key.exact_alpha() && fetch.is_none() {
             snapshot.capture(&mut encoder, &snapshot_source, None)?;
         }
         {
@@ -13624,6 +13647,7 @@ pub(crate) fn check_colour_arithmetic_on(
                 BlendMode::Opaque => cs.clamp(0, 255) as u8,
                 // (Cs - Cd) * As >> 7 + Cd
                 BlendMode::Alpha => gs_blend(cs, cd, alpha, cd),
+                BlendMode::DestinationAdd => gs_blend(cd, 0, alpha, cd),
                 // (Cs - 0) * As >> 7 + Cd
                 BlendMode::Add => gs_blend(cs, 0, alpha, cd),
                 // (0 - Cs) * As >> 7 + Cd

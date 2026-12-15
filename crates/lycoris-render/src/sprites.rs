@@ -137,6 +137,7 @@ pub fn alpha_register(blend: BlendMode) -> u8 {
         BlendMode::Opaque | BlendMode::Alpha => 0x44,
         BlendMode::Add => 0x48,
         BlendMode::Subtract => 0x42,
+        BlendMode::DestinationAdd => 0x49,
     }
 }
 
@@ -481,7 +482,7 @@ pub fn paf_item(
         )));
     }
     let blend = if primitive.blended(seed) {
-        BlendMode::classify_checked(alpha)?
+        BlendMode::classify_sprite(alpha)?
     } else {
         BlendMode::Opaque
     };
@@ -570,7 +571,7 @@ impl SpriteG {
             )));
         }
         let blend = if self.attribute & ATTRIBUTE_BLEND != 0 {
-            BlendMode::classify_checked(alpha)?
+            BlendMode::classify_sprite(alpha)?
         } else {
             BlendMode::Opaque
         };

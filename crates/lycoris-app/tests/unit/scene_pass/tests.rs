@@ -1826,7 +1826,7 @@ fn destination_alpha_keys_select_a_snapshot_reading_entry_and_keep_their_blend()
         assert_ne!(plain, tested, "{blend:?}: DATE is its own pipeline");
         assert_eq!(
             tested.fragment_entry(),
-            if blend == BlendMode::Alpha {
+            if matches!(blend, BlendMode::Alpha | BlendMode::DestinationAdd) {
                 "fs_feedback"
             } else {
                 "fs_destination_alpha"
@@ -1835,7 +1835,7 @@ fn destination_alpha_keys_select_a_snapshot_reading_entry_and_keep_their_blend()
         );
         assert_eq!(
             plain.fragment_entry() == "fs_feedback",
-            blend == BlendMode::Alpha
+            matches!(blend, BlendMode::Alpha | BlendMode::DestinationAdd)
         );
         assert_eq!(
             format!("{:?}", tested.blend_state()),

@@ -83,3 +83,16 @@ fn make_trans_table_only_overrides_a_record_that_does_not_already_blend() -> io:
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
     Ok(())
 }
+
+#[test]
+fn destination_add_selects_feedback_instead_of_source_over() {
+    assert_eq!(BlendMode::classify(alpha(0x49)), BlendMode::DestinationAdd);
+    assert_eq!(
+        BlendMode::classify_checked(alpha(0x49)).unwrap(),
+        BlendMode::DestinationAdd
+    );
+    assert_eq!(
+        crate::overlay::composite([16, 200, 0, 64], [80, 81, 213], BlendMode::DestinationAdd),
+        [120, 121, 255]
+    );
+}

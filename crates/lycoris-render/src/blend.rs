@@ -128,11 +128,19 @@ pub enum BlendMode {
     Alpha,
     Add,
     Subtract,
+    /// Cd + ((Cd * As) >> 7), evaluated in the scene feedback shader.
+    DestinationAdd,
 }
 
 impl BlendMode {
     /// Every blend mode, in a stable order whose indices never change.
-    pub const ALL: [Self; 4] = [Self::Opaque, Self::Alpha, Self::Add, Self::Subtract];
+    pub const ALL: [Self; 5] = [
+        Self::Opaque,
+        Self::Alpha,
+        Self::Add,
+        Self::Subtract,
+        Self::DestinationAdd,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -140,6 +148,7 @@ impl BlendMode {
             Self::Alpha => "alpha",
             Self::Add => "add",
             Self::Subtract => "subtract",
+            Self::DestinationAdd => "destination_add",
         }
     }
 
@@ -161,6 +170,7 @@ impl BlendMode {
             (0, 2, 0, 1) => Self::Add,
             (0, 1, 0, 1) => Self::Alpha,
             (2, 0, 0, 1) => Self::Subtract,
+            (1, 2, 0, 1) => Self::DestinationAdd,
             _ => Self::Alpha,
         }
     }
@@ -173,6 +183,7 @@ impl BlendMode {
             (0, 2, 0, 1) => Ok(Self::Add),
             (0, 1, 0, 1) => Ok(Self::Alpha),
             (2, 0, 0, 1) => Ok(Self::Subtract),
+            (1, 2, 0, 1) => Ok(Self::DestinationAdd),
             (a, b, c, d) => Err(unsupported(format!(
                 "unnamed GS ALPHA selectors A={a} B={b} C={c} D={d} (raw {:#x})",
                 alpha.raw
@@ -180,10 +191,19 @@ impl BlendMode {
         }
     }
 
+    /// Sprite pipelines lack a destination snapshot. Keep their existing refusal.
+    pub(crate) fn classify_sprite(alpha: GsAlpha) -> io::Result<Self> {
+        match Self::classify_checked(alpha)? {
+            Self::DestinationAdd => Err(unsupported("sprite blend requires destination feedback")),
+            mode => Ok(mode),
+        }
+    }
+
     /// The framebuffer arithmetic, in integer GS space.
     pub fn equation(self) -> BlendEquation {
         match self {
-            Self::Opaque => BlendEquation {
+            // The feedback shader returns the complete destination-based result.
+            Self::Opaque | Self::DestinationAdd => BlendEquation {
                 operation: BlendOperation::Add,
                 source: BlendFactor::One,
                 destination: BlendFactor::Zero,

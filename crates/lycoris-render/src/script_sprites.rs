@@ -129,7 +129,7 @@ fn packet_item(published: &PublishedSprite, widescreen: bool) -> io::Result<Opti
     };
     let alpha = GsAlpha::from_raw(u32::from(sprite.alpha[0]));
     let blend = if blended {
-        BlendMode::classify_checked(if alpha.c == 2 {
+        BlendMode::classify_sprite(if alpha.c == 2 {
             GsAlpha::from_raw(alpha.raw & !0x30)
         } else {
             alpha

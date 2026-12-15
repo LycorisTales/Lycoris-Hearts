@@ -1244,6 +1244,7 @@ pub fn composite(source: [u8; 4], destination: [u8; 3], blend: BlendMode) -> [u8
         output[channel] = match blend {
             BlendMode::Opaque => cs.clamp(0, 255) as u8,
             BlendMode::Alpha => gs_blend(cs, cd, alpha, cd),
+            BlendMode::DestinationAdd => gs_blend(cd, 0, alpha, cd),
             BlendMode::Add => gs_blend(cs, 0, alpha, cd),
             BlendMode::Subtract => gs_blend(0, cs, alpha, cd),
         };
