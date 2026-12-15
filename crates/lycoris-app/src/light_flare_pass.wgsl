@@ -20,6 +20,7 @@ struct Params {
 }
 @group(1) @binding(0) var<uniform> params: Params;
 @group(0) @binding(0) var source: texture_2d<f32>;
+@group(0) @binding(1) var linear_sampler: sampler;
 
 @vertex fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
     let x = f32((index << 1u) & 2u);
@@ -34,25 +35,13 @@ fn unbytes(colour: vec4<i32>) -> vec4<f32> {
     return vec4<f32>(clamp(colour, vec4(0), vec4(255))) / 255.0;
 }
 
-// GS bilinear: texel coordinate u - 0.5, four-bit fractional weights.
-fn bilinear_texel(point: vec2<i32>) -> vec4<i32> {
-    let clamped = clamp(point, vec2(0), vec2<i32>(params.limit));
-    return bytes(textureLoad(source, clamped, 0));
-}
-// The GS evaluates a sprite's UV at the pixel's integer coordinate, not at
-// the fragment centre: the downsample chain (levels 1-4) is reproduced only by
-// u = 2p + 1.
+// Keep the four-bit grid and clamp to the live region before normalizing
+// against the allocation, which can be larger than the current level.
 fn bilinear(pixel: vec2<f32>) -> vec4<i32> {
     let texel = (pixel - 0.5) * params.scale + params.bias - 0.5;
-    let lower = vec2<i32>(floor(texel));
-    let weight = vec2<i32>(floor(fract(texel) * 16.0));
-    let inverse = vec2(16) - weight;
-    let a = bilinear_texel(lower);
-    let b = bilinear_texel(lower + vec2(1, 0));
-    let c = bilinear_texel(lower + vec2(0, 1));
-    let d = bilinear_texel(lower + vec2(1, 1));
-    return (a * inverse.x * inverse.y + b * weight.x * inverse.y
-        + c * inverse.x * weight.y + d * weight.x * weight.y) >> vec4<u32>(8u);
+    let at = clamp(floor(texel * 16.0) / 16.0, vec2(0.0), params.limit);
+    let uv = (at + 0.5) / vec2<f32>(textureDimensions(source));
+    return bytes(textureSampleLevel(source, linear_sampler, uv, 0.0));
 }
 fn modulate(texel: vec4<i32>) -> vec4<i32> {
     let v = i32(params.modulate);
