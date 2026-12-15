@@ -15,7 +15,7 @@ pub(crate) struct MyopiaPass {
     source_serial: Option<u64>,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
-    draws: Vec<(std::ops::Range<u32>, bool)>,
+    draws: Vec<(std::ops::Range<u32>, bool, bool)>,
     mode: u8,
 }
 impl MyopiaPass {
@@ -153,23 +153,30 @@ impl MyopiaPass {
         let mut vertices = Vec::new();
         let mut indices = Vec::new();
         let mut draws = Vec::new();
-        let mut push = |(points, triangles): (Vec<u8>, Vec<u8>), depth_tested: bool| {
+        let mut push = |(points, triangles): (Vec<u8>, Vec<u8>),
+                        depth_tested: bool,
+                        blended: bool| {
             let base = (vertices.len() / VERTEX_BYTES as usize) as u32;
             let start = (indices.len() / 4) as u32;
             vertices.extend(points);
             for word in triangles.chunks_exact(4) {
                 indices.extend((u32::from_le_bytes(word.try_into().unwrap()) + base).to_le_bytes());
             }
-            draws.push((start..(indices.len() / 4) as u32, depth_tested));
+            draws.push((start..(indices.len() / 4) as u32, depth_tested, blended));
         };
         for intensity in frame.iter().flat_map(MyopiaFrame::intensities) {
             push(
                 geometry(camera, MyopiaFrame::single(intensity), self.mode)?,
                 false,
+                MyopiaFrame::single(intensity).blended(),
             );
         }
         for mosaic in mosaics {
-            push(mosaic_geometry(camera, mosaic, self.mode)?, true);
+            push(
+                mosaic_geometry(camera, mosaic, self.mode)?,
+                true,
+                mosaic.intensity != 1.0,
+            );
         }
         let needed = vertices.len().max(indices.len()) as u64;
         if needed > self.vertices.size().min(self.indices.size()) {
@@ -184,13 +191,19 @@ impl MyopiaPass {
         self.draws = draws;
         Ok(())
     }
+    pub(crate) fn needs_snapshot(&self, index: usize) -> bool {
+        self.draws
+            .get(index)
+            .is_some_and(|(range, _, blended)| *blended && !range.is_empty())
+    }
+
     pub(crate) fn encode(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         feedback: &wgpu::BindGroup,
         index: usize,
     ) -> io::Result<()> {
-        let (draw, depth_tested) = self
+        let (draw, depth_tested, _) = self
             .draws
             .get(index)
             .ok_or_else(|| io::Error::other("Myopia draw index is absent"))?;

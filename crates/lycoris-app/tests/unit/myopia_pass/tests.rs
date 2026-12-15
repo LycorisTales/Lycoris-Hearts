@@ -80,7 +80,14 @@ fn a_zero_alpha_mosaic_still_writes_its_alpha() -> Result<(), Box<dyn std::error
     queue.write_buffer(&pass.vertices, 0, &vertices);
     let indices: Vec<u8> = [0u32, 1, 2].iter().flat_map(|i| i.to_le_bytes()).collect();
     queue.write_buffer(&pass.indices, 0, &indices);
-    pass.draws = vec![(0..3, false)];
+    pass.draws = vec![
+        (0..3, false, true),
+        (3..3, false, true),
+        (0..3, true, false),
+    ];
+    assert!(pass.needs_snapshot(0));
+    assert!(!pass.needs_snapshot(1));
+    assert!(!pass.needs_snapshot(2));
     let mut encoder = device.create_command_encoder(&Default::default());
     {
         let colour = target.create_view(&Default::default());

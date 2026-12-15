@@ -1175,6 +1175,11 @@ impl GeometryView {
                     .ok_or_else(|| io::Error::other("single-sample blend source absent"))?,
             )
         };
+        let last = held.draws.len();
+        let defer_resolve = held
+            .draws
+            .last()
+            .is_some_and(|(slot, _)| self.scene.portrait_has_direct_draw(*slot));
         for (index, (slot, scissor)) in held.draws.into_iter().enumerate() {
             self.scene.encode_bustup_colour(
                 &mut encoder,
@@ -1182,7 +1187,8 @@ impl GeometryView {
                 source,
                 &crate::scene_pass::SceneColourTarget {
                     colour,
-                    resolve: multisampled.then_some(&self.views.resolved),
+                    resolve: (multisampled && (!defer_resolve || index + 1 == last))
+                        .then_some(&self.views.resolved),
                     depth: &self.views.depth,
                     clear_colour: None,
                     clear_depth: index == 0,
@@ -1216,6 +1222,16 @@ impl GeometryView {
             pass.as_ref()
                 .ok_or_else(|| io::Error::other("light filter GPU owner is absent"))
         };
+        // These passes consume the multisampled target. Lens flares may
+        // draw nothing and DoF is a separate submission, so neither is a
+        // guaranteed replacement for the last resolve.
+        let last_writer = effects.iter().rposition(|effect| {
+            matches!(
+                effect,
+                LightEffect::Prepare | LightEffect::Glare(_) | LightEffect::Flare(_)
+            )
+        });
+        let count = effects.len();
         let mut effects = effects.iter().peekable();
         while let Some(effect) = effects.next() {
             // A masked flare straight after the prepare reads only the
@@ -1225,11 +1241,14 @@ impl GeometryView {
                 && settings.masked()
             {
                 effects.next();
+                let resolve =
+                    resolve.filter(|_| last_writer.is_none_or(|i| i < count - effects.len()));
                 filters()?.encode_prepare_and_masked_flare(
                     encoder, target, resolve, viewport, settings,
                 )?;
                 continue;
             }
+            let resolve = resolve.filter(|_| last_writer.is_none_or(|i| i < count - effects.len()));
             if matches!(effect, LightEffect::LensFlares) {
                 if let Some(lens) = self.lens_flare_pass.borrow().as_ref() {
                     lens.encode_draw(encoder, target, resolve, viewport);
@@ -2933,11 +2952,13 @@ impl GeometryView {
                         let mosaic = myopia_pass
                             .as_ref()
                             .ok_or_else(|| io::Error::other("Myopia GPU owner is absent"))?;
-                        self.blend_snapshot.capture(
-                            &mut encoder,
-                            continued_source,
-                            request.viewport,
-                        )?;
+                        if mosaic.needs_snapshot(*index) {
+                            self.blend_snapshot.capture(
+                                &mut encoder,
+                                continued_source,
+                                request.viewport,
+                            )?;
+                        }
                         let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
                             label: Some("bucket8 Myopia GS filter"),
                             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -3053,6 +3074,13 @@ impl GeometryView {
             ))
         };
         let mut held_portraits = Vec::new();
+        let portrait_count = bustups.iter().flatten().count();
+        let defer_resolve = portrait_count > 1
+            && bustups
+                .iter()
+                .flatten()
+                .next_back()
+                .is_some_and(|draw| self.scene.portrait_has_direct_draw(draw.slot));
         for (portrait_index, draw) in bustups.into_iter().flatten().enumerate() {
             let mut scissor = portrait_viewport;
             if let Some(rect) = draw.scissor
@@ -3087,7 +3115,9 @@ impl GeometryView {
                 continued_source,
                 &crate::scene_pass::SceneColourTarget {
                     colour: continued_view,
-                    resolve: multisampled.then_some(view),
+                    resolve: (multisampled
+                        && (!defer_resolve || portrait_index + 1 == portrait_count))
+                        .then_some(view),
                     depth: depth_view,
                     clear_colour: None,
                     clear_depth: portrait_index == 0,

@@ -5637,6 +5637,21 @@ impl ScenePass {
         )
     }
 
+    pub(crate) fn portrait_has_direct_draw(&self, slot: u8) -> bool {
+        self.bustup_clip
+            .get(usize::from(slot))
+            .is_some_and(|state| {
+                state.borrow().draws.iter().any(|&(index, _, count)| {
+                    count > 0
+                        && self.items.get(index).is_some_and(|item| {
+                            !item.shadow
+                                && item.key.blend == BlendMode::Opaque
+                                && !item.key.destination_alpha
+                        })
+                })
+            })
+    }
+
     pub(crate) fn encode_bustup_colour(
         &self,
         encoder: &mut impl encoder::ColourEncoder,

@@ -2015,6 +2015,22 @@ impl Presenter {
         self.label.clear();
     }
 
+    // A committed AA texture already pins the displayed picture. Lookahead
+    // still owns a separate raw snapshot for its eventual promotion.
+    fn has_stable_aa_display(&self, packet: &FramePacket) -> bool {
+        self.staged.is_none()
+            && !self.runtime_reset_pending
+            && !self.resized_content_pending
+            && packet.global_visual.source_qualified_host_aa()
+            && self
+                .host_aa
+                .as_ref()
+                .zip(self.view.as_ref())
+                .is_some_and(|(aa, view)| {
+                    aa.initialized() && aa.dimensions() == [view.target.width, view.target.height]
+                })
+    }
+
     fn ensure_display_snapshots(&mut self, render: &RenderState) -> Result<(), String> {
         if self.snapshots.is_some() {
             return Ok(());
@@ -2443,6 +2459,7 @@ impl Presenter {
             if self.overlay_enabled
                 && packet.overlay.message.is_some()
                 && self.uploaded_tick.is_some()
+                && !self.has_stable_aa_display(&packet)
             {
                 self.ensure_display_snapshots(render)?;
             }
@@ -2451,7 +2468,10 @@ impl Presenter {
         // Validate/copy the complete raw work image before committing temporal
         // history. A refused snapshot must leave the previous host output intact.
         let mut copied_snapshot = None;
-        if matches!(&outcome, Ok(Submission::Drawn)) && self.snapshots.is_some() {
+        if matches!(&outcome, Ok(Submission::Drawn))
+            && self.snapshots.is_some()
+            && !self.has_stable_aa_display(&packet)
+        {
             let inactive = 1 - self.display_snapshot;
             match self.copy_work_to_snapshot(render, inactive) {
                 Ok(()) => copied_snapshot = Some(inactive),
