@@ -89,6 +89,21 @@ fn black_fan_writes_destination_alpha_and_restores_live_scene()
 }
 
 #[test]
+fn strip_bounds_cover_partial_pixels_and_clip_at_canvas_edges() {
+    let size = [640, 224];
+    let extent = [640., 448.];
+    assert_eq!(
+        strip_bounds([64.5, 129., -1., 450.], extent, size),
+        [63, 0, 67, 224]
+    );
+    assert_eq!(strip_bounds([-20., -10., 0., 448.], extent, size)[2], 0);
+    assert_eq!(
+        strip_bounds([f32::NAN, 1., 0., 1.], extent, size),
+        [0, 0, 640, 224]
+    );
+}
+
+#[test]
 fn fit_canvas_continues_native_strips_to_its_edges() {
     let retail = canvas_strips(576.0, 9, [0.0, 0.0, 576.0, 416.0]);
     let native: Vec<[f32; 2]> = (0..9u64)

@@ -276,6 +276,22 @@ pub(crate) struct BattleInCheckpoint {
 
 /// `from` and `to` share a size: the four working images always do, and
 /// checkpoint copies are made (or the images resized) to match.
+fn strip_bounds(strip: [f32; 4], extent: [f32; 2], size: [u32; 2]) -> [u32; 4] {
+    if !strip.iter().all(|v| v.is_finite()) || !extent.iter().all(|v| v.is_finite() && *v > 0.0) {
+        return [0, 0, size[0], size[1]];
+    }
+    let axis = |axis: usize| {
+        let scale = size[axis] as f32 / extent[axis];
+        let first = ((strip[axis * 2] * scale).floor() - 1.0).clamp(0.0, size[axis] as f32) as u32;
+        let last =
+            ((strip[axis * 2 + 1] * scale).ceil() + 1.0).clamp(0.0, size[axis] as f32) as u32;
+        (first, last.saturating_sub(first))
+    };
+    let (x, w) = axis(0);
+    let (y, h) = axis(1);
+    [x, y, w, h]
+}
+
 fn copy_image(encoder: &mut wgpu::CommandEncoder, from: &Image, to: &Image) {
     encoder.copy_texture_to_texture(
         from.texture.as_image_copy(),
@@ -591,6 +607,15 @@ impl BattleInPass {
         pipeline: &wgpu::RenderPipeline,
         bind: &wgpu::BindGroup,
     ) {
+        Self::render_region(encoder, target, pipeline, bind, None);
+    }
+    fn render_region(
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        pipeline: &wgpu::RenderPipeline,
+        bind: &wgpu::BindGroup,
+        region: Option<[u32; 4]>,
+    ) {
         let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("battle-entry native image blit"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -604,6 +629,9 @@ impl BattleInPass {
             })],
             ..Default::default()
         });
+        if let Some([x, y, w, h]) = region {
+            pass.set_scissor_rect(x, y, w, h);
+        }
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, bind, &[]);
         pass.draw(0..3, 0..1);
@@ -820,16 +848,51 @@ impl BattleInPass {
         // Strips are emitted in source order, rather than one zoomed quad.
         // Preserve the already written strips as the next source image; the
         // two bounded working targets make that read/write ownership explicit.
-        for slot in 0..columns.len() {
+        // After the first full copy the alternating images differ only
+        // inside the preceding draw. Round outwards by an extra pixel for
+        // interpolated UVs and keep the fragment test as the final arbiter.
+        let [w, h] = self.work[0].size;
+        let mut dirty = [0, 0, w, h];
+        for (slot, &[left, right]) in columns.iter().enumerate() {
             let source = slot % 2;
             let destination = 1 - source;
-            copy_image(&mut encoder, &self.work[source], &self.work[destination]);
+            let [x, y, width, height] = dirty;
+            if width != 0 && height != 0 {
+                let origin = wgpu::Origin3d { x, y, z: 0 };
+                let mut from = self.work[source].texture.as_image_copy();
+                let mut to = self.work[destination].texture.as_image_copy();
+                from.origin = origin;
+                to.origin = origin;
+                encoder.copy_texture_to_texture(
+                    from,
+                    to,
+                    wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+            dirty = strip_bounds(
+                [
+                    edge(0, left) - window[0],
+                    edge(0, right) - window[0],
+                    edge(1, window[1]) - window[1],
+                    edge(1, window[3]) - window[1],
+                ],
+                extent,
+                [w, h],
+            );
+            if dirty[2] == 0 || dirty[3] == 0 {
+                continue;
+            }
             let bind = self.image_bind(device, &self.current, &self.work[source].view, slot as u64);
-            Self::render(
+            Self::render_region(
                 &mut encoder,
                 &self.work[destination].view,
                 &self.current,
                 &bind,
+                Some(dirty),
             );
         }
         // The last strip's destination holds the finished blit.

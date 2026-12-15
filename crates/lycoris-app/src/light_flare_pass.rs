@@ -47,7 +47,7 @@ fn level_room() -> u32 {
     (blocks.min(256.0) as u32 * 16).max(LEVEL_SIZES[0])
 }
 /// Level count by preset N.
-const LEVEL_COUNTS: [usize; 4] = [3, 4, 5, 5];
+const BRIGHT_THRESHOLD: u32 = 4;
 /// Layer table by preset N.
 const LAYERS: [&[usize]; 4] = [&[2], &[2, 3], &[2, 3, 4], &[1, 2, 3, 4]];
 const PARAM_STRIDE: u64 = 256;
@@ -232,7 +232,6 @@ pub(crate) struct LightFlarePass {
     accumulator: Level,
     frame: wgpu::RenderPipeline,
     level: wgpu::RenderPipeline,
-    bright: wgpu::RenderPipeline,
     accumulate: wgpu::RenderPipeline,
     composite: wgpu::RenderPipeline,
     params: wgpu::Buffer,
@@ -574,14 +573,6 @@ impl LightFlarePass {
                 wgpu::ColorWrites::ALL,
                 1,
             ),
-            bright: pipeline(
-                &shader,
-                &texture_layout,
-                "bright",
-                None,
-                wgpu::ColorWrites::ALL,
-                1,
-            ),
             accumulate: pipeline(
                 &shader,
                 &texture_layout,
@@ -863,8 +854,34 @@ impl LightFlarePass {
         }
         let grid = level_grid(canvas);
         let size = |level: usize| [grid[0] >> level, grid[1] >> level];
-        let count = LEVEL_COUNTS[settings.preset - 1];
-        let weights = settings.layer_weights();
+        if settings.composite_alpha() == 0 {
+            if !settings.masked {
+                self.encode_prepare(encoder, target, resolve, viewport);
+            } else if resolve.is_some() {
+                // All fragments discard. An earlier writer may still need this resolve.
+                let _resolve = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("resolve before masked flare"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target,
+                        resolve_target: resolve,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+            }
+            return Ok(());
+        }
+        let mut weights = settings.layer_weights();
+        weights.retain(|&(_, weight)| weight != 0);
+        let count = weights
+            .iter()
+            .map(|&(level, _)| level + 1)
+            .max()
+            .unwrap_or(1);
         let gain = settings.chain_gain() as f32;
         let masked = u32::from(settings.masked);
         let mut stages = Vec::new();
@@ -880,11 +897,7 @@ impl LightFlarePass {
             limit: [(width - 1) as f32, (height - 1) as f32],
             modulate: 128.0,
             masked,
-            ..Default::default()
-        });
-        // The bright pass on level 0, before the chain (packet order: ALPHA42/49
-        // precede the level-1 FRAME).
-        stages.push(Params {
+            pad: BRIGHT_THRESHOLD,
             threshold: settings.threshold(),
             ..Default::default()
         });
@@ -950,21 +963,11 @@ impl LightFlarePass {
             pass.draw(0..3, 0..1);
         };
         let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
-        // Masked mode prefills level 0 with black A=0; the frame
-        // pass writes every texel either way, so a clear covers both.
-        draw(
-            &mut level_pass(encoder, &self.levels[0].view, grid, clear),
-            &self.frame,
-            frame,
-            stage,
-        );
-        stage += 1;
-        // The bright pass writes every grid texel, and nothing reads past
-        // the grid.
+        // Threshold the integer result directly, before writing the first level.
         draw(
             &mut level_pass(encoder, &self.accumulator.view, grid, clear),
-            &self.bright,
-            &self.levels[0].source,
+            &self.frame,
+            frame,
             stage,
         );
         stage += 1;
@@ -1486,21 +1489,13 @@ mod tests {
         );
         let source_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
-            layout: &pass.bright.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(
-                        &source.create_view(&Default::default()),
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(
-                        &device.create_sampler(&Default::default()),
-                    ),
-                },
-            ],
+            layout: &pass.frame.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(
+                    &source.create_view(&Default::default()),
+                ),
+            }],
         });
         let params = Params {
             scale: [1.0; 2],
@@ -1510,7 +1505,7 @@ mod tests {
             modulate: 128.0,
             alpha: 128.0,
             masked: 0,
-            pad: 0,
+            pad: BRIGHT_THRESHOLD,
             threshold: FlareSettings::from_state(LightState {
                 strength_a0: 0.3f32.to_bits(),
                 falloff_a4: 0,
@@ -1531,7 +1526,7 @@ mod tests {
                 [1, 1],
                 wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
             );
-            render.set_pipeline(&pass.bright);
+            render.set_pipeline(&pass.frame);
             render.set_bind_group(0, &source_bind, &[]);
             render.set_bind_group(1, &pass.params_bind, &[0]);
             render.draw(0..3, 0..1);

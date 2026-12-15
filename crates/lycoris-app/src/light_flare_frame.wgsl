@@ -54,6 +54,14 @@ fn native_texel(point: vec2<i32>, size: vec2<i32>, natives: vec2<i32>) -> vec4<i
     let d = native_texel(lower + vec2(1, 1), size, natives);
     var filtered = (a * inverse.x * inverse.y + b * weight.x * inverse.y
         + c * inverse.x * weight.y + d * weight.x * weight.y) >> vec4<u32>(8u);
+    // Bit 2 selects flare. The masked black prefill goes through the
+    // same threshold and leaves an alpha byte of 128, even when rejected.
+    if (params._pad & 4u) != 0u {
+        let rgb = select(filtered.rgb, vec3(0), params.masked != 0u && filtered.a == 0);
+        let threshold = vec3<i32>(params.threshold.rgb);
+        let reduced = max(rgb + ((-threshold * i32(params.threshold.a)) >> vec3<u32>(7u)), vec3(0));
+        return vec4<f32>(vec4(min(reduced * 2, vec3(255)), 128)) / 255.0;
+    }
     // _pad bit 0: the glare's prefill is RGBAQ 0x00FFFFFF (white, A=0);
     // the flare's is black. Bit 1: FBA_1 0 (the unmasked glare
     // keeps the frame's own alpha byte).
