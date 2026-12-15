@@ -57,6 +57,42 @@ fn a_checkpoint_undoes_one_advance_only() -> Result<(), Box<dyn std::error::Erro
 /// and the next layer still passes DATE.
 #[test]
 fn a_zero_alpha_layer_texel_keeps_the_destination() -> Result<(), Box<dyn std::error::Error>> {
+    let mut state = PersistenceState::ordinary_main_loop();
+    state.layer_count = 2;
+    state.layer_rgba[0] = 0x8080_8080;
+    state.layer_rgba[1] = 0x8080_8080;
+    for tex1 in [0, 0x61] {
+        let pixels = composite_history(state, tex1, &[0; HISTORY_BYTES])?;
+        for texel in pixels.as_chunks::<4>().0 {
+            assert_eq!(texel, &[100, 50, 25, 0x80]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_composite_respects_the_inherited_filter_and_strip_coordinates()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut state = PersistenceState::ordinary_main_loop();
+    state.image_coefficient_bits = 1.0f32.to_bits();
+    let mut history = vec![0; HISTORY_BYTES];
+    for (i, texel) in history.chunks_exact_mut(4).enumerate() {
+        texel.copy_from_slice(&[if i % 2 == 0 { 0 } else { 192 }, 64, 32, 128]);
+    }
+    // Host pixel 0 maps to native x=4. Strip zero gives u=6/16,
+    // so the linear sample contributes 6/16 of the second red byte.
+    let nearest = composite_history(state, 0, &history)?;
+    let linear = composite_history(state, 0x61, &history)?;
+    assert_eq!(&nearest[..4], &[0, 64, 32, 128]);
+    assert_eq!(&linear[..4], &[72, 64, 32, 128]);
+    Ok(())
+}
+
+fn composite_history(
+    state: PersistenceState,
+    tex1: u64,
+    history: &[u8],
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let adapter =
         pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
@@ -91,12 +127,7 @@ fn a_zero_alpha_layer_texel_keeps_the_destination() -> Result<(), Box<dyn std::e
         size,
     );
     let mut pass = PersistencePass::new(&device, [64, 32])?;
-    // A history whose every texel has alpha 0.
-    pass.import_history(&queue, Some(&vec![0; HISTORY_BYTES]), 0)?;
-    let mut state = PersistenceState::ordinary_main_loop();
-    state.layer_count = 2;
-    state.layer_rgba[0] = 0x8080_8080;
-    state.layer_rgba[1] = 0x8080_8080;
+    pass.import_history(&queue, Some(history), 0)?;
     let mut encoder = device.create_command_encoder(&Default::default());
     pass.encode_target_with_advance(
         &device,
@@ -106,7 +137,7 @@ fn a_zero_alpha_layer_texel_keeps_the_destination() -> Result<(), Box<dyn std::e
         None,
         [0, 0, 64, 32],
         state,
-        0,
+        tex1,
         false,
     )?;
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
@@ -137,10 +168,7 @@ fn a_zero_alpha_layer_texel_keeps_the_destination() -> Result<(), Box<dyn std::e
     device.poll(wgpu::PollType::wait_indefinitely())?;
     rx.recv()??;
     let bytes = readback.slice(..).get_mapped_range()?;
-    for texel in bytes.as_chunks::<4>().0 {
-        assert_eq!(texel, &[100, 50, 25, 0x80]);
-    }
-    Ok(())
+    Ok(bytes.to_vec())
 }
 
 #[test]

@@ -38,6 +38,7 @@ pub(crate) struct PersistencePass {
     compute_layout: wgpu::BindGroupLayout,
     composite_pipeline: wgpu::RenderPipeline,
     composite_layout: wgpu::BindGroupLayout,
+    history_sampler: wgpu::Sampler,
     active: usize,
     initialized: bool,
     /// The persistence restart count `initialized` belongs to. A later
@@ -93,7 +94,9 @@ impl PersistencePass {
             binding,
             visibility,
             ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                sample_type: wgpu::TextureSampleType::Float {
+                    filterable: binding == 1,
+                },
                 view_dimension: wgpu::TextureViewDimension::D2,
                 multisampled: false,
             },
@@ -137,6 +140,12 @@ impl PersistencePass {
                 texture(0, wgpu::ShaderStages::FRAGMENT),
                 texture(1, wgpu::ShaderStages::FRAGMENT),
                 parameters(wgpu::ShaderStages::FRAGMENT),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let snapshot_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -226,6 +235,12 @@ impl PersistencePass {
             compute_layout,
             composite_pipeline,
             composite_layout,
+            history_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("linear persistence composite"),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
             active: 0,
             initialized: false,
             restarts: 0,
@@ -401,6 +416,10 @@ impl PersistencePass {
             entries: &[
                 texture_binding(0, &snapshot),
                 texture_binding(1, &next),
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&self.history_sampler),
+                },
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: parameters.as_entire_binding(),

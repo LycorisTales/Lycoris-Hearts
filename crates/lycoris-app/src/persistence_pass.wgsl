@@ -13,6 +13,8 @@ struct Parameters {
 @group(0) @binding(2) var<uniform> parameters: Parameters;
 @group(0) @binding(3) var next: texture_storage_2d<rgba8unorm, write>;
 
+@group(0) @binding(4) var history_sampler: sampler;
+
 fn texel(which: u32, at: vec2<i32>) -> vec4<u32> {
     if which == 0u {
         let native = clamp(at, vec2(0), vec2(575, 415));
@@ -95,6 +97,17 @@ fn history(@builtin(global_invocation_id) position: vec3<u32>) {
     let positions = array<vec2<f32>, 3>(vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.));
     return vec4(positions[i], 0., 1.);
 }
+// Only the displayed layers use hardware interpolation. Keep the integer
+// filter in history() so rounding differences never feed into the next frame.
+fn layer_sample(u: i32, v: i32) -> vec4<u32> {
+    if !linear_filter() {
+        return filtered(1u, u, v, false);
+    }
+    let at = vec2<f32>(f32(u), f32(v)) / 16.0;
+    let uv = (at + 0.5) / vec2<f32>(textureDimensions(preceding));
+    return vec4<u32>(round(textureSampleLevel(preceding, history_sampler, uv, 0.0) * 255.0));
+}
+
 @fragment fn composite(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let host = vec2<i32>(position.xy);
     let relative = host - vec2<i32>(parameters.viewport.xy);
@@ -117,7 +130,7 @@ fn history(@builtin(global_invocation_id) position: vec3<u32>) {
         let u1 = 2048 * (strip + 1) / 18;
         let u = u0 + (local.x - strip * 512) * (u1 - u0) / 512 - 8;
         let v = local.y * 256 / 416 - 8;
-        let source = modulate(filtered(1u, u, v, linear_filter()), layer.x);
+        let source = modulate(layer_sample(u, v), layer.x);
         if source.a == 0u { continue; }
         destination = alpha_blend(source, destination);
     }
