@@ -6994,41 +6994,44 @@ impl ScenePass {
         // of the constructor-cleared bucket bit. A sorted inherited object
         // must therefore score depth from the sub camera, like its draw/culling.
         // Explicit portrait and multipass contexts override that pointer.
-        let specified_eye = if bustup_slot.is_none() && multipass.is_none() {
-            self.sub_camera.as_ref().map(camera_eye)
+        use lycoris_render::paint::SortCamera;
+        let specified = if bustup_slot.is_none() && multipass.is_none() {
+            self.sub_camera
+                .as_ref()
+                .map(|camera| SortCamera::ViewZ(camera.view()[2]))
         } else {
             None
         };
-        let mut order = self.list.paint_order_with_camera_eyes(
-            self.eye(view_rows, camera)?,
-            specified_eye,
+        let sort_camera = match camera {
+            Some(camera) => SortCamera::ViewZ(camera.view()[2]),
+            None => SortCamera::Eye(self.eye(view_rows, None)?),
+        };
+        let order = self.list.paint_order_admitted(
+            sort_camera,
+            specified,
             self.options.depth,
             &self.registration_order.borrow(),
-        )?;
-
-        order.retain(|index| {
-            let Some(item) = self.items.get(*index) else {
-                return false;
-            };
-            let Some(paint) = self.list.items.get(*index) else {
-                return false;
-            };
-            if !self.visibility.includes(paint.model_index, item.node) {
-                return false;
-            }
-            match multipass {
-                Some(pass) => {
-                    item.bustup.is_none()
-                        && (paint.render_pass == pass
-                            || pass.checked_sub(1).is_some_and(|bit| {
-                                1u32.checked_shl(u32::from(bit))
-                                    .is_some_and(|mask| paint.clone_passes & mask != 0)
-                            }))
+            |index, paint| {
+                let Some(item) = self.items.get(index) else {
+                    return false;
+                };
+                if !self.visibility.includes(paint.model_index, item.node) {
+                    return false;
                 }
-                None if bustup_slot.is_some() => item.bustup == bustup_slot,
-                None => item.bustup.is_none() && paint.render_pass == 0,
-            }
-        });
+                match multipass {
+                    Some(pass) => {
+                        item.bustup.is_none()
+                            && (paint.render_pass == pass
+                                || pass.checked_sub(1).is_some_and(|bit| {
+                                    1u32.checked_shl(u32::from(bit))
+                                        .is_some_and(|mask| paint.clone_passes & mask != 0)
+                                }))
+                    }
+                    None if bustup_slot.is_some() => item.bustup == bustup_slot,
+                    None => item.bustup.is_none() && paint.render_pass == 0,
+                }
+            },
+        )?;
         if let Some(cost) = cost.as_deref_mut() {
             cost.order = preparation_mark(&mut phase);
             cost.items = order.len();

@@ -144,3 +144,50 @@ fn only_the_two_sphere_shaders_generate_coordinates() {
     assert!(!UvSource::Block(vec![[0.25, 0.5]].into()).sphere_map());
     assert_eq!(UvSource::default(), UvSource::Stored);
 }
+
+#[test]
+fn view_depth_ignores_lateral_offset_and_uses_the_selected_camera() -> io::Result<()> {
+    let mut side = item(
+        2,
+        0,
+        Some(BoundingSphere {
+            center: [100., 0., 3.],
+            radius: 1.,
+        }),
+    );
+    side.screen_locked = true;
+    let list = PaintList {
+        items: vec![side, item(2, 1, at(5.))],
+    };
+    let order = |other| {
+        list.paint_order_admitted(
+            SortCamera::ViewZ([0., 0., 1., 0.]),
+            other,
+            DepthPolicy::default(),
+            &BTreeMap::new(),
+            |_, _| true,
+        )
+    };
+    assert_eq!(order(None)?, [1, 0]);
+    assert_eq!(order(Some(SortCamera::ViewZ([1., 0., 0., 0.])))?, [0, 1]);
+    Ok(())
+}
+
+#[test]
+fn equal_depth_partition_counts_only_admitted_objects() -> io::Result<()> {
+    let mut items: Vec<_> = (0..11).map(|node| item(2, node, at(10.))).collect();
+    items.push(items[4].clone());
+    let list = PaintList { items };
+    let order = |count| {
+        list.paint_order_admitted(
+            SortCamera::ViewZ([0., 0., 1., 0.]),
+            None,
+            DepthPolicy::default(),
+            &BTreeMap::new(),
+            |_, p| p.node_index < count,
+        )
+    };
+    assert_eq!(order(10)?, [0, 1, 2, 3, 4, 11, 5, 6, 7, 8, 9]);
+    assert_eq!(order(11)?, [10, 9, 8, 7, 6, 5, 4, 11, 3, 2, 1, 0]);
+    Ok(())
+}

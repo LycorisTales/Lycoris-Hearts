@@ -1,13 +1,5 @@
 use crate::{blend::BlendMode, bucket};
-use std::{
-    collections::{BTreeMap, btree_map::Entry},
-    io,
-    sync::Arc,
-};
-
-fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message.to_string())
-}
+use std::{collections::BTreeMap, io, sync::Arc};
 
 /// A texture the record names, and whether the package's local texture list
 /// resolves it. Presence is a property of the record's PRIM.TME, not of the
@@ -131,15 +123,84 @@ pub struct PaintList {
     pub items: Vec<DrawItem>,
 }
 
-/// One object's key in the paint order.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct ObjectKey {
-    bucket: u8,
+/// Inspection keeps the eye-distance policy. Live submissions use the selected view.
+#[derive(Clone, Copy)]
+pub enum SortCamera {
+    Eye([f32; 3]),
+    ViewZ([f32; 4]),
+}
 
-    depth_key: f64,
-    model_index: u32,
-    registration: u64,
-    node_index: u32,
+impl SortCamera {
+    fn depth(self, item: &DrawItem, policy: DepthPolicy) -> f64 {
+        if let Some(depth) = item.forced_sort_depth {
+            return f64::from(depth);
+        }
+        match self {
+            Self::Eye(eye) => object_depth(item, eye, policy),
+            Self::ViewZ(row) => {
+                use lycoris_core::r5900::vector::{add, mul, sub};
+                let sphere = item.sphere.unwrap_or(BoundingSphere::DEFAULT);
+                let [x, y, z] = sphere.center;
+                let xy = add(mul(row[0], x), mul(row[1], y));
+                let depth = add(add(xy, mul(row[2], z)), row[3]);
+                f64::from(sub(depth, sphere.radius))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ObjectSpan {
+    bucket: u8,
+    depth: f64,
+    start: usize,
+    end: usize,
+}
+
+/// Equal keys stop both scans. Sorting equal entries by a secondary key
+/// would lose the exchanges made by the midpoint partition.
+fn sort_objects(objects: &mut [ObjectSpan]) {
+    fn partition(mut group: &mut [ObjectSpan]) {
+        while group.len() > 10 {
+            let pivot = group[(group.len() - 1) / 2].depth;
+            let (mut left, mut right) = (0, group.len() - 1);
+            loop {
+                while group[left].depth > pivot {
+                    left += 1;
+                }
+                while group[right].depth < pivot {
+                    right -= 1;
+                }
+                if left >= right {
+                    break;
+                }
+                group.swap(left, right);
+                left += 1;
+                right -= 1;
+            }
+            // Recurse on the smaller side to bound the stack. A pivot
+            // that met itself belongs to neither remaining partition.
+            let (lo, rest) = group.split_at_mut(left);
+            let hi = &mut rest[right + 1 - left..];
+            if lo.len() < hi.len() {
+                partition(lo);
+                group = hi;
+            } else {
+                partition(hi);
+                group = lo;
+            }
+        }
+    }
+    partition(objects);
+    for i in 1..objects.len() {
+        let item = objects[i];
+        let mut j = i;
+        while j > 0 && objects[j - 1].depth < item.depth {
+            objects[j] = objects[j - 1];
+            j -= 1;
+        }
+        objects[j] = item;
+    }
 }
 
 impl PaintList {
@@ -178,68 +239,93 @@ impl PaintList {
         depth_policy: DepthPolicy,
         registrations: &BTreeMap<u32, u64>,
     ) -> io::Result<Vec<usize>> {
-        let mut depths: BTreeMap<(u8, u32, u32), f64> = BTreeMap::new();
-        for item in &self.items {
-            let group = (item.bucket, item.model_index, item.node_index);
-            let item_eye = match (item.screen_locked, specified_eye) {
-                (true, Some(specified)) => specified,
-                _ => eye,
-            };
-            let key = if bucket::is_sorted(item.bucket) {
-                -object_depth(item, item_eye, depth_policy)
-            } else {
-                0.0
-            };
-            match depths.entry(group) {
-                Entry::Vacant(slot) => {
-                    slot.insert(key);
-                }
-                Entry::Occupied(mut slot) => {
-                    // Every record of a node shares one sphere, so the first
-                    // answer settles the group; an engine-written depth on any
-                    // record of it takes over, matching the reference's
-                    // "first non-zero forced depth wins" rule.
-                    if item.forced_sort_depth.is_some() {
-                        slot.insert(key);
-                    }
-                }
+        self.paint_order_admitted(
+            SortCamera::Eye(eye),
+            specified_eye.map(SortCamera::Eye),
+            depth_policy,
+            registrations,
+            |_, _| true,
+        )
+    }
+
+    pub fn paint_order_admitted(
+        &self,
+        camera: SortCamera,
+        specified: Option<SortCamera>,
+        depth_policy: DepthPolicy,
+        registrations: &BTreeMap<u32, u64>,
+        mut admit: impl FnMut(usize, &DrawItem) -> bool,
+    ) -> io::Result<Vec<usize>> {
+        let mut records = Vec::new();
+        records
+            .try_reserve_exact(self.items.len())
+            .map_err(io::Error::other)?;
+        for (i, item) in self.items.iter().enumerate() {
+            if admit(i, item) {
+                records.push(i);
             }
         }
-        let mut keys = Vec::new();
-        keys.try_reserve_exact(self.items.len())
-            .map_err(io::Error::other)?;
-        for item in &self.items {
-            let group = (item.bucket, item.model_index, item.node_index);
-            let depth_key = *depths
-                .get(&group)
-                .ok_or_else(|| invalid("paint group depth missing"))?;
-            keys.push(ObjectKey {
-                bucket: item.bucket,
-                depth_key,
-                model_index: item.model_index,
-                registration: registrations
+        // Recreate registration order before the per-bucket partition.
+        records.sort_by_cached_key(|&i| {
+            let item = &self.items[i];
+            (
+                item.bucket,
+                registrations
                     .get(&item.model_index)
                     .copied()
                     .unwrap_or(u64::from(item.model_index)),
-                node_index: item.node_index,
+                item.model_index,
+                item.node_index,
+            )
+        });
+        let mut objects = Vec::new();
+        let mut start = 0;
+        while start < records.len() {
+            let first = &self.items[records[start]];
+            let mut end = start + 1;
+            let mut source = first;
+            while end < records.len() {
+                let item = &self.items[records[end]];
+                if (item.bucket, item.model_index, item.node_index)
+                    != (first.bucket, first.model_index, first.node_index)
+                {
+                    break;
+                }
+                if item.forced_sort_depth.is_some() {
+                    source = item;
+                }
+                end += 1;
+            }
+            let selected = if source.screen_locked {
+                specified.unwrap_or(camera)
+            } else {
+                camera
+            };
+            let depth = if bucket::is_sorted(first.bucket) {
+                selected.depth(source, depth_policy)
+            } else {
+                0.
+            };
+            objects.push(ObjectSpan {
+                bucket: first.bucket,
+                depth,
+                start,
+                end,
             });
+            start = end;
+        }
+        for group in objects.chunk_by_mut(|a, b| a.bucket == b.bucket) {
+            if bucket::is_sorted(group[0].bucket) {
+                sort_objects(group);
+            }
         }
         let mut order = Vec::new();
         order
-            .try_reserve_exact(self.items.len())
+            .try_reserve_exact(records.len())
             .map_err(io::Error::other)?;
-        order.extend(0..self.items.len());
-        order.sort_by(|&left, &right| {
-            let a = keys[left];
-            let b = keys[right];
-            a.bucket
-                .cmp(&b.bucket)
-                .then(a.depth_key.total_cmp(&b.depth_key))
-                .then(a.registration.cmp(&b.registration))
-                .then(a.model_index.cmp(&b.model_index))
-                .then(a.node_index.cmp(&b.node_index))
-                .then(left.cmp(&right))
-        });
+        for object in objects {
+            order.extend_from_slice(&records[object.start..object.end]);
+        }
         Ok(order)
     }
 
