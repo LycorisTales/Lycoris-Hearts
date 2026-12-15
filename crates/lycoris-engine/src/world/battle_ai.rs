@@ -901,7 +901,10 @@ impl<'a> BattleAiHost<'a> {
                     && character.ailment != 2
                     && !character.action.formation_member
                 {
-                    checked_int(100.0 * (f32::from(character.volty.value) / 100.0))?
+                    crate::combat::ai::status_percent(ee::div(
+                        f32::from(character.volty.value.min(100)),
+                        100.0,
+                    ))
                 } else {
                     0
                 }

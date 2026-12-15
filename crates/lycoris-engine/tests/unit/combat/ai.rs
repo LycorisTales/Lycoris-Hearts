@@ -884,3 +884,17 @@ fn ai_search_distance_is_the_searchers_vu_length() {
         0x400f_1bbc
     );
 }
+
+#[test]
+fn status_percent_truncates_before_threshold_comparisons() {
+    for (current, total, expected) in [
+        (0, 100, 0),
+        (21, 100, 20),
+        (2310, 3300, 69),
+        (2311, 3300, 70),
+        (1809, 2010, 89),
+        (100, 100, 100),
+    ] {
+        assert_eq!(status_percent(current as f32 / total as f32), expected);
+    }
+}

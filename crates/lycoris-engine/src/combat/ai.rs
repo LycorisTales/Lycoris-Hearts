@@ -24,6 +24,12 @@ use lycoris_formats::bcb::BcbFile;
 use registers::truncate_i32;
 use std::{fmt, io, sync::Arc};
 
+/// Status queries truncate the product before the integer conversion.
+pub(crate) fn status_percent(fraction: f32) -> i32 {
+    use crate::fall_control::ee;
+    ee::cvt_w_s(ee::mul(100.0, fraction))
+}
+
 pub type AiResult<T> = Result<T, AiFault>;
 
 // The game's traversal order: global entry, state entry, step, state body, global body.

@@ -1342,7 +1342,7 @@ impl ComThinkEngine {
         let forbid = usize::from(character.forbid_miracle);
         let direct = match param {
             AiStatusParam::HpPercent => Some([
-                truncate_i32(100.0 * character.hp_fraction())?.max(i32::from(character.live)),
+                status_percent(character.hp_fraction()).max(i32::from(character.live)),
                 0,
             ]),
             AiStatusParam::CharacterNumber => Some([
