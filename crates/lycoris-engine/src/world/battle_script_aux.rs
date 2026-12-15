@@ -892,7 +892,7 @@ impl World {
                         },
                     }),
                 )?;
-                self.event_leave_parent_changed(copy, true);
+                self.event_leave.character_parent_changed();
             }
             copies.insert(original, copy);
         }

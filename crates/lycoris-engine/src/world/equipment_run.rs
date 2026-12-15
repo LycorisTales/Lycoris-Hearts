@@ -126,7 +126,7 @@ impl EquipmentRunOwner<ActorId> for EquipmentRunContext<'_> {
         self.world
             .actors
             .set_attachment_native(*child, attachment)?;
-        self.world.event_leave_parent_changed(*child, true);
+        self.world.event_leave.character_parent_changed();
         Ok(true)
     }
 

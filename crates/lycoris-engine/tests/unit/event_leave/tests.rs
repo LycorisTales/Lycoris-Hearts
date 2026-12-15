@@ -43,6 +43,85 @@ fn check_one_uses_the_exact_exemptions_and_empty_list_rule() {
 }
 
 #[test]
+fn showing_a_parent_does_not_readmit_an_excluded_child() -> std::io::Result<()> {
+    let mut actors = ActorStore::new();
+    let parent = actor(&mut actors, 1, 0, true);
+    let mut manager = EventLeaveManager::default();
+    manager.add(1, 0);
+    manager.field_run(&mut actors, true);
+
+    // Both models have the same number. Only the scripted one was excluded
+    // before parenting; the equipment variant is exempt from that decision.
+    let scripted = actor(&mut actors, 3001, 0, true);
+    let equipped = actor(&mut actors, 3001, 0x1000_0101, true);
+    for child in [scripted, equipped] {
+        manager.character_attach(&mut actors, child);
+        actors.set_attachment_native(
+            child,
+            Some(Attachment::CharacterBone {
+                parent,
+                bone: [0; 16],
+                transform: Default::default(),
+            }),
+        )?;
+        manager.character_parent_changed();
+    }
+    manager.field_run(&mut actors, true);
+    assert_eq!(
+        manager.slots[usize::from(scripted.index)],
+        DECIDED | LEFT | MANAGER_HID
+    );
+    assert_eq!(
+        manager.slots[usize::from(equipped.index)],
+        ATTACHED_DURING_EVENT
+    );
+
+    actors.set_no_render_with_children(parent, false);
+    assert!(!actors.get(scripted).unwrap().render.no_render);
+    manager.character_run(&mut actors, scripted);
+    manager.character_run(&mut actors, equipped);
+    assert!(actors.get(scripted).unwrap().render.no_render);
+    assert!(actors.get(scripted).unwrap().event_leave_paused);
+    assert!(!actors.get(equipped).unwrap().render.no_render);
+    assert!(!actors.get(equipped).unwrap().event_leave_paused);
+
+    manager.field_run(&mut actors, false);
+    assert!(!actors.get(scripted).unwrap().render.no_render);
+    assert!(!actors.get(scripted).unwrap().event_leave_paused);
+    assert_eq!(actors.children_native(parent).len(), 2);
+    Ok(())
+}
+
+#[test]
+fn detaching_a_child_rechecks_membership_without_losing_hide_ownership() -> std::io::Result<()> {
+    let mut actors = ActorStore::new();
+    let parent = actor(&mut actors, 1, 0, true);
+    let child = actor(&mut actors, 2, 0, true);
+    let mut manager = EventLeaveManager::default();
+    manager.add(1, 0);
+    manager.field_run(&mut actors, true);
+    actors.set_attachment_native(
+        child,
+        Some(Attachment::CharacterBone {
+            parent,
+            bone: [0; 16],
+            transform: Default::default(),
+        }),
+    )?;
+    manager.character_parent_changed();
+    manager.add(2, 0);
+    manager.field_run(&mut actors, true);
+    assert!(actors.get(child).unwrap().render.no_render);
+
+    actors.set_attachment_native(child, None)?;
+    manager.character_parent_changed();
+    manager.field_run(&mut actors, true);
+    assert!(!actors.get(child).unwrap().render.no_render);
+    assert!(!actors.get(child).unwrap().event_leave_paused);
+    Ok(())
+}
+
+#[test]
 fn fade_mode_and_resolved_veto_follow_the_live_transparency_channel() {
     let mut actors = ActorStore::new();
     let entered = actor(&mut actors, 1, 0, true);

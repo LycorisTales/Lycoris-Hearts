@@ -1776,7 +1776,7 @@ impl World {
             }
             if entry.character_parent().is_none() {
                 entry.attachment_serial = 0;
-                self.event_leave_parent_changed(id, false);
+                self.event_leave.character_parent_changed();
             }
         }
         Ok(())
@@ -2947,7 +2947,7 @@ impl World {
                 if flags & 1 != 0 {
                     self.fold_attached_placement(assets, id)?;
                 }
-                self.event_leave_parent_changed(id, true);
+                self.event_leave.character_parent_changed();
                 Ok(true)
             }
             Call::AttachBackgroundParent {
@@ -2977,7 +2977,7 @@ impl World {
                     entry.attachment_serial = 0;
                 }
 
-                self.event_leave_parent_changed(id, false);
+                self.event_leave.character_parent_changed();
                 Ok(true)
             }
             Call::DetachBackgroundParent { actor, flags, .. } => {

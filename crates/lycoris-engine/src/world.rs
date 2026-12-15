@@ -7243,10 +7243,6 @@ impl World {
         self.event_leave = manager;
     }
 
-    pub(crate) fn event_leave_parent_changed(&mut self, id: ActorId, parented: bool) {
-        self.event_leave.character_parent_changed(id, parented);
-    }
-
     pub(crate) fn eye_control_stage(
         &mut self,
         random: Option<&mut crate::rng::EngineRandom>,

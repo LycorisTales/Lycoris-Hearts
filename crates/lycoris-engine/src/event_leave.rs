@@ -104,11 +104,10 @@ impl EventLeaveManager {
         }
     }
 
-    pub fn character_parent_changed(&mut self, id: ActorId, parented: bool) {
-        let index = usize::from(id.index);
-        if parented {
-            self.slots[index] &= !(DECIDED | LEFT | FADING | DEFERRED | MANAGER_HID);
-        }
+    pub fn character_parent_changed(&mut self) {
+        // A parent link changes eligibility for the next field check. Keep the
+        // existing decision: a parent show can expose an excluded child, and
+        // its own character callback must still be able to hide it again.
         self.dirty |= self.last_flag;
     }
 

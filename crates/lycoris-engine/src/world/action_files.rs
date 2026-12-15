@@ -287,7 +287,7 @@ impl World {
                 }
                 actor.external_parent = None;
                 actor.attachment_serial = 0;
-                self.event_leave_parent_changed(target, false);
+                self.event_leave.character_parent_changed();
             }
         }
         let actor = self.actors.get(id).unwrap();
