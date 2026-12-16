@@ -1526,7 +1526,9 @@ impl Game {
         self.pending_source_setup = Some((path, self.frames));
     }
     fn reset_source_session(&mut self) {
-        self.stop_motor_output(true);
+        if !self.shutdown {
+            self.stop_motor_output(true);
+        }
         // The next game load resolves the mods again (changed files and
         // Settings → Mods switches apply then); the report stays for Settings.
         crate::mods_load::unload();
@@ -1583,8 +1585,13 @@ impl Game {
         }
         self.retained_title_audio = None;
         self.movies = movie_view::MovieWorkspace::default();
-        self.movies.set_media_output(self.media.client());
-        self.movies.require_picture_paint_ack();
+        if self.shutdown {
+            // Release the endpoint even on platforms where run_app never returns.
+            self.media = media_output::MediaOutput::default();
+        } else {
+            self.movies.set_media_output(self.media.client());
+            self.movies.require_picture_paint_ack();
+        }
         self.presenter.retire(
             self.window
                 .as_ref()
@@ -2635,17 +2642,21 @@ impl Game {
         }
     }
     fn poll_normal_save(&mut self) {
-        let completed =
-            self.normal_save_capture
-                .as_ref()
-                .and_then(|receiver| match receiver.try_recv() {
-                    Ok(result) => Some(result),
-                    Err(TryRecvError::Empty) => None,
+        if let Some(receiver) = &self.normal_save_capture {
+            // The simulation still owns the reply until the source session stops.
+            let result = if self.shutdown {
+                receiver
+                    .recv_timeout(states::SAVE_EXIT_TIMEOUT)
+                    .unwrap_or_else(|error| Err(format!("normal save capture: {error}")))
+            } else {
+                match receiver.try_recv() {
+                    Ok(result) => result,
+                    Err(TryRecvError::Empty) => return,
                     Err(TryRecvError::Disconnected) => {
-                        Some(Err("normal save worker disconnected".to_owned()))
+                        Err("normal save worker disconnected".into())
                     }
-                });
-        if let Some(result) = completed {
+                }
+            };
             self.normal_save_capture = None;
             let Some((slot, _, decision)) = self.automatic_game_save.take() else {
                 self.error = Some("normal save capture lost its requested slot".into());
@@ -2684,7 +2695,7 @@ impl Game {
             }
             return;
         }
-        if self.normal_save_capture.is_none()
+        if !self.shutdown
             && !self.state_io.paused()
             && self.field_mode
             && let Some((slot, tick, decision)) = self.automatic_game_save
@@ -4858,7 +4869,7 @@ impl ApplicationHandler for Game {
         self.poll_shutdown(events);
     }
     fn exiting(&mut self, _events: &ActiveEventLoop) {
-        self.shutdown()
+        self.shutdown();
     }
 }
 impl Game {
@@ -5877,7 +5888,6 @@ fn status_box(
 impl Drop for Game {
     fn drop(&mut self) {
         self.shutdown();
-        self.release_gpu();
     }
 }
 /// Print a fatal error, and show it in a dialog when no terminal would.
@@ -6019,22 +6029,11 @@ pub(crate) fn run() -> ExitCode {
     });
     // Normally already done by `exiting`; covers run_app failing early.
     game.shutdown();
-    // Judge the run before the window goes away.
     let signal = game.shutdown_reason;
     let failure = result
         .err()
         .map(|error| error.to_string())
-        .or_else(|| game.error.clone())
-        .or_else(|| {
-            let pending = game
-                .window
-                .as_ref()
-                .map(|window| window.surface.pending_capture_ticks())?;
-            // A closed or interrupted capture run is not a capture failure.
-            (signal.is_none() && !pending.is_empty())
-                .then(|| format!("requested captures were not completed: {pending:?}"))
-        });
-    game.release_gpu();
+        .or_else(|| game.error.take());
     drop(game);
     match (failure, signal) {
         // The dialog is shown only after everything is released.
@@ -6291,12 +6290,8 @@ impl Game {
         true
     }
 
-    /// Everything that must end before the process does.
-    /// Order:
-    ///     motors, game, workers (simulation, picture, audio), GPU
-    ///     menus and presenter, controllers, playtest report and
-    ///     the trace, and window and its surface.
-    /// Idempotent, reached from `exiting` from `run` and `Drop`.
+    /// Finalize captures while their owners are live. The event loop can
+    /// terminate without returning to the caller, so release the surface here.
     fn shutdown(&mut self) {
         if std::mem::replace(&mut self.shutdown, true) {
             return;
@@ -6312,15 +6307,28 @@ impl Game {
             "game: closing at world tick {world_tick} ({reason})"
         );
         self.stop_motor_output(true);
-        // finish_playtest_on_exit may need to go after reset_source_session
         self.finish_playtest_on_exit();
+        self.finish_state_write_on_exit();
+        self.poll_normal_save();
+        if let Some(window) = &self.window {
+            let pending = window.surface.pending_capture_ticks();
+            self.check_exit_captures(&pending);
+        }
         self.reset_source_session();
         self.controllers = None;
         crate::metrics::cadence_probe::flush();
+        self.release_gpu();
     }
 
-    /// Drop the window and surface after the GPU has gone idle. Last so
-    /// worker or texture handle outlives the device it came from.
+    fn check_exit_captures(&mut self, pending: &[u64]) {
+        if self.shutdown_reason.is_none() && self.error.is_none() && !pending.is_empty() {
+            self.error = Some(format!(
+                "requested captures were not completed: {pending:?}"
+            ));
+        }
+    }
+
+    /// Give pending GPU work up to two seconds before dropping the surface.
     fn release_gpu(&mut self) {
         if let Some(state) = self.window.take() {
             let _ = state
