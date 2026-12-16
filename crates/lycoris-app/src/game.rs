@@ -6282,10 +6282,7 @@ impl Game {
         let Some(reason) = lycoris_platform::shutdown::requested() else {
             return false;
         };
-        if self.shutdown_reason.is_none() {
-            self.shutdown_reason = Some(reason);
-            lycoris_platform::shutdown::begin_teardown();
-        }
+        self.shutdown_reason = Some(reason);
         events.exit();
         true
     }
@@ -6296,6 +6293,9 @@ impl Game {
         if std::mem::replace(&mut self.shutdown, true) {
             return;
         }
+        self.shutdown_reason = self
+            .shutdown_reason
+            .or_else(lycoris_platform::shutdown::requested);
         let world_tick = self
             .runtime
             .as_ref()

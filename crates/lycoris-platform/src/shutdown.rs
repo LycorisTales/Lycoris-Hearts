@@ -9,8 +9,8 @@
 //!
 //! * A second request while the first is still being honoured exits at once
 //!   (the "I really mean it" escape hatch).
-//! * [`begin_teardown`] starts a watchdog; if [`finished`] is not called within
-//!   [`TEARDOWN_BUDGET`] the process exits with the reason's code.
+//! * A normal window close uses the application's save and worker cleanup
+//!   without a forced exit. Only an external request starts a watchdog.
 //! * iOS and Android have no signal path worth handling; their lifecycle
 //!   callbacks drive the same teardown in the application.
 
@@ -18,14 +18,12 @@ use std::{
     io,
     sync::{
         Condvar, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicU8, Ordering},
+        atomic::{AtomicU8, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-/// How long teardown may take after the main loop has noticed the request
-/// before the watchdog forces the exit. Joins, a GPU idle wait of up to 2 s,
-/// the playtest report and the cadence-trace flush all sit inside this.
+/// Deadline from receipt of an interrupt, hangup or termination signal.
 pub const TEARDOWN_BUDGET: Duration = Duration::from_secs(8);
 
 /// How long a Windows console-close handler blocks for teardown. Windows ends
@@ -85,7 +83,6 @@ type Wake = Box<dyn Fn() + Send + Sync>;
 
 static REQUESTED: AtomicU8 = AtomicU8::new(0);
 static WAKE: OnceLock<Wake> = OnceLock::new();
-static WATCHDOG: AtomicBool = AtomicBool::new(false);
 static FINISHED: Finished = Finished {
     done: Mutex::new(false),
     signal: Condvar::new(),
@@ -119,6 +116,7 @@ pub fn request(reason: Reason) {
         .compare_exchange(0, reason as u8, Ordering::AcqRel, Ordering::Acquire)
         .is_ok()
     {
+        start_watchdog(reason);
         if let Some(wake) = WAKE.get() {
             wake();
         }
@@ -127,18 +125,19 @@ pub fn request(reason: Reason) {
     }
 }
 
-/// The main loop has seen the request and teardown starts now. Starts the
-/// watchdog once.
-pub fn begin_teardown() {
-    if WATCHDOG.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    let code = requested().map_or(1, |reason| i32::from(reason.exit_code()));
+// Start on the first request, even if the event loop is already exiting
+// or cannot respond. A later request bypasses this wait altogether.
+fn start_watchdog(reason: Reason) {
+    let budget = match reason {
+        Reason::ConsoleClosed => CONSOLE_CLOSE_WAIT,
+        _ => TEARDOWN_BUDGET,
+    };
+    let start = Instant::now();
     let _ = std::thread::Builder::new()
         .name("lycoris-shutdown-watchdog".to_owned())
         .spawn(move || {
-            if !wait_finished(TEARDOWN_BUDGET) {
-                std::process::exit(code);
+            if !wait_finished(budget.saturating_sub(start.elapsed())) {
+                std::process::exit(i32::from(reason.exit_code()));
             }
         });
 }
@@ -194,7 +193,7 @@ mod os {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod os {
-    use super::{CONSOLE_CLOSE_WAIT, Reason, request, wait_finished};
+    use super::{CONSOLE_CLOSE_WAIT, Instant, Reason, request, wait_finished};
     use std::io;
     use windows::{
         Win32::System::Console::{
@@ -214,9 +213,10 @@ mod os {
             CTRL_CLOSE_EVENT => Reason::ConsoleClosed,
             _ => return BOOL::from(false),
         };
+        let start = Instant::now();
         request(reason);
         if reason == Reason::ConsoleClosed {
-            wait_finished(CONSOLE_CLOSE_WAIT);
+            wait_finished(CONSOLE_CLOSE_WAIT.saturating_sub(start.elapsed()));
         }
         BOOL::from(true)
     }
