@@ -10,6 +10,9 @@ windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_
 # `present_hold`: the DirectX 12 surface's present interval.
 wgpu = { version = "30.0.1", default-features = false, features = ["dx12", "vulkan"] }
 
+[target.'cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))'.dependencies]
+signal-hook = "0.3"
+
 [target.'cfg(unix)'.dependencies]
 # `network`: the interface list.
 libc = "0.2"

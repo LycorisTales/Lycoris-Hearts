@@ -1,5 +1,86 @@
 use super::*;
 
+fn shutdown_game() -> Game {
+    let args = Args::try_parse_from(["LycorisTales", "--smoke-frames", "1"]).unwrap();
+    Game::with_settings(
+        args,
+        SettingsService::from_settings(
+            GameSettings::default(),
+            config::AppSettings::default(),
+            SettingsOverrides::default(),
+        ),
+    )
+}
+
+#[test]
+fn shutdown_collects_a_manual_write_and_only_runs_once() {
+    let mut game = shutdown_game();
+    let (tx, rx) = mpsc::sync_channel(0);
+    game.state_io.write = Some(rx);
+    let path = PathBuf::from("completed.lycostate");
+    let worker_path = path.clone();
+    let worker = std::thread::spawn(move || tx.send(Ok(worker_path)));
+    game.shutdown();
+    worker.join().unwrap().unwrap();
+    assert!(game.state_io.write.is_none());
+    assert_eq!(game.state_io.last_path, Some(path));
+    assert!(game.shutdown);
+    assert!(game.error.is_none());
+
+    // A second pass through the fallback path must not reset the session again.
+    game.field_mode = true;
+    game.shutdown();
+    assert!(game.field_mode);
+}
+
+#[test]
+fn shutdown_reports_a_pending_game_save_failure_before_releasing_the_store() {
+    let mut game = shutdown_game();
+    let (tx, rx) = mpsc::channel();
+    game.automatic_game_save = Some((3, 1, lycoris_engine::normal_save::SaveDecision::SaveIfEmpty));
+    game.normal_save_capture = Some(rx);
+    tx.send(Err("capture failed".into())).unwrap();
+    game.shutdown();
+    assert_eq!(
+        game.error.as_deref(),
+        Some("Could not save slot 3: capture failed")
+    );
+    assert!(game.normal_save_capture.is_none());
+}
+
+#[test]
+fn shutdown_preserves_automatic_write_results_for_the_playtest_report() {
+    let mut game = shutdown_game();
+    let (tx, rx) = mpsc::channel();
+    game.state_io.automatic_write = Some(AutomaticWrite { id: 7, result: rx });
+    tx.send(Err("write failed".into())).unwrap();
+    game.finish_automatic_state_on_exit();
+    let outcome = game.take_automatic_state_result().unwrap();
+    assert_eq!(outcome.id, 7);
+    assert_eq!(outcome.result.err().as_deref(), Some("write failed"));
+    assert!(game.state_io.automatic_write.is_none());
+}
+
+#[test]
+fn shutdown_checks_pending_frames_and_preserves_prior_failures() {
+    let mut game = shutdown_game();
+    game.check_exit_captures(&[]);
+    assert!(game.error.is_none());
+    game.check_exit_captures(&[8, 15]);
+    assert_eq!(
+        game.error.as_deref(),
+        Some("requested captures were not completed: [8, 15]")
+    );
+    game.error = Some("device lost".into());
+    game.check_exit_captures(&[16]);
+    assert_eq!(game.error.as_deref(), Some("device lost"));
+
+    let mut interrupted = shutdown_game();
+    interrupted.shutdown_reason = Some(lycoris_platform::shutdown::Reason::Interrupt);
+    interrupted.check_exit_captures(&[8]);
+    assert!(interrupted.error.is_none());
+}
+
 fn directory() -> PathBuf {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

@@ -4,7 +4,7 @@ use crate::lycostate::{LycoState, SessionSnapshot};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 const AUTOMATIC_CAPTURE_TIMEOUT: Duration = Duration::from_secs(12);
-const AUTOMATIC_WRITE_EXIT_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const SAVE_EXIT_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) struct AutomaticStateArtifact {
     pub(super) path: PathBuf,
@@ -805,6 +805,24 @@ impl Game {
         self.state_io.automatic_result.take()
     }
 
+    /// Once a manual write has started, allow it to finish replacing the file.
+    /// No more frame callbacks will poll the result after the window closes.
+    pub(super) fn finish_state_write_on_exit(&mut self) {
+        let Some(write) = self.state_io.write.take() else {
+            return;
+        };
+        let result = write
+            .recv_timeout(SAVE_EXIT_TIMEOUT)
+            .unwrap_or_else(|error| Err(format!("state file worker: {error}")));
+        match result {
+            Ok(path) => self.state_io.last_path = Some(path),
+            Err(error) => {
+                self.error
+                    .get_or_insert_with(|| format!("Could not save state: {error}"));
+            }
+        }
+    }
+
     /// The exit path cannot paint a pending snapshot. Completed media is written
     /// on its existing worker; unfinished snapshot/write work is reported honestly.
     pub(super) fn finish_automatic_state_on_exit(&mut self) {
@@ -827,7 +845,7 @@ impl Game {
             });
         }
         if let Some(write) = self.state_io.automatic_write.take() {
-            let result = match write.result.recv_timeout(AUTOMATIC_WRITE_EXIT_TIMEOUT) {
+            let result = match write.result.recv_timeout(SAVE_EXIT_TIMEOUT) {
                 Ok(result) => result,
                 Err(mpsc::RecvTimeoutError::Timeout) => Err(
                     "The game closed while the automatic state file worker was unfinished; capture completion is unconfirmed.".into(),

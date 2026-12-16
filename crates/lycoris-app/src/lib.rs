@@ -160,10 +160,12 @@ pub mod game_settings;
 /// game ends it with a dialog naming that log; worker threads catch their own.
 pub fn run_game() -> ExitCode {
     lycoris_platform::console::init(concat!("Lycoris Tales ", env!("CARGO_PKG_VERSION")));
-    std::panic::catch_unwind(game::run).unwrap_or_else(|_| {
+    let code = std::panic::catch_unwind(game::run).unwrap_or_else(|_| {
         lycoris_platform::console::report_fatal(
             "Lycoris Tales stopped because of an internal error.",
         );
         ExitCode::from(101)
-    })
+    });
+    lycoris_platform::shutdown::finished();
+    code
 }

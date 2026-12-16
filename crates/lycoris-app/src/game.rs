@@ -864,6 +864,8 @@ struct Game {
     /// iOS put the app in the background: no simulation, sound or GPU work
     /// until it returns (an app drawing there is stopped by the system).
     suspended: bool,
+    shutdown: bool,
+    shutdown_reason: Option<lycoris_platform::shutdown::Reason>,
     endpoint: Option<TitleEndpoint>,
     /// The confirm layout last handed to this thread (the setting, the disc
     /// confirms with Circle) and the runtime of that epoch
@@ -1227,6 +1229,8 @@ impl Game {
             hidden_ended: None,
             paused: false,
             suspended: false,
+            shutdown: false,
+            shutdown_reason: None,
             endpoint: None,
             confirm_pushed: None,
             new_game_battle_camera_homing: None,
@@ -1522,7 +1526,9 @@ impl Game {
         self.pending_source_setup = Some((path, self.frames));
     }
     fn reset_source_session(&mut self) {
-        self.stop_motor_output(true);
+        if !self.shutdown {
+            self.stop_motor_output(true);
+        }
         // The next game load resolves the mods again (changed files and
         // Settings → Mods switches apply then); the report stays for Settings.
         crate::mods_load::unload();
@@ -1579,8 +1585,13 @@ impl Game {
         }
         self.retained_title_audio = None;
         self.movies = movie_view::MovieWorkspace::default();
-        self.movies.set_media_output(self.media.client());
-        self.movies.require_picture_paint_ack();
+        if self.shutdown {
+            // Release the endpoint even on platforms where run_app never returns.
+            self.media = media_output::MediaOutput::default();
+        } else {
+            self.movies.set_media_output(self.media.client());
+            self.movies.require_picture_paint_ack();
+        }
         self.presenter.retire(
             self.window
                 .as_ref()
@@ -2631,17 +2642,21 @@ impl Game {
         }
     }
     fn poll_normal_save(&mut self) {
-        let completed =
-            self.normal_save_capture
-                .as_ref()
-                .and_then(|receiver| match receiver.try_recv() {
-                    Ok(result) => Some(result),
-                    Err(TryRecvError::Empty) => None,
+        if let Some(receiver) = &self.normal_save_capture {
+            // The simulation still owns the reply until the source session stops.
+            let result = if self.shutdown {
+                receiver
+                    .recv_timeout(states::SAVE_EXIT_TIMEOUT)
+                    .unwrap_or_else(|error| Err(format!("normal save capture: {error}")))
+            } else {
+                match receiver.try_recv() {
+                    Ok(result) => result,
+                    Err(TryRecvError::Empty) => return,
                     Err(TryRecvError::Disconnected) => {
-                        Some(Err("normal save worker disconnected".to_owned()))
+                        Err("normal save worker disconnected".into())
                     }
-                });
-        if let Some(result) = completed {
+                }
+            };
             self.normal_save_capture = None;
             let Some((slot, _, decision)) = self.automatic_game_save.take() else {
                 self.error = Some("normal save capture lost its requested slot".into());
@@ -2680,7 +2695,7 @@ impl Game {
             }
             return;
         }
-        if self.normal_save_capture.is_none()
+        if !self.shutdown
             && !self.state_io.paused()
             && self.field_mode
             && let Some((slot, tick, decision)) = self.automatic_game_save
@@ -4595,6 +4610,9 @@ impl ApplicationHandler for Game {
         }
     }
     fn window_event(&mut self, events: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if self.poll_shutdown(events) {
+            return;
+        }
         if crate::touch_overlay::TOUCH_CONTROLS
             && let WindowEvent::Touch(touch) = &event
             && touch.phase == egui_winit::winit::event::TouchPhase::Started
@@ -4825,6 +4843,9 @@ impl ApplicationHandler for Game {
         }
     }
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        if self.poll_shutdown(events) {
+            return;
+        }
         self.window_interacting = false;
         // An error from before there is a window to paint it in (the renderer
         // failing to start) is written to the log here. On iOS run_app never
@@ -4844,21 +4865,11 @@ impl ApplicationHandler for Game {
     fn memory_warning(&mut self, _events: &ActiveEventLoop) {
         eprintln!("game: the system reported low memory");
     }
+    fn user_event(&mut self, events: &ActiveEventLoop, _: ()) {
+        self.poll_shutdown(events);
+    }
     fn exiting(&mut self, _events: &ActiveEventLoop) {
-        // Closing hides the window first, so without this the log ends on a
-        // hidden line that reads like a stall.
-        let world_tick = self
-            .runtime
-            .as_ref()
-            .map_or(0, |runtime| runtime.game_status().tick.0);
-        eprintln!("game: closing at world tick {world_tick}");
-        self.stop_motor_output(true);
-        // `run_app` never returns on iOS, so what `run` does after it
-        // happens here.
-        if cfg!(target_os = "ios") {
-            self.finish_playtest_on_exit();
-            crate::metrics::cadence_probe::flush();
-        }
+        self.shutdown();
     }
 }
 impl Game {
@@ -5876,7 +5887,7 @@ fn status_box(
 
 impl Drop for Game {
     fn drop(&mut self) {
-        self.stop_motor_output(true);
+        self.shutdown();
     }
 }
 /// Print a fatal error, and show it in a dialog when no terminal would.
@@ -6003,31 +6014,32 @@ pub(crate) fn run() -> ExitCode {
     // Info.plist names must exist before UIKit starts.
     #[cfg(target_os = "ios")]
     lycoris_platform::ios_scene::register();
-    let result = EventLoop::new().and_then(|events| events.run_app(&mut game));
-    game.stop_motor_output(true);
-    game.finish_playtest_on_exit();
-    crate::metrics::cadence_probe::flush();
-    if let Err(error) = result {
-        return fail("game", error);
-    }
-    if let Some(error) = &game.error {
-        return fail("game", error);
-    }
-    if let Some(window) = &game.window
-        && !window.surface.pending_capture_ticks().is_empty()
-    {
-        return fail(
-            "game",
-            format_args!(
-                "requested captures were not completed: {:?}",
-                window.surface.pending_capture_ticks()
-            ),
-        );
-    }
-    if let Some(error) = &game.error {
-        fail("game", error)
-    } else {
-        ExitCode::SUCCESS
+    let result = EventLoop::new().and_then(|events| {
+        // Signals only wake the loop; the loop does the closing. iOS and
+        // Android install nothing (see `lycoris_platform::shutdown`).
+        let proxy = std::sync::Mutex::new(events.create_proxy());
+        if let Err(error) = lycoris_platform::shutdown::install(move || {
+            if let Ok(proxy) = proxy.lock() {
+                let _ = proxy.send_event(());
+            }
+        }) {
+            eprintln!("game: shutdown handlers not installed: {error}");
+        }
+        events.run_app(&mut game)
+    });
+    // Normally already done by `exiting`; covers run_app failing early.
+    game.shutdown();
+    let signal = game.shutdown_reason;
+    let failure = result
+        .err()
+        .map(|error| error.to_string())
+        .or_else(|| game.error.take());
+    drop(game);
+    match (failure, signal) {
+        // The dialog is shown only after everything is released.
+        (Some(error), _) => fail("game", error),
+        (None, Some(reason)) => ExitCode::from(reason.exit_code()),
+        (None, None) => ExitCode::SUCCESS,
     }
 }
 
@@ -6262,6 +6274,72 @@ impl Game {
                 }
                 self.ui_redraw_pending = true;
             }
+        }
+    }
+
+    /// Catch pending process-level requests into event-loop exit.
+    fn poll_shutdown(&mut self, events: &ActiveEventLoop) -> bool {
+        let Some(reason) = lycoris_platform::shutdown::requested() else {
+            return false;
+        };
+        self.shutdown_reason = Some(reason);
+        events.exit();
+        true
+    }
+
+    /// Finalize captures while their owners are live. The event loop can
+    /// terminate without returning to the caller, so release the surface here.
+    fn shutdown(&mut self) {
+        if std::mem::replace(&mut self.shutdown, true) {
+            return;
+        }
+        self.shutdown_reason = self
+            .shutdown_reason
+            .or_else(lycoris_platform::shutdown::requested);
+        let world_tick = self
+            .runtime
+            .as_ref()
+            .map_or(0, |runtime| runtime.game_status().tick.0);
+        use std::io::Write as _;
+        let reason = self.shutdown_reason.map_or("window close", |r| r.label());
+        let _ = writeln!(
+            std::io::stderr(),
+            "game: closing at world tick {world_tick} ({reason})"
+        );
+        self.stop_motor_output(true);
+        self.finish_playtest_on_exit();
+        self.finish_state_write_on_exit();
+        self.poll_normal_save();
+        if let Some(window) = &self.window {
+            let pending = window.surface.pending_capture_ticks();
+            self.check_exit_captures(&pending);
+        }
+        self.reset_source_session();
+        self.controllers = None;
+        crate::metrics::cadence_probe::flush();
+        self.release_gpu();
+    }
+
+    fn check_exit_captures(&mut self, pending: &[u64]) {
+        if self.shutdown_reason.is_none() && self.error.is_none() && !pending.is_empty() {
+            self.error = Some(format!(
+                "requested captures were not completed: {pending:?}"
+            ));
+        }
+    }
+
+    /// Give pending GPU work up to two seconds before dropping the surface.
+    fn release_gpu(&mut self) {
+        if let Some(state) = self.window.take() {
+            let _ = state
+                .surface
+                .render_state()
+                .device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(Duration::from_secs(2)),
+                });
+            drop(state);
         }
     }
 }
