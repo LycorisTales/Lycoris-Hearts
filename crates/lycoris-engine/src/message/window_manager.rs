@@ -155,7 +155,7 @@ pub struct WindowRuntime {
     session_personal_names: super::camp_windows::PersonalNames,
     /// The person manager's live face selectors, indexed by character.
     session_face_selectors: Vec<u8>,
-    /// The displayed map.
+    /// The current primary map ID, including zero during a reload.
     pub session_map: u32,
 
     pub session_widescreen: bool,
@@ -2683,21 +2683,7 @@ impl WindowRuntime {
                     }
                 }
                 WindowProcessState::MapName(window) => {
-                    // A map name plate that is not suspended and not at state
-                    // 0 answers 1 without processing once the displayed map
-                    // differs from the one it showed. A session with no
-                    // displayed map publishes 0 for it, which names no map, so
-                    // it is not compared.
-                    run_answer = if !window.suspended
-                        && window.phase != window_camp::NamePlatePhase::Dead
-                        && window.live_map != 0
-                        && window.map != window.live_map
-                    {
-                        true
-                    } else {
-                        // Process, then 1 once state 0.
-                        window.run_sync(sync) != 0
-                    };
+                    run_answer = window.run_sync(sync) != 0;
                 }
                 WindowProcessState::Opaque(window) => {
                     window.runs = window.runs.saturating_add(1);

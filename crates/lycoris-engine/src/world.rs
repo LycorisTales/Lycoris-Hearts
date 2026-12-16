@@ -13786,7 +13786,7 @@ impl World {
         } else {
             (0, [0; crate::message::training_window::LESSONS])
         };
-        let displayed_map = self.map.displayed.unwrap_or(0);
+        let primary_map = u32::from(self.map.slots.slots()[0].map);
         if selector_live {
             self.messages
                 .windows
@@ -13838,7 +13838,7 @@ impl World {
         self.messages.windows.set_face_selectors(&face_selectors);
         self.messages
             .windows
-            .set_session(&party, money, displayed_map);
+            .set_session(&party, money, primary_map);
         self.messages
             .windows
             .set_display_mode(self.camera_system.display_option.widescreen());

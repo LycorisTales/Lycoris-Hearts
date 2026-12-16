@@ -4672,9 +4672,8 @@ impl MapNameWindow {
     /// otherwise the plate steps, whether or not it is hidden, and the window
     /// answers 1 once the state word is back at 0. `sync` is the sync count.
     ///
-    /// The map-change answer (1 without a step once the displayed map differs
-    /// from the one shown) is taken by the window manager's Run before it
-    /// calls this; the scene deletes a window whose Run answers non-zero.
+    /// A change of primary map ends the window before the next animation
+    /// step. An empty slot counts even if the same map will return.
     pub fn run_sync(&mut self, sync: f32) -> i32 {
         if self.suspended {
             return 0;
@@ -4682,6 +4681,9 @@ impl MapNameWindow {
         if self.phase == NamePlatePhase::Dead {
             self.countdown = self.phase.word();
             return 0;
+        }
+        if self.map != self.live_map {
+            return 1;
         }
         self.runs = self.runs.saturating_add(1);
         self.process(sync);

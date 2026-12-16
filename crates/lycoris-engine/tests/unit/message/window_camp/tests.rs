@@ -104,6 +104,41 @@ fn map_name_plate(window: &MapNameWindow) -> (i32, [u8; 2], f32, u8) {
     )
 }
 
+#[test]
+fn an_empty_primary_slot_ends_each_live_map_title_phase_before_it_steps() {
+    let entering = map_name_window_shown(false, false);
+    let mut holding = entering;
+    for _ in 0..32 {
+        assert_eq!(holding.run(), 0);
+    }
+    let mut leaving = holding;
+    leaving.hide();
+    for mut window in [entering, holding, leaving] {
+        window.live_map = 0;
+        let before = window;
+        assert_eq!(window.run(), 1);
+        assert_eq!(window, before);
+    }
+}
+
+#[test]
+fn a_suspended_map_title_checks_the_current_slot_only_when_resumed() {
+    let mut window = map_name_window_shown(false, false);
+    assert!(window.send(8));
+    window.live_map = 0;
+    let paused = window;
+    assert_eq!(window.run(), 0);
+    assert_eq!(window, paused);
+    assert!(window.send(9));
+    assert_eq!(window.run(), 1);
+
+    let mut restored = paused;
+    restored.live_map = restored.map;
+    assert!(restored.send(9));
+    assert_eq!(restored.run(), 0);
+    assert_eq!(restored.runs, 1);
+}
+
 /// The field map name window's show and the name plate's process at sync
 /// count 1, every value in the EE's arithmetic (mul.s truncates, div.s rounds
 /// to nearest).

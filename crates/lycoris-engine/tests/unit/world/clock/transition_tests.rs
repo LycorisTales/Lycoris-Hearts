@@ -66,6 +66,37 @@ fn staged_clock_map(
 }
 
 #[test]
+fn a_same_map_reload_retires_the_title_when_the_primary_slot_is_cleared() -> io::Result<()> {
+    use crate::message::window::{Overlay, message};
+    let (mut world, mut interpreter) =
+        staged_clock_map(crate::accuracy::AccuracyPolicy::Strict, 0x40, Some(42));
+    world.persons.get_mut(6).unwrap().map = 42;
+    let mut random = EngineRandom::from_seed(1);
+    world
+        .messages
+        .windows
+        .set_overlay_running(Overlay::Field, true);
+    world.run_windows(&mut NoAssets, None, 1.0, &mut random)?;
+    assert!(world.window_send(5, message::START, None));
+    assert!(world.window_send(5, message::OPEN, None));
+
+    // The displayed picture and primary data can change on separate updates.
+    world.map.displayed = None;
+    world.run_windows(&mut NoAssets, None, 1.0, &mut random)?;
+    assert_eq!(world.messages.windows.publish().map_name.unwrap().map, 42);
+    world.map.displayed = Some(42);
+    world.run_time_transition_scripts(&mut interpreter, &mut NoAssets)?;
+    assert_eq!(world.map.slots.slots()[0].map, 0);
+    assert_eq!(world.map.slots.slots()[1].map, 42);
+    world.run_windows(&mut NoAssets, None, 1.0, &mut random)?;
+    assert!(world.messages.windows.get(5).is_none());
+    assert!(world.map.slots.swap_bg_data(1, false));
+    world.run_windows(&mut NoAssets, None, 1.0, &mut random)?;
+    assert!(world.messages.windows.publish().map_name.is_none());
+    Ok(())
+}
+
+#[test]
 fn same_or_zero_person_map_reuses_raw_resource_and_saves_or_clears_pose() -> io::Result<()> {
     use crate::accuracy::AccuracyPolicy;
     for accuracy in [AccuracyPolicy::Strict, AccuracyPolicy::Preview] {
