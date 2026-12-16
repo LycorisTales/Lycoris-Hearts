@@ -3576,10 +3576,24 @@ where
 
         // --- device loss --------------------------------------------------
         if let Some(cause) = sink.poll_loss() {
+            let paused = state == ServiceState::Paused;
             state = ServiceState::Recovering;
             shared.counters.state.store(state.code(), Ordering::Release);
             let gap = sink.recover(cause)?;
-            let resume_sample = shared.host.logical_sample(gap.timeline_sample_resumed_at);
+            // Native PCM is committed in order. A long reopen must not render
+            // past the available credits, or replay blocks already consumed.
+            // A paused session likewise advances no ticks during the outage.
+            let resume_sample = if paused || timeline.native_bgm_delivery() {
+                tick_to_sample(
+                    timeline.clock().tick(),
+                    config.timeline_rate,
+                    config.tick_rate_numerator,
+                    config.tick_rate_denominator,
+                )
+                .map_err(clock_error)?
+            } else {
+                shared.host.logical_sample(gap.timeline_sample_resumed_at)
+            };
             let destination = sample_to_tick(&config, resume_sample);
             if resume_sample != gap.timeline_sample_resumed_at {
                 sink.reprime_at(resume_sample)?;
@@ -3610,7 +3624,11 @@ where
             end_marked = false;
             drain_started = None;
             source_wait = None;
-            state = ServiceState::Priming;
+            state = if paused {
+                ServiceState::Paused
+            } else {
+                ServiceState::Priming
+            };
             shared.counters.state.store(state.code(), Ordering::Release);
         }
 

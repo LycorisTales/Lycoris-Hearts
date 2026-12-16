@@ -677,13 +677,20 @@ impl BgmBridge {
             return Ok(());
         }
         let status = self.port.status()?;
-        if status.delivery_overrun.is_some()
-            || self
-                .audio
-                .as_ref()
-                .is_some_and(|audio| audio.bgm_delivery_overrun().is_some())
+        let consumer = self
+            .audio
+            .as_ref()
+            .and_then(AudioControl::bgm_delivery_overrun);
+        if delivery.detached.is_none() && (status.delivery_overrun.is_some() || consumer.is_some())
         {
-            self.detach(&mut delivery, "music queue full")?;
+            let reason = format!(
+                "music delivery overrun: engine={:?} consumer={consumer:?} queued_batches={} queued_spans={} queued_pcm_bytes={}",
+                status.delivery_overrun,
+                status.queued_batches,
+                status.queued_spans,
+                status.queued_pcm_bytes,
+            );
+            self.detach(&mut delivery, &reason)?;
         }
         let receipt_paused = status.frozen
             || status.in_flight

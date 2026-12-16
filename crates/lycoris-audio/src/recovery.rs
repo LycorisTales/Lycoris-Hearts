@@ -34,6 +34,8 @@ impl Default for RecoveryPolicy {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LossCause {
     Reported(DeviceLoss),
+    /// A started stream stopped consuming queued PCM without reporting loss.
+    Stalled,
     /// `stream.play()` refused.
     StartFailed,
     /// The caller closed and reopened the stream deliberately, to exercise
@@ -52,6 +54,7 @@ impl LossCause {
             Self::Reported(DeviceLoss::Glitch) => "stream_glitch",
             Self::Reported(DeviceLoss::Rerouted) => "stream_rerouted",
             Self::Reported(DeviceLoss::Fatal) => "stream_error",
+            Self::Stalled => "stream_stalled",
             Self::StartFailed => "stream_start_failed",
             Self::Simulated => "simulated",
             Self::DeviceChanged => "device_changed",
@@ -262,8 +265,34 @@ impl SubmitReport {
     }
 }
 
+// Allow several large Bluetooth callbacks to pass before abandoning a stream.
+const STALL_TIMEOUT: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+struct OutputWatch {
+    started: bool,
+    waiting: Option<(u64, Instant)>,
+}
+
+impl OutputWatch {
+    fn stalled(&mut self, now: Instant, consumed: u64, submitted: u64) -> bool {
+        if !self.started || consumed >= submitted {
+            self.waiting = None;
+            return false;
+        }
+        if let Some((previous, since)) = self.waiting
+            && previous == consumed
+        {
+            return now.duration_since(since) >= STALL_TIMEOUT;
+        }
+        self.waiting = Some((consumed, now));
+        false
+    }
+}
+
 /// The device and the queue that dies with it.
 struct Live {
+    watch: OutputWatch,
     device: OutputDevice,
     producer: Producer,
     control: Control,
@@ -487,12 +516,15 @@ impl DeviceSession {
     }
 
     pub fn start(&mut self) -> io::Result<()> {
-        let live = self.live.as_ref().ok_or(SessionError::NoDevice)?;
-        live.device.start()
+        let live = self.live.as_mut().ok_or(SessionError::NoDevice)?;
+        live.device.start()?;
+        live.watch.started = true;
+        Ok(())
     }
 
-    pub fn pause(&self) -> io::Result<()> {
-        let live = self.live.as_ref().ok_or(SessionError::NoDevice)?;
+    pub fn pause(&mut self) -> io::Result<()> {
+        let live = self.live.as_mut().ok_or(SessionError::NoDevice)?;
+        live.watch = OutputWatch::default();
         live.device.pause()
     }
 
@@ -511,11 +543,32 @@ impl DeviceSession {
         live.device.wait_for_drain(live.generation, timeout)
     }
 
-    /// What the error callback last reported, if it needs a new device.
-    pub fn poll(&self) -> Option<LossCause> {
-        let live = self.live.as_ref()?;
-        let loss = live.device.stats.loss()?;
-        loss.needs_reopen().then_some(LossCause::Reported(loss))
+    /// iOS auto-routes new outputs. CPAL reports a disconnected output as
+    /// DeviceChanged, but a new route can also go silent without an error.
+    pub fn poll(&mut self) -> Option<LossCause> {
+        let live = self.live.as_mut()?;
+        let stats = &live.device.stats;
+        if let Some(loss) = stats.loss()
+            && (loss.needs_reopen() || (cfg!(target_os = "ios") && loss == DeviceLoss::Rerouted))
+        {
+            return Some(LossCause::Reported(loss));
+        }
+        if cfg!(target_os = "ios") {
+            let consumed = stats.generation_rendered(live.generation);
+            if live
+                .watch
+                .stalled(Instant::now(), consumed, self.device_frames_submitted)
+            {
+                eprintln!(
+                    "audio stream stalled: callbacks={} consumed={consumed} queued={} rate={}",
+                    stats.callbacks.load(Ordering::Relaxed),
+                    self.device_frames_submitted.saturating_sub(consumed),
+                    self.device_rate,
+                );
+                return Some(LossCause::Stalled);
+            }
+        }
+        None
     }
 
     /// Where a real-time session should resume after an outage of
@@ -573,6 +626,7 @@ impl DeviceSession {
         let consumed_timeline = self.consumed_timeline_sample();
         let live = self.live.as_mut().expect("checked above");
         live.device.pause()?;
+        live.watch = OutputWatch::default();
         let consumed = live.device.stats.generation_rendered(live.generation);
         let device_frames_discarded = self.device_frames_submitted.saturating_sub(consumed);
         live.generation = live.control.invalidate().map_err(transport_error)?;
@@ -786,6 +840,7 @@ fn open_live(
     let device_rate = device.metadata.sample_rate;
     Ok((
         Live {
+            watch: OutputWatch::default(),
             device,
             producer,
             control,

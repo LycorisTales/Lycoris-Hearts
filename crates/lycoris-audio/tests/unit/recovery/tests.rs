@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn watchdog_only_times_continuously_queued_audio_on_a_started_stream() {
+    let mut watch = OutputWatch::default();
+    let now = Instant::now();
+    assert!(!watch.stalled(now, 0, 800));
+    assert!(!watch.stalled(now + STALL_TIMEOUT, 0, 800));
+    watch.started = true;
+    assert!(!watch.stalled(now + 2 * STALL_TIMEOUT, 0, 800));
+    assert!(!watch.stalled(now + 3 * STALL_TIMEOUT, 400, 800));
+    assert!(!watch.stalled(now + 4 * STALL_TIMEOUT, 800, 800));
+    let queued = now + 10 * STALL_TIMEOUT;
+    assert!(!watch.stalled(queued, 800, 1600));
+    assert!(!watch.stalled(queued + STALL_TIMEOUT / 2, 800, 2400));
+    assert!(watch.stalled(queued + STALL_TIMEOUT, 800, 2400));
+    assert!(!watch.stalled(queued + 2 * STALL_TIMEOUT, 1600, 2400));
+}
+
+#[test]
 fn a_gap_reports_its_span_and_never_becomes_silence() {
     let gap = DeviceGap {
         cause: LossCause::Simulated,

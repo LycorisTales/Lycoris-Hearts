@@ -39,10 +39,9 @@ type SubmissionLog = Arc<Mutex<Vec<(u64, Vec<StereoFrame>)>>>;
 
 /// A sink that records every timeline frame it accepts, per generation.
 ///
-/// It delegates to [`SimulatedSink`] and adds nothing to its behaviour: the
-/// recording is how a test compares one run's blocks against another's sample
-/// for sample.
+/// Delegates to [`SimulatedSink`] with optional backpressure and route loss.
 struct RecordingSink {
+    loss: Arc<Mutex<Option<LossCause>>>,
     inner: SimulatedSink,
     log: SubmissionLog,
     start_leads: Arc<Mutex<Vec<u64>>>,
@@ -56,6 +55,7 @@ impl RecordingSink {
         let log = Arc::new(Mutex::new(Vec::new()));
         (
             Self {
+                loss: Arc::default(),
                 inner,
                 log: Arc::clone(&log),
                 start_leads: Arc::new(Mutex::new(Vec::new())),
@@ -129,9 +129,17 @@ impl BlockSink for RecordingSink {
         self.inner.drained()
     }
     fn poll_loss(&mut self) -> Option<LossCause> {
-        self.inner.poll_loss()
+        self.loss
+            .lock()
+            .ok()?
+            .take()
+            .or_else(|| self.inner.poll_loss())
     }
     fn recover(&mut self, cause: LossCause) -> io::Result<SinkGap> {
+        if cause == LossCause::Stalled {
+            // A long reopen outlasts the worker's committed native PCM.
+            return self.inner.reprime_at(self.inner.cursor() + 48_000);
+        }
         self.inner.recover(cause)
     }
     fn reprime_at(&mut self, timeline_sample: u64) -> io::Result<SinkGap> {
@@ -212,6 +220,53 @@ fn wait_for(what: &str, mut predicate: impl FnMut() -> bool) -> io::Result<()> {
 }
 
 // --- 1. request scheduling by tick ------------------------------------------
+
+#[test]
+fn route_loss_while_paused_and_stall_after_resume_keep_the_worker_alive() -> io::Result<()> {
+    let (sender, source, _) = session_publication_channel(1);
+    let (sink, _) = RecordingSink::new(SimulatedSink::try_new(48_000, 48_000, 8_192)?);
+    let loss = Arc::clone(&sink.loss);
+    let starts = Arc::clone(&sink.start_leads);
+    for tick in 1..=90 {
+        sender.publish(&native_transport_publication(
+            1,
+            startup_sound_transport_batch(tick, tick)?,
+        ))?;
+    }
+    let service = AudioPlaybackService::start(fast_config(800), source, sink)?;
+    wait_for("initial playback", || {
+        service.state() == ServiceState::Running
+    })?;
+    service.pause()?;
+    wait_for("pause", || service.state() == ServiceState::Paused)?;
+    *locked(&loss)? = Some(LossCause::Reported(
+        lycoris_audio::device::DeviceLoss::Rerouted,
+    ));
+    wait_for("paused recovery", || {
+        service.diagnostics().device_gaps == 1 && service.state() == ServiceState::Paused
+    })?;
+    assert_eq!(locked(&starts)?.len(), 1);
+    service.resume()?;
+    wait_for("resumed playback", || {
+        service.state() == ServiceState::Running
+    })?;
+    *locked(&loss)? = Some(LossCause::Stalled);
+    wait_for("second recovery", || {
+        service.diagnostics().device_gaps == 2 && service.state() == ServiceState::Running
+    })?;
+    assert_eq!(locked(&starts)?.len(), 3);
+    service.stop()?;
+    let report = service.join()?;
+    assert_eq!(report.recoveries[0].cause, "stream_rerouted");
+    assert_eq!(report.recoveries[1].cause, "stream_stalled");
+    assert_eq!(report.diagnostics.blocks_replayed_silently, 0);
+    assert!(
+        report
+            .final_bgm_consumer
+            .is_some_and(|bgm| bgm.overrun.is_none())
+    );
+    Ok(())
+}
 
 /// EOF can arrive before the prime threshold. Start only after actual PCM is
 /// queued, then deliver every sample, including the partial final callback.
