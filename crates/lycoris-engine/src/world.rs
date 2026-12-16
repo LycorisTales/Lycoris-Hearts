@@ -17088,60 +17088,12 @@ impl World {
             .and_then(|track| graph.track_nodes.get(track))
             .and_then(|node| *node);
         skeleton.begin_input(root);
-        let retained_layout = actor.animation.applied.len() == graph.names.len()
-            && graph
-                .names
-                .iter()
-                .enumerate()
-                .all(|(node, name)| actor.animation.applied.raw_name(node) == Some(*name));
-        // A matching kept snapshot already contains the exact bound node
-        // writes. Rebinding those rows by name would also drive the wrong
-        // first occurrence when the model contains duplicate names.
-        for (track, node) in graph
-            .track_nodes
-            .iter()
-            .enumerate()
-            .filter(|_| !retained_layout)
-        {
-            let Some(node) = *node else { continue };
-            let Some(row) = actor.animation.pose.row(track) else {
-                continue;
-            };
-            if actor.animation.is_motion_proxy_track(track) {
-                continue;
-            }
-            let node = node as usize;
-            if let Some(position) = row.position {
-                skeleton.input_position(node, position, locked_root);
-            }
-            for (axis, lane) in row.position_axis.iter().enumerate() {
-                if let Some(value) = *lane {
-                    skeleton.input_position_axis(node, axis, value, locked_root);
-                }
-            }
-            if let Some(rotation) = row.rotation {
-                skeleton.input_rotation(node, rotation);
-            }
-            if let Some(scale) = row.scale {
-                skeleton.input_scale(node, scale);
-            }
-        }
-
-        for node in 0..skeleton.nodes() {
-            if actor.animation.applied.raw_name(node) != graph.names.get(node).copied() {
-                continue;
-            }
-            if let Some(local) = actor
-                .animation
-                .applied
-                .point(node)
-                .filter(|local| local.stamped)
-            {
-                skeleton.input_position(node, local.position, locked_root);
-                skeleton.input_rotation(node, local.rotation);
-                skeleton.input_scale(node, local.scale);
-            }
-        }
+        actor.animation.input_skeleton_pose(
+            skeleton,
+            &graph.names,
+            &graph.track_nodes,
+            locked_root,
+        );
 
         let mut parents = None;
         for (node, name, candidates) in actor.animation.applied.link_candidates() {
@@ -17402,57 +17354,9 @@ impl World {
         let particle_pose_wrote =
             owner.particle_pose_sample != actor_entry.animation.pose.sample_serial();
         skeleton.begin_input(root);
-        let retained_layout =
-            actor_entry.animation.applied.len() == owner.names.len()
-                && owner.names.iter().enumerate().all(|(node, name)| {
-                    actor_entry.animation.applied.raw_name(node) == Some(*name)
-                });
-        for (track, node) in owner
-            .track_nodes
-            .iter()
-            .enumerate()
-            .filter(|_| !retained_layout)
-        {
-            let Some(node) = *node else { continue };
-            let Some(row) = actor_entry.animation.pose.row(track) else {
-                continue;
-            };
-            if actor_entry.animation.is_motion_proxy_track(track) {
-                continue;
-            }
-            let node = node as usize;
-            if let Some(position) = row.position {
-                skeleton.input_position(node, position, None);
-            }
-            for (axis, lane) in row.position_axis.iter().enumerate() {
-                if let Some(value) = *lane {
-                    skeleton.input_position_axis(node, axis, value, None);
-                }
-            }
-            if let Some(rotation) = row.rotation {
-                skeleton.input_rotation(node, rotation);
-            }
-            if let Some(scale) = row.scale {
-                skeleton.input_scale(node, scale);
-            }
-        }
-        // Actual object setters and SAF writes share kept node fields,
-        // exactly as the attachment graph. Track indices are not node indices.
-        for node in 0..skeleton.nodes() {
-            if actor_entry.animation.applied.raw_name(node) != owner.names.get(node).copied() {
-                continue;
-            }
-            if let Some(local) = actor_entry
-                .animation
-                .applied
-                .point(node)
-                .filter(|local| local.stamped)
-            {
-                skeleton.input_position(node, local.position, None);
-                skeleton.input_rotation(node, local.rotation);
-                skeleton.input_scale(node, local.scale);
-            }
-        }
+        actor_entry
+            .animation
+            .input_skeleton_pose(skeleton, &owner.names, &owner.track_nodes, None);
         skeleton.commit_input();
 
         for (node, rotation) in &actor_entry.overrides.rotation {

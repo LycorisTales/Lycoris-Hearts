@@ -1427,32 +1427,7 @@ impl World {
             {
                 let skeleton = rig.rig.skeleton_mut();
                 skeleton.begin_input(root);
-                for (track, node) in rig.track_nodes.iter().enumerate() {
-                    let Some(node) = *node else {
-                        continue;
-                    };
-                    let Some(row) = animation.pose.row(track) else {
-                        continue;
-                    };
-                    if animation.is_motion_proxy_track(track) {
-                        continue;
-                    }
-                    let node = node as usize;
-                    if let Some(position) = row.position {
-                        skeleton.input_position(node, position, locked);
-                    }
-                    for (axis, lane) in row.position_axis.iter().enumerate() {
-                        if let Some(value) = *lane {
-                            skeleton.input_position_axis(node, axis, value, locked);
-                        }
-                    }
-                    if let Some(rotation) = row.rotation {
-                        skeleton.input_rotation(node, rotation);
-                    }
-                    if let Some(scale) = row.scale {
-                        skeleton.input_scale(node, scale);
-                    }
-                }
+                animation.input_skeleton_pose(skeleton, &rig.node_names, &rig.track_nodes, locked);
 
                 for row in auto_rate.node_scales() {
                     let value = animation.node_scale(row.node).unwrap_or(row.value);

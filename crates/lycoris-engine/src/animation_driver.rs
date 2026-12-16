@@ -2194,6 +2194,58 @@ impl ActorAnimation {
         self.root_track
     }
 
+    /// Hierarchy readers see the transforms stored on the model. A channel can
+    /// write just once, before a newly registered consumer gets its first turn.
+    pub(crate) fn input_skeleton_pose(
+        &self,
+        skeleton: &mut crate::dynamics::Skeleton,
+        names: &[[u8; TRACK_NAME_BYTES]],
+        track_nodes: &[Option<u32>],
+        locked_root: Option<u32>,
+    ) {
+        let same_layout = self.applied.is_node_keyed()
+            && self.applied.len() == names.len()
+            && self.applied.names == names;
+        // Providers without a matching node layout still supply track samples.
+        // Rebinding a matching layout by name can hit the wrong duplicate.
+        if !same_layout {
+            for (track, &node) in track_nodes.iter().enumerate() {
+                let Some(node) = node else { continue };
+                let Some(row) = self.pose.row(track) else {
+                    continue;
+                };
+                if self.is_motion_proxy_track(track) {
+                    continue;
+                }
+                let node = node as usize;
+                if let Some(position) = row.position {
+                    skeleton.input_position(node, position, locked_root);
+                }
+                for (axis, lane) in row.position_axis.iter().enumerate() {
+                    if let Some(value) = *lane {
+                        skeleton.input_position_axis(node, axis, value, locked_root);
+                    }
+                }
+                if let Some(rotation) = row.rotation {
+                    skeleton.input_rotation(node, rotation);
+                }
+                if let Some(scale) = row.scale {
+                    skeleton.input_scale(node, scale);
+                }
+            }
+        }
+
+        let locals = self.applied.entries.iter().zip(&self.applied.names);
+        for (node, (local, name)) in locals.enumerate().take(skeleton.nodes()) {
+            if !local.stamped || (!same_layout && names.get(node) != Some(name)) {
+                continue;
+            }
+            skeleton.input_position(node, local.position, locked_root);
+            skeleton.input_rotation(node, local.rotation);
+            skeleton.input_scale(node, local.scale);
+        }
+    }
+
     pub(crate) fn is_motion_proxy_track(&self, track: usize) -> bool {
         if let Some(entries) = self
             .colours

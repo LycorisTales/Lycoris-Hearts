@@ -518,6 +518,125 @@ fn strict_dynamics_stage_runs_a_local_collision_link() -> io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn newly_scheduled_joint_uses_the_pose_written_on_registration() -> io::Result<()> {
+    use crate::dynamics::{
+        IDENTITY, NodeChannels, Rig, Skeleton,
+        tables::{JointSpec, ManagerSpec},
+    };
+    let node = NodeChannels {
+        position: [0.; 3],
+        rotation: [0., 0., 0., 1.],
+        scale: [1.; 3],
+        pivot: IDENTITY,
+        runtime_root: false,
+    };
+    let nodes = [
+        node,
+        NodeChannels {
+            position: [4., 0., 0.],
+            ..node
+        },
+    ];
+    let names = [[1; 16], [2; 16]];
+    let skeleton = Skeleton::new(&nodes, &[None, Some(0)], IDENTITY)?;
+    let spec = ManagerSpec {
+        node: 1,
+        blend: 0.,
+        force: [0.; 3],
+        joints: vec![JointSpec {
+            node: 1,
+            constraint: None,
+            mass: 1.,
+            radius: 1.,
+            motion_rate: 0.,
+            drag: 0.,
+            rest_rate: 0.,
+            fixed: true,
+            flags: 0,
+            link_count: 0,
+        }],
+        links: vec![],
+        collisions: vec![],
+        constraints: vec![],
+        ik_after_collision: false,
+        root: None,
+    };
+    let mut rig = Rig::new(vec![spec], skeleton, None)?;
+    rig.defer_initialization_until_first_input();
+    let mut world = World::new(GameBuild::Debug, PlaybackPolicy::default());
+    world.object_registration.begin_dispatch();
+    let CreateOutcome::Created(id) = world.actors.create(7, 0, None, 0)? else {
+        unreachable!()
+    };
+    world.object_registration.register_actor(id)?;
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.data_attached = true;
+    actor.dynamics_asked = true;
+    actor.dynamics = Some(Box::new(crate::world::DynamicsRig::new(
+        rig,
+        names.to_vec(),
+    )));
+    let animation = &mut actor.animation;
+    animation.applied.prepare_nodes(&names, &nodes)?;
+    animation.pose.prepare(1)?;
+    animation.pose.set_name(0, &names[0]);
+    let row = animation.pose.row_mut(0).unwrap();
+    row.position = Some([10., 20., 0.]);
+    row.rotation = Some([0., 0., 1., 0.]);
+    animation.applied.apply_pose(&animation.pose);
+    world.dynamics_stage(&mut NoAssets, 1.)?;
+    assert_eq!(world.subsystems.dynamics_ticks, 0);
+
+    // The next sample changes only Y. The half turn and X must survive.
+    world.set_tick(1);
+    world.object_registration.begin_dispatch();
+    let animation = &mut world.actors.get_mut(id).unwrap().animation;
+    animation.pose.prepare(1)?;
+    animation.pose.set_name(0, &names[0]);
+    animation.pose.row_mut(0).unwrap().position_axis[1] = Some(21.);
+    animation.applied.apply_pose(&animation.pose);
+    world.dynamics_stage(&mut NoAssets, 1.)?;
+    let rig = &world.actors.get(id).unwrap().dynamics.as_ref().unwrap().rig;
+    assert_eq!(rig.joint_position(0, 0), Some([6., 21., 0.]));
+    assert_eq!(rig.outputs()[0].world.map(|row| row[3]), [6., 21., 0., 1.]);
+    Ok(())
+}
+
+#[test]
+fn skeleton_input_respects_bound_duplicates_and_track_only_providers() -> io::Result<()> {
+    use crate::dynamics::{IDENTITY, NodeChannels, Skeleton};
+    let nodes = [NodeChannels {
+        position: [0.; 3],
+        rotation: [0., 0., 0., 1.],
+        scale: [1.; 3],
+        pivot: IDENTITY,
+        runtime_root: false,
+    }; 2];
+    let names = [[1; 16]; 2];
+    let mut skeleton = Skeleton::new(&nodes, &[None, None], IDENTITY)?;
+    let mut animation = crate::animation_driver::ActorAnimation::default();
+    animation.pose.prepare(1)?;
+    animation.pose.set_name(0, &names[0]);
+    animation.pose.row_mut(0).unwrap().position = Some([3.; 3]);
+    animation.applied.prepare_nodes(&names, &nodes)?;
+    animation
+        .applied
+        .apply_pose_bound(&animation.pose, None, None, Some(&[Some(1)]));
+    skeleton.begin_input(IDENTITY);
+    animation.input_skeleton_pose(&mut skeleton, &names, &[Some(0)], None);
+    skeleton.commit_input();
+    assert_eq!(skeleton.node_position(0), [0.; 3]);
+    assert_eq!(skeleton.node_position(1), [3.; 3]);
+
+    animation.applied.invalidate_nodes();
+    skeleton.begin_input(IDENTITY);
+    animation.input_skeleton_pose(&mut skeleton, &names, &[Some(0)], None);
+    skeleton.commit_input();
+    assert_eq!(skeleton.node_position(0), [3.; 3]);
+    Ok(())
+}
+
 const SELECT_MAP: u32 = 91;
 
 /// A landscape holding group 0x5A, recording the 0x5A write each reader saw.
