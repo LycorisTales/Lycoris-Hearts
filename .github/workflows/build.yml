@@ -107,6 +107,10 @@ jobs:
         with:
           shared-key: windows-release
 
+      # Check the platform crate before the app can supply missing backend features.
+      - name: Test Windows shutdown independently
+        run: cargo test --locked -p lycoris-platform --lib shutdown::tests
+
       # The dist profile (Cargo.toml) makes a smaller program than --release.
       - name: Build
         run: cargo build --profile dist --locked -p lycoris-app --bin LycorisTales
