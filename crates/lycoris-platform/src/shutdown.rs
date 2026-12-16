@@ -15,7 +15,7 @@
 //!   callbacks drive the same teardown in the application.
 
 use std::{
-    io::{self, Write as _},
+    io,
     sync::{
         Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU8, Ordering},
@@ -96,11 +96,6 @@ struct Finished {
     signal: Condvar,
 }
 
-fn log(message: &str) {
-    // Never panic from a signal thread because stderr is gone.
-    let _ = writeln!(io::stderr(), "{message}");
-}
-
 /// Install the platform's handlers. `wake` runs on a signal/handler thread
 /// after a request is recorded; it must be cheap and thread-safe (send a
 /// winit user event). Call once, after `console::init`.
@@ -119,19 +114,15 @@ pub fn requested() -> Option<Reason> {
 /// Ask for shutdown from inside the process (tests, or a platform lifecycle
 /// callback that wants the same path). Same semantics as a signal.
 pub fn request(reason: Reason) {
+    // The thread we need to wake may own the stderr lock.
     if REQUESTED
         .compare_exchange(0, reason as u8, Ordering::AcqRel, Ordering::Acquire)
         .is_ok()
     {
-        log(&format!("shutdown: {} requested", reason.label()));
         if let Some(wake) = WAKE.get() {
             wake();
         }
     } else {
-        log(&format!(
-            "shutdown: {} while already closing; exiting now",
-            reason.label()
-        ));
         std::process::exit(i32::from(reason.exit_code()));
     }
 }
@@ -147,7 +138,6 @@ pub fn begin_teardown() {
         .name("lycoris-shutdown-watchdog".to_owned())
         .spawn(move || {
             if !wait_finished(TEARDOWN_BUDGET) {
-                log("shutdown: teardown did not finish in time; exiting now");
                 std::process::exit(code);
             }
         });
@@ -206,8 +196,6 @@ mod os {
 mod os {
     use super::{CONSOLE_CLOSE_WAIT, Reason, request, wait_finished};
     use std::io;
-    // `BOOL` lives in `windows::core` from windows 0.60 and in
-    // `windows::Win32::Foundation` before; use whichever your version has.
     use windows::{
         Win32::System::Console::{
             CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, SetConsoleCtrlHandler,

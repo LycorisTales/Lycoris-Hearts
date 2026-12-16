@@ -6284,7 +6284,6 @@ impl Game {
             return false;
         };
         if self.shutdown_reason.is_none() {
-            eprintln!("game: {} - closing", reason.label());
             self.shutdown_reason = Some(reason);
             lycoris_platform::shutdown::begin_teardown();
         }
@@ -6306,7 +6305,12 @@ impl Game {
             .runtime
             .as_ref()
             .map_or(0, |runtime| runtime.game_status().tick.0);
-        eprintln!("game: closing at world tick {world_tick}");
+        use std::io::Write as _;
+        let reason = self.shutdown_reason.map_or("window close", |r| r.label());
+        let _ = writeln!(
+            std::io::stderr(),
+            "game: closing at world tick {world_tick} ({reason})"
+        );
         self.stop_motor_output(true);
         // finish_playtest_on_exit may need to go after reset_source_session
         self.finish_playtest_on_exit();
