@@ -404,6 +404,8 @@ struct PendingDelivery {
 
 #[derive(Default)]
 struct DeliveryState {
+    /// The title driver owns the port even after the visual session ends.
+    retained_title: bool,
     pending: Option<PendingDelivery>,
     detached: Option<String>,
     detach_completion: Option<Receiver<io::Result<()>>>,
@@ -482,6 +484,7 @@ impl BgmBridge {
         // A new canonical attachment replaces old physical retries. The engine
         // itself discards the old outbox while restoring the logical owner.
         *delivery = DeliveryState {
+            retained_title: delivery.retained_title,
             reconstructing: true,
             ..Default::default()
         };
@@ -515,6 +518,14 @@ impl BgmBridge {
             .delivery
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        self.rebind_locked(&mut delivery, epoch)
+    }
+
+    fn rebind_locked(
+        &self,
+        delivery: &mut DeliveryState,
+        epoch: impl FnOnce() -> io::Result<Option<(u64, BgmDeliveryRebind)>>,
+    ) -> io::Result<bool> {
         let (Some(audio), Some(_)) = (&self.audio, &self.sender) else {
             return Ok(false);
         };
@@ -676,6 +687,26 @@ impl BgmBridge {
         if delivery.reconstructing {
             return Ok(());
         }
+        // The simulation worker only rebinds its own session. A retained
+        // title/menu may have no simulation worker, or no more Runs at all.
+        // Poll on the driver and let the port defer across a frozen Run.
+        if delivery.retained_title
+            && delivery.detached.is_some()
+            && self.rebind_locked(&mut delivery, || {
+                let attachment = self
+                    .port
+                    .status()?
+                    .session_generation
+                    .checked_add(1)
+                    .ok_or_else(|| io::Error::other("title music connection counter overflow"))?;
+                Ok(self
+                    .port
+                    .rebind_delivery(attachment)?
+                    .map(|cut| (attachment, cut)))
+            })?
+        {
+            return Ok(());
+        }
         let status = self.port.status()?;
         let consumer = self
             .audio
@@ -822,6 +853,12 @@ impl RetainedTitleSound {
             .map(AudioControl::retain_host_work)
             .transpose()?;
         native.set_held(false);
+        native
+            .bridge
+            .delivery
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retained_title = true;
         let cut = native.bridge.port.cut()?;
         native.bridge.port.resume(cut)?;
         native.set_running(true);
@@ -904,7 +941,7 @@ impl RetainedTitleSound {
                     // its reply while this bounded normal batch is queued.
                     eprintln!("title sound: {error}");
                 }
-                sender.publish(&audio)?;
+                sender.publish_retained_title(&mut audio)?;
             }
             native.bridge.port.resume(committed.frozen.cut)?;
             native.finish_publication();

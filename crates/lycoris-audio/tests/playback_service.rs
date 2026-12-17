@@ -1088,6 +1088,63 @@ fn startup_sound_transport_batch(
     Ok(batch)
 }
 
+#[test]
+fn held_sound_cannot_fill_all_eight_slots_ahead_of_an_ordinary_credit() -> io::Result<()> {
+    let (sender, source, _) = session_publication_channel(1);
+    let (sink, pcm, consumed) = controlled_bgm_sink();
+    let service = AudioPlaybackService::start(
+        ServiceConfig {
+            prime_blocks: 1,
+            ..fast_config(800)
+        },
+        source,
+        sink,
+    )?;
+    let control = service.control();
+    control.set_host_hold(true);
+    let sound = |serial, tick| -> io::Result<_> {
+        let mut batch = startup_sound_transport_batch(serial, tick)?;
+        batch.output = Arc::from([]);
+        Ok(batch)
+    };
+    sender.publish(&native_transport_publication(1, sound(1, 1)?))?;
+    wait_for("first sound block", || {
+        locked(&pcm).is_ok_and(|p| p.len() == 1)
+    })?;
+
+    // The fixed delivery channel can overtake a Run in the ordinary channel.
+    // Eight 3200-byte sound blocks plus the missing Run would require nine slots.
+    let mut replies = Vec::new();
+    for serial in 3..=10 {
+        replies.push(sender.publish_bgm_service(&sound(serial, 2)?)?);
+    }
+    let last = replies.pop().unwrap();
+    assert!(matches!(
+        last.recv_timeout(Duration::from_millis(100)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    ));
+    sender.publish(&native_transport_publication(1, sound(2, 2)?))?;
+    consumed.store(8000, Ordering::Release);
+    for reply in replies.into_iter().chain([last]) {
+        let receipt = reply
+            .recv_timeout(Duration::from_secs(3))
+            .map_err(io::Error::other)??;
+        assert_eq!(
+            receipt.disposition,
+            lycoris_audio::bgm_output::BgmDeliveryDisposition::Accepted
+        );
+        assert!(receipt.retained_spans <= 8);
+    }
+    wait_for("all ten sound blocks", || {
+        locked(&pcm).is_ok_and(|p| p.len() == 10)
+    })?;
+    assert!(control.bgm_delivery_overrun().is_none());
+    service.stop()?;
+    let report = service.join()?;
+    assert_eq!(report.final_bgm_consumer.unwrap().cut.service_serial, 10);
+    Ok(())
+}
+
 fn startup_sound_expected(
     batch: &lycoris_engine::bgm_service::BgmCommittedBatch,
 ) -> io::Result<Vec<StereoFrame>> {

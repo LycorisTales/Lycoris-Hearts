@@ -1,5 +1,69 @@
 use super::*;
 
+#[test]
+fn retained_title_reconnects_without_a_run_and_keeps_the_playback_generation() -> io::Result<()> {
+    use crate::bgm_bridge::{NativeBgm, RetainedTitleSound};
+    use lycoris_audio::playback_service::SimulatedSink;
+    use lycoris_engine::bgm_control::QualifiedBgmInit;
+    use lycoris_engine::bgm_service::{BgmBarrierKind, BgmService, BgmServicePort};
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    let port = Arc::new(BgmService::new(QualifiedBgmInit::usa_small_ring(false))?);
+    port.resume(port.cut()?)?;
+    assert!(port.rebind_delivery(1)?.is_some());
+    port.freeze(BgmBarrierKind::Hold)?;
+    let (sender, source, link) = session_publication_channel(1);
+    let service = AudioPlaybackService::start(
+        ServiceConfig::default(),
+        source,
+        SimulatedSink::try_new(48000, 48000, 8192)?,
+    )?;
+    let audio = AudioControl {
+        link,
+        control: service.control(),
+        tick_origin: 0,
+    };
+    let native = NativeBgm::attach(port.clone(), Some(sender), Some(audio.clone()))?;
+    let bridge = native.bridge.clone();
+    let owner = RetainedTitleSound::new(native, 0)?;
+    owner.set_driver_activity(false, false)?;
+    wait_service_control(
+        audio.detach_bgm_delivery(1, bridge.consumer_cut()?)?,
+        "test title detach",
+    )?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while port.status()?.session_generation != 2 || audio.bgm_delivery_overrun().is_some() {
+        assert!(Instant::now() < deadline, "title driver did not reattach");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    owner.publish(
+        &lycoris_engine::world::audio::AudioPublication {
+            sync: 1.0,
+            ..Default::default()
+        },
+        Vec::new(),
+        Vec::new(),
+        None,
+    )?;
+    while audio.link.stats().consumed == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "title publication was not consumed"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(audio.link.generation(), 1);
+    owner.stop()?;
+    service.stop()?;
+    let report = service.join()?;
+    assert_eq!(report.diagnostics.stale_batches_refused, 0);
+    assert_eq!(report.final_bgm_consumer.unwrap().attachment, 2);
+    Ok(())
+}
+
 /// A controllable endpoint for lifecycle and queued-generation behavior;
 /// no physical callback timing or endpoint latency is inferred from it.
 #[derive(Default)]

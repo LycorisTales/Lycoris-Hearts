@@ -851,6 +851,19 @@ impl SessionPublicationSender {
         self
     }
 
+    /// Retained title Runs come from the sound port. Reconnecting that port
+    /// changes only the native batch attachment, not the playback timeline.
+    pub fn publish_retained_title(
+        &self,
+        publication: &mut EngineAudioPublication,
+    ) -> io::Result<()> {
+        publication.generation = self.cell.generation.load(Ordering::Acquire);
+        for request in &mut publication.requests {
+            request.generation = publication.generation;
+        }
+        self.publish(publication)
+    }
+
     pub fn publish(&self, publication: &EngineAudioPublication) -> io::Result<()> {
         let translated;
         let publication = if self.tick_origin == 0 {
@@ -3533,7 +3546,20 @@ where
             .take()
             .or_else(|| source.next_bgm_service())
         {
-            if timeline.bgm_admission_waits_for_render(&delivery.batch) {
+            // Fixed credits are FIFO, but can overtake previously published
+            // Runs on the other channel. Keep the first such credit in its
+            // transport reservation. Otherwise later sound blocks can fill
+            // all eight slots before the missing Run can make any renderable.
+            let waiting_for_run = !source_finished
+                && delivery.batch.sound_output.is_some()
+                && timeline.native_sound_delivery()
+                && timeline.bgm_consumer_probe().is_some_and(|consumer| {
+                    consumer.overrun.is_none()
+                        && consumer.attachment == delivery.batch.session_generation
+                        && delivery.batch.service_serial
+                            > consumer.cut.service_serial.saturating_add(1)
+                });
+            if waiting_for_run || timeline.bgm_admission_waits_for_render(&delivery.batch) {
                 pending_bgm_delivery = Some(delivery);
             } else {
                 let result = apply_committed_bgm(
