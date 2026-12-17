@@ -6037,6 +6037,13 @@ fn launch_args_from(
     }
     kept
 }
+
+// Release Game's construction temporaries before UIKit enters its event loop.
+#[inline(never)]
+fn game_for_event_loop(args: Args) -> Box<Game> {
+    Box::new(Game::new(args))
+}
+
 pub(crate) fn run() -> ExitCode {
     let args = match Args::try_parse_from(launch_args()) {
         Ok(args) => args,
@@ -6068,7 +6075,7 @@ pub(crate) fn run() -> ExitCode {
     if args.playtest {
         crate::accuracy_log::enable_session_notes();
     }
-    let mut game = Game::new(args);
+    let mut game = game_for_event_loop(args);
     if game.scripted_cross.is_some_and(|(start, end)| end <= start) {
         return fail("game", "--cross-release-tick must exceed --cross-tick");
     }
@@ -6106,7 +6113,7 @@ pub(crate) fn run() -> ExitCode {
         }) {
             eprintln!("game: shutdown handlers not installed: {error}");
         }
-        events.run_app(&mut game)
+        events.run_app(game.as_mut())
     });
     // Normally already done by `exiting`; covers run_app failing early.
     game.shutdown();
