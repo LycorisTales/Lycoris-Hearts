@@ -589,6 +589,33 @@ fn next_redraw_deadline(previous: Instant, now: Instant) -> Instant {
     if next > now { next } else { now + period }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum RedrawDispatch {
+    Wait,
+    Request,
+    DrawNow,
+}
+
+fn redraw_dispatch(
+    admission: crate::frame_pacing::RedrawAdmission,
+    now: Instant,
+    deadline: Instant,
+    ios: bool,
+    hidden: bool,
+) -> RedrawDispatch {
+    if !redraw_due(admission, now, deadline) {
+        RedrawDispatch::Wait
+    } else if ios || hidden {
+        // On iOS winit drains queued redraws *before* AboutToWait. Waiting
+        // for another UIKit draw can cost a full refresh after an interruption,
+        // filling the ordered picture queue and holding the audio timeline.
+        // Hidden windows may never receive a redraw event at all.
+        RedrawDispatch::DrawNow
+    } else {
+        RedrawDispatch::Request
+    }
+}
+
 /// Coalesce repeated polls while preserving unaccepted edges if the bounded
 /// transport queue is full. Epoch changes always deliver a fresh state.
 #[derive(Default)]
@@ -931,6 +958,7 @@ struct Game {
     /// the next real `about_to_wait`; meanwhile each paint drives the frame.
     window_interacting: bool,
     next_ui_paint: Instant,
+    last_ios_poll: Option<Instant>,
     /// The refresh a picture redraw gave back when its picture was not
     /// ready, for one more try; a second miss in it keeps the refresh used.
     redraw_retried: Option<Instant>,
@@ -1279,6 +1307,7 @@ impl Game {
             ui_redraw_pending: true,
             window_interacting: false,
             next_ui_paint: Instant::now(),
+            last_ios_poll: None,
             redraw_retried: None,
             cadence_rows: 0,
             redraw_probe: Default::default(),
@@ -4354,6 +4383,9 @@ impl ApplicationHandler for Game {
                     eprintln!("game: the iOS audio session could not restart: {error}");
                 }
                 self.pause_if_needed();
+                if cfg!(target_os = "ios") {
+                    self.reset_ios_presentation(Instant::now());
+                }
                 self.ui_redraw_pending = true;
                 if let Some(state) = &self.window {
                     state.window.request_redraw();
@@ -4709,17 +4741,24 @@ impl ApplicationHandler for Game {
                 self.modifiers = modifiers.state();
             }
             WindowEvent::Occluded(occluded) => {
+                let returning = self.occluded && !occluded;
                 self.occluded = occluded;
                 // Paint once on return even if no picture is due, so the
                 // surface is asked again and the window shows the game.
                 if !occluded {
                     self.ui_redraw_pending = true;
                 }
+                if cfg!(target_os = "ios") && returning {
+                    self.reset_ios_presentation(Instant::now());
+                }
             }
             WindowEvent::Focused(focused) => {
+                let returning = !self.focused && focused;
                 self.focused = focused;
                 // A refresh rate changed in the system settings shows here.
-                if focused {
+                if cfg!(target_os = "ios") && returning {
+                    self.reset_ios_presentation(Instant::now());
+                } else if focused {
                     state.surface.update_picture_hold();
                 }
                 // Background Input: the controller carries on across a focus
@@ -4895,9 +4934,36 @@ impl Game {
         self.confirm_pushed = Some((swapped, circle_default, epoch));
     }
 
+    fn reset_ios_presentation(&mut self, now: Instant) {
+        // Keep the last painted tick and the audio clock. Only the timing
+        // observations from before the interruption have gone stale.
+        self.last_ios_poll = Some(now);
+        self.next_ui_paint = self.next_ui_paint.max(now);
+        self.redraw_retried = None;
+        self.picture_skip.reset();
+        self.picture_catch_up.reset();
+        self.redraw_probe.forget_present();
+        self.ui_redraw_pending = true;
+        if let Some(state) = &mut self.window {
+            state.surface.update_picture_hold();
+        }
+    }
+
+    fn observe_ios_poll(&mut self, now: Instant) {
+        // System overlays can stop the run loop without a suspend/resume pair.
+        if let Some(previous) = self.last_ios_poll.replace(now)
+            && now.duration_since(previous) >= crate::frame_pacing::PictureSkip::GAP
+        {
+            self.reset_ios_presentation(now);
+        }
+    }
+
     fn frame_work(&mut self, events: &ActiveEventLoop) {
         if self.suspended {
             return;
+        }
+        if cfg!(target_os = "ios") {
+            self.observe_ios_poll(Instant::now());
         }
         if let Some(state) = &self.window
             && let Err(error) = state.surface.check_device()
@@ -5840,23 +5906,38 @@ impl Game {
             self.redraw_probe
                 .poll(Instant::now(), admission, wait_reason);
         }
-        if redraw_due(admission, now, self.next_ui_paint) && self.window.is_some() {
-            if self.hidden.is_some() {
-                // A hidden window may never be asked to paint (Windows sends
-                // a minimised window no paint message): draw its due picture
-                // from here. The redraw deadline keeps this to one per frame.
+        let ios = cfg!(target_os = "ios");
+        let dispatch = redraw_dispatch(
+            admission,
+            if ios { Instant::now() } else { now },
+            self.next_ui_paint,
+            ios,
+            self.hidden.is_some(),
+        );
+        match dispatch {
+            RedrawDispatch::DrawNow if self.window.is_some() => {
+                // redraw rechecks both admission and the deadline, including
+                // when UIKit has already drawn the picture in this pass.
                 if let Err(error) = self.redraw() {
                     eprintln!("game redraw: {error}");
                     self.error = Some(error);
                     events.exit();
                     return;
                 }
-            } else if let Some(state) = &self.window {
-                state.window.request_redraw();
-                if probing {
-                    self.redraw_probe.requested(Instant::now());
+                if self.smoke_frames.is_some_and(|limit| self.frames >= limit) {
+                    events.exit();
+                    return;
                 }
             }
+            RedrawDispatch::Request => {
+                if let Some(state) = &self.window {
+                    state.window.request_redraw();
+                    if probing {
+                        self.redraw_probe.requested(Instant::now());
+                    }
+                }
+            }
+            _ => {}
         }
         events.set_control_flow(ControlFlow::WaitUntil(
             now + crate::frame_pacing::AudioPresentPacer::POLL_INTERVAL,

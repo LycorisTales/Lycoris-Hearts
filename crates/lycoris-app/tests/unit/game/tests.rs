@@ -230,6 +230,67 @@ fn save_storage_requires_identity_and_source_changes_clear_pending_saves() -> st
     Ok(())
 }
 #[test]
+fn ios_screenshot_gap_does_not_make_due_pictures_wait_another_refresh() {
+    use super::{RedrawDispatch, redraw_dispatch};
+    use crate::frame_pacing::RedrawAdmission::{Picture, Wait};
+    use clap::Parser;
+    use std::time::{Duration, Instant};
+
+    let args = super::Args::try_parse_from(["LycorisTales", "--smoke-frames", "1"]).unwrap();
+    let mut game = super::Game::new(args);
+    let start = Instant::now();
+    let period = Duration::from_nanos(16_666_667);
+    game.observe_ios_poll(start);
+    game.next_ui_paint = start + period;
+    game.redraw_retried = Some(start);
+    game.present_pacer.last_picture = Some((2, 1979));
+    game.ui_redraw_pending = false;
+    for _ in 0..29 {
+        assert_eq!(game.picture_catch_up.retire(Some(3)), None);
+    }
+
+    // Recorded screenshot editor gap. No focus or resume event is required.
+    let resumed = start + Duration::from_millis(5841);
+    game.observe_ios_poll(resumed);
+    assert_eq!(game.next_ui_paint, resumed);
+    assert_eq!(game.redraw_retried, None);
+    assert_eq!(game.picture_catch_up.retire(Some(3)), None);
+    assert_eq!(game.present_pacer.last_picture, Some((2, 1979)));
+    assert!(game.ui_redraw_pending);
+
+    // UIKit can deliver a requested redraw 16.47 ms later. Poll at 1 ms
+    // intervals for the next 14 seconds without delivering any such event.
+    let mut paints = 0;
+    for ms in 0..14_000 {
+        let now = resumed + Duration::from_millis(ms);
+        game.observe_ios_poll(now);
+        let deadline = game.next_ui_paint;
+        assert_eq!(
+            redraw_dispatch(Wait, now, deadline, true, false),
+            RedrawDispatch::Wait
+        );
+        match redraw_dispatch(Picture, now, deadline, true, false) {
+            RedrawDispatch::Wait => continue,
+            RedrawDispatch::Request => panic!("due iOS frame deferred to UIKit"),
+            RedrawDispatch::DrawNow => {
+                paints += 1;
+                game.next_ui_paint = super::next_redraw_deadline(deadline, now);
+                assert!(!super::redraw_due(Picture, now, game.next_ui_paint));
+            }
+        }
+    }
+    assert_eq!(paints, 14 * 60);
+    assert_eq!(
+        redraw_dispatch(Picture, start, start, false, false),
+        RedrawDispatch::Request
+    );
+    assert_eq!(
+        redraw_dispatch(Picture, start, start, false, true),
+        RedrawDispatch::DrawNow
+    );
+}
+
+#[test]
 fn mouse_flood_and_picture_backlog_cannot_bypass_frame_deadline() {
     let start = std::time::Instant::now();
     let mut deadline = start;
