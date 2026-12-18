@@ -152,3 +152,63 @@ fn choice_attachment_keeps_japanese_rows_and_their_selection_geometry() -> io::R
     }
     Ok(())
 }
+
+#[test]
+fn japanese_message_box_blank_line_expands_frame_without_overflow() -> io::Result<()> {
+    // Models Japanese 500/18 packet 2: 7 non-empty lines with a blank line
+    // (consecutive `0x0A 0x00`) after the first line = 8 visual rows at 26 px.
+    let mut packet = Vec::new();
+    packet.extend_from_slice(&1_u32.to_le_bytes());
+    packet.extend_from_slice(&0_u32.to_le_bytes());
+    for row in 0..7 {
+        if row == 1 {
+            packet.extend_from_slice(&[0x0A, 0, 0x0A, 0]);
+        } else if row > 1 {
+            packet.extend_from_slice(&[0x0A, 0]);
+        }
+        packet.extend_from_slice(&0x0010_u16.to_le_bytes());
+    }
+    packet.extend_from_slice(&0_u16.to_le_bytes());
+    let mut assets = Assets(MessageAsset::packet_only(Arc::from(packet)));
+    let mut world = World::new(GameBuild::Japan, PlaybackPolicy::default());
+    let param = window::MessageBoxParam {
+        kind: window::box_kind::PLAIN,
+        message_data: 2,
+        field_08: 0,
+        ..window::MessageBoxParam::defaults()
+    };
+    assert!(world.messages.windows.send(
+        0,
+        window::MESSAGE_BOX_ID,
+        window::message::START,
+        Some(&WindowParam::MessageBox(param)),
+    ));
+    world.attach_message_box_text(
+        &mut assets,
+        RequestOrigin {
+            tick: 0,
+            slot: 0,
+            mode: 0,
+            script: 0,
+        },
+        &param,
+    )?;
+    let published = world.messages.windows.publish();
+    let box_window = published
+        .message_box
+        .ok_or_else(|| io::Error::other("missing message box"))?;
+    assert_eq!(box_window.layout.text_height, 8 * 26);
+    assert_eq!(box_window.layout.frame[1], 8 * 26 + 32);
+    let last_glyph_y = published.message_box_text[0]
+        .lines
+        .last()
+        .and_then(|line| line.glyphs.first())
+        .map(|glyph| glyph.y)
+        .ok_or_else(|| io::Error::other("missing last glyph"))?;
+    assert!(
+        last_glyph_y <= box_window.layout.frame[1] / 2,
+        "last glyph baseline {last_glyph_y} overflows frame half-height {}",
+        box_window.layout.frame[1] / 2
+    );
+    Ok(())
+}

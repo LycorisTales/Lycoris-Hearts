@@ -555,8 +555,10 @@ pub fn layout_page_dropping(
         }
     }
     lines.retain(|line| line.glyph_count > 0);
-    let rows = i32::try_from(lines.iter().filter(|line| !line.ruby).count()).unwrap_or(i32::MAX);
-    extent[1] = rows.max(1) * line_height(state.dimensions);
+    // `CTextMessage::PutText` (JPN 0x002B8EC8, ENG 0x002B8F4C) writes
+    // `extent_y = pen_y + line_height` at end of text, so blank `0x0A` lines
+    // and vertical `0x04` shifts contribute directly to the measured height.
+    extent[1] = (pen[1] - origin[1] + line_height(state.dimensions)).max(0);
     if !started {
         extent[0] = 0;
     }

@@ -202,7 +202,10 @@ fn a_copied_two_line_option_keeps_its_lines_under_one_another() {
     assert_eq!(pitch, 24);
 
     assert_eq!(option_text_height(&laid, 0), 68);
-    assert_eq!(laid.extent[1], 88, "LaidPage::extent stays the row product");
+    assert_eq!(
+        laid.extent[1], 68,
+        "LaidPage::extent matches PutText's pen_y + line_height"
+    );
 }
 
 /// Waiting on a selection: the cursor moves from the repeat word, then Circle
