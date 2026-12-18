@@ -1,4 +1,4 @@
-//! CVib command/source integration. Preparation never reads source bytes inside Run.
+//! Vibration commands use data prepared before the Run.
 use super::*;
 use crate::vibration::{
     MotorPair, QualifiedVibSource, VibAssetKey, VibAttachment, VibDescriptor, VibRetention,

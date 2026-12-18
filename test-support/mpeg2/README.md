@@ -5,7 +5,7 @@ Nothing in this repository runs FFmpeg or any other external decoder; the
 build, the tests and playback need none.
 
 - `corpus-hashes.txt`: golden hashes of the built-in decoder's output for
-  every retail FMV picture, checked by `lycoris mpeg2-verify --game-path
+  every FMV picture on the disc, checked by `lycoris mpeg2-verify --game-path
   <iso>`. Hashes only, no game content. They were recorded on 2026-10-20,
   after the decoder's output matched FFmpeg 9.0.1 on all 24,508 pictures
   (identical picture counts and order, lowest PSNR 61.3 dB on any plane).

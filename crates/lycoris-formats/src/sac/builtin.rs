@@ -1,6 +1,5 @@
-//! The three SAC decoder reference tables, built in. The game's boot
-//! executable carries them as VIF packets (STCYCL then UNPACK): pass1 at
-//! command 0x6C1001F0, the IDCT at 0x6C400300 and pass3 at 0x6C400100.
+//! The three embedded SAC decoder tables use VIF packets with STCYCL
+//! followed by UNPACK.
 //! [`super::work::QualifiedTables`] checks their identities against
 //! [`super::work::TABLE_HASHES`] before any decoder uses them.
 

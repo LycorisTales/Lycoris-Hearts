@@ -19,8 +19,8 @@ fn gaussian_table_is_symmetric_and_sums_to_unity() -> io::Result<()> {
     Ok(())
 }
 
-/// Hand-computed from the module default articulation `053F/5FC3`
-/// (`Csm_ .rodata 0x57E8`). Attack is linear, shift 1, step field 1, so
+/// For the default articulation `053F/5FC3`, attack is linear with shift 1
+/// and step field 1, so
 /// `counter_increment` is `0x8000` — one step per output sample — and
 /// `level_increment` is `(7 - 1) << (11 - 1)` = 6144.
 #[test]

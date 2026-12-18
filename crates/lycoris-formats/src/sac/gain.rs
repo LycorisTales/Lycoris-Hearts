@@ -1,4 +1,4 @@
-//! Gain preparation following the IOP sound driver and the VU instructions.
+//! Combine signed gain controls and prepare the per-channel gain vector.
 use super::pass1::VuArithmetic;
 use std::io;
 
@@ -9,9 +9,8 @@ pub fn combine_controls(first: i16, second: i16) -> i16 {
     ((i32::from(first) * i32::from(second)) / 128) as i16
 }
 
-/// Prepare the gain vector stored by Pass3 at VU address zero. The input is
-/// the signed VIF-unpacked halfword: ITOF0, ADDx with vf0, then SUBw on w.
-/// Other lanes converted by the original ITOF0 do not reach this stored value.
+/// Expand the signed VIF halfword to all four lanes. Keep the final lane's
+/// add-one and subtract-one steps separate to preserve rounding.
 pub fn prepare(value: i16, arithmetic: &mut impl VuArithmetic) -> io::Result<[u32; 4]> {
     let scalar = arithmetic.itof0(i32::from(value))?;
     let mut gain = [0; 4];

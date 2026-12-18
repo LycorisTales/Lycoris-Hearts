@@ -1,39 +1,7 @@
 use super::layout::Dimensions;
 
 // ---------------------------------------------------------------------------
-// §1 addresses
-// ---------------------------------------------------------------------------
-
-pub const SETUP: (u32, u32) = (0x0034_E7F0, 0x0032_1020);
-
-pub const CREATE_OBJECT: (u32, u32) = (0x0034_EFC0, 0x0032_1700);
-
-pub const PLAY_PAF_ANIM: (u32, u32) = (0x0034_DD40, 0x0032_05D0);
-
-pub const REVISE_PAF_ID: (u32, u32) = (0x0034_E5D0, 0x0032_0E60);
-
-pub const CHECK_ANIM_MOVING: (u32, u32) = (0x0034_DAD0, 0x0032_0360);
-
-pub const SET_RMF_MSG: (u32, u32) = (0x0035_1C90, 0x0032_4440);
-
-pub const REFLECT_SPRITE_STATE: (u32, u32) = (0x0035_2840, 0x0032_4FF0);
-
-pub const SET_CAMP_MSG: (u32, u32) = (0x0035_14A0, 0x0032_3C50);
-
-pub const CHANGE_LINES_PITCH: (u32, u32) = (0x0035_1EB0, 0x0032_4660);
-
-pub const SET_CHARA_NAME: (u32, u32) = (0x0035_10E0, 0x0032_38D0);
-
-pub const SET_NUMBER: (u32, u32) = (0x0035_0490, 0x0032_2C80);
-
-pub const GET_NUM_TEX_INFO: (u32, u32) = (0x003C_1F00, 0x0038_D370);
-
-pub const CAMP_STYLE_GET_CLUT_NUM: (u32, u32) = (0x003C_2410, 0x0038_D880);
-
-pub const WARP_GET_CLUT_NUM: (u32, u32) = (0x003D_9100, 0x003A_4090);
-
-// ---------------------------------------------------------------------------
-// §2 the camp text style
+// The camp text style
 // ---------------------------------------------------------------------------
 
 pub const CAMP_TEXT_COLOUR: u32 = 0x8080_8080;
@@ -175,7 +143,7 @@ pub fn change_lines_pitch(page: &mut super::layout::LaidPage, pitch: i32) {
 }
 
 // ---------------------------------------------------------------------------
-// §3 the cards
+// The cards
 // ---------------------------------------------------------------------------
 
 pub const DEFAULT_OBJECT_KIND: u8 = 1;
@@ -1491,12 +1459,10 @@ pub struct PartyRosterEntry {
     pub name_sort: u16,
 }
 
-/// The live personal names [`SET_CHARA_NAME`] copies: sixteen glyph words at
-/// `personal+0x2C` of the person manager's record, for characters 1..0x130
-/// only, never the disc's initial roster. The party, friend, join/leave and
-/// dictionary windows call it while updating and drawing items, so the world
-/// republishes the table before every window Run; an unchanged table keeps
-/// its allocation.
+/// Each character from 1 through 0x130 has sixteen glyph words for their
+/// current name. Party, friend, join/leave and dictionary windows read these
+/// names during updates and drawing. The world republishes the live names
+/// before each window Run and reuses the allocation when they are unchanged.
 #[serde_with::serde_as]
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PersonalNames(#[serde_as(as = "crate::snapshot::Shared")] std::sync::Arc<[[u16; 16]]>);
@@ -1795,7 +1761,7 @@ pub const fn revise_paf_id(id: u16, widescreen: bool, wide_member_exists: bool) 
 }
 
 // ---------------------------------------------------------------------------
-// §4 the row laws
+// The row laws
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -1930,7 +1896,7 @@ pub fn number_fraction(value: i64, maximum: i64, digits: u8, scale_y: f32) -> Ve
 }
 
 // ---------------------------------------------------------------------------
-// §6 the party-list gate
+// The party-list gate
 // ---------------------------------------------------------------------------
 
 pub const PARTY_SLOTS: usize = 4;
@@ -2004,7 +1970,7 @@ pub fn party_list(words: &[u16]) -> Vec<u16> {
 }
 
 // ---------------------------------------------------------------------------
-// §7 the money roll
+// The money roll
 // ---------------------------------------------------------------------------
 
 /// The money counter is a discrete 30 Hz step, rather than a time-scaled PAF
@@ -2069,8 +2035,6 @@ pub mod money_status {
 
     pub const DONE: i32 = 1;
 }
-
-pub const MONEY_PAD_HALFWORD: (u32, u32) = (0x003B_2A52, 0x0037_FD9E);
 
 #[cfg(test)]
 #[path = "../../tests/unit/message/camp_windows/tests.rs"]

@@ -1,4 +1,4 @@
-// CLensFlare's packet: untextured Gouraud triangles with ALPHA_1 = 0x48
+// The flare uses untextured Gouraud triangles with ALPHA_1 = 0x48
 // (Cs * As / 128 + Cd), ZMSK and ZTST ALWAYS. The frame's alpha takes As.
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
@@ -21,8 +21,8 @@ fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
     return vec4<f32>(added / 255.0, colour.a / 255.0);
 }
 
-// CFlareCoverageInvestigator's SetDefStoreImage: 16x16 GS Z words from each
-// query's window origin, the frame's depth turned back into GS Z.
+// Sample a 16x16 block at each query's window origin and convert frame
+// depth back to GS Z values.
 struct Coverage {
     // Target pixel of GS window pixel (0, 0).
     origin: vec2<f32>,

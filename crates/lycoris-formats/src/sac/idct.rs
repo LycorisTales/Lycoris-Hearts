@@ -1,11 +1,8 @@
-//! Stored-result translation of original SAC VU 0x282..0x2d1.
-//!
-//! The expression/address proof is in sac-idct-expressions.json. Pipeline timing
-//! and numeric fidelity remain separate requirements; no default backend exists.
+//! Inverse transform for SAC frames. The caller supplies the arithmetic backend.
 use super::pass1::VuAccumulator;
 use std::io;
 
-/// Original 4,144-byte static IDCT reference: four V4-32 uploads followed
+/// The 4,144-byte static IDCT reference holds four V4-32 uploads followed
 /// by the unpatched MSCAL placeholder and three NOP words.
 #[derive(Debug, Clone)]
 pub struct Tables {
@@ -80,10 +77,8 @@ pub(crate) fn dot_lanes_in_order<A: VuDotAccumulator, const N: usize>(
     Ok(sums)
 }
 
-/// Transform the 256 scratch vectors using the 256 IDCT table vectors loaded at
-/// VU 0x300..0x3ff. Output corresponds to the same VU address range. Tables are
-/// passed separately because the original loop overwrites each eight-vector
-/// table block only after loading it into registers.
+/// Transform the 256 scratch vectors using the 256 IDCT table vectors.
+/// The loop reads each eight-vector table block before overwriting it.
 ///
 /// Preserves eight-product accumulator order, lane-specific horizontal ADD
 /// order, and the final MUL by 0.25. Extra pipelined calculations that do not

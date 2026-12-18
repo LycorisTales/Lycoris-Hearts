@@ -88,7 +88,7 @@ fn lfo_frame_uses_the_new_dirty_base_pitch_then_emits_its_modulated_write() -> i
     );
     assert_eq!(
         synth.voices[voice].lfo.phase, 192,
-        "LFO Run does not depend on a Csd sequence tick"
+        "LFO advances independently of sequence ticks"
     );
     assert_eq!(
         synth
@@ -105,7 +105,7 @@ fn lfo_frame_uses_the_new_dirty_base_pitch_then_emits_its_modulated_write() -> i
 fn lfo_fade_and_negative_half_cycle_keep_arithmetic_shifts() {
     let mut state = lfo::LfoState::new(0);
     state.set_pitch(4286, 60);
-    let mut random = lfo::CsmRandom::default();
+    let mut random = lfo::SynthRandom::default();
     let writes: Vec<_> = (0..5)
         .map(|_| state.step(127, 64, 4, &mut random))
         .collect();
@@ -114,7 +114,7 @@ fn lfo_fade_and_negative_half_cycle_keep_arithmetic_shifts() {
         [Some(4329), Some(4411), Some(4419), Some(4286), Some(4116)]
     );
     assert_eq!(state.fade_counter, 4);
-    assert_eq!(random, lfo::CsmRandom::default());
+    assert_eq!(random, lfo::SynthRandom::default());
     assert_eq!(lfo::sine(0), 0);
     assert_eq!(lfo::sine(128), 4096);
     assert_eq!(lfo::sine(256), 0);
@@ -125,12 +125,12 @@ fn lfo_fade_and_negative_half_cycle_keep_arithmetic_shifts() {
 }
 
 #[test]
-fn lfo_speed_zero_uses_signed_csm_remainders_and_retained_replay() -> io::Result<()> {
+fn lfo_speed_zero_uses_signed_remainders_and_retained_replay() -> io::Result<()> {
     let mut state = lfo::LfoState::new(0);
     state.set_pitch(4286, 60);
-    let mut random = lfo::CsmRandom::default();
+    let mut random = lfo::SynthRandom::default();
     assert_eq!(random.draw(0), 0);
-    assert_eq!(random, lfo::CsmRandom::default());
+    assert_eq!(random, lfo::SynthRandom::default());
     let writes: Vec<_> = (0..3).map(|_| state.step(127, 0, 0, &mut random)).collect();
     assert_eq!(writes, [Some(4412), Some(4286), Some(4030)]);
     assert_eq!((random.previous, random.current), (28194, 56388));
@@ -194,7 +194,7 @@ fn random_note_variation_runs_velocity_then_fine_for_each_allocated_wet_and_dry_
     assert_eq!(synth.voices[0].random_fine, -63);
     assert_eq!(synth.voices[1].random_fine, -71);
     assert_eq!(
-        (synth.csm_random.previous, synth.csm_random.current),
+        (synth.synth_random.previous, synth.synth_random.current),
         (56388, 33143)
     );
     assert_eq!(synth.accuracy_gap(), None);
@@ -202,9 +202,9 @@ fn random_note_variation_runs_velocity_then_fine_for_each_allocated_wet_and_dry_
     // restart a separate noise stream after the four allocation draws.
     let mut lfo = lfo::LfoState::new(0);
     lfo.set_pitch(4286, 60);
-    assert_eq!(lfo.step(127, 0, 0, &mut synth.csm_random), Some(4022));
+    assert_eq!(lfo.step(127, 0, 0, &mut synth.synth_random), Some(4022));
     assert_eq!(
-        (synth.csm_random.previous, synth.csm_random.current),
+        (synth.synth_random.previous, synth.synth_random.current),
         (33143, 38092)
     );
     Ok(())
@@ -217,25 +217,25 @@ fn gate_humanise_preserves_signed_thresholds_and_reverses_retained_drift() -> io
     for (wait, gate) in [(5, 10), (10, 5), (0x8000_0000, 10), (10, 0x8000_0000)] {
         fixture_cursor(&mut synth, slot)?.wait = wait;
         assert_eq!(synth.humanise_gate(slot, 0, gate), gate);
-        assert_eq!(synth.csm_random, lfo::CsmRandom::default());
+        assert_eq!(synth.synth_random, lfo::SynthRandom::default());
     }
     fixture_cursor(&mut synth, slot)?.wait = 10;
     assert_eq!(synth.humanise_gate(slot, 0, 10), 9);
     assert_eq!(fixture_cursor(&mut synth, slot)?.wait, 9);
     assert_eq!(fixture_cursor(&mut synth, slot)?.gate_drift, -1);
     assert_eq!(
-        (synth.csm_random.previous, synth.csm_random.current),
+        (synth.synth_random.previous, synth.synth_random.current),
         (14097, 28194)
     );
-    // A negative signed Csm remainder satisfies probability1 as in SLT;
-    // nonzero drift corrects itself with no second direction draw.
+    // A negative signed remainder is below the probability threshold of 1.
+    // Nonzero drift corrects itself with no second direction draw.
     synth.sequencer_control(slot, 0, Sequencer::GateHumanise, 1);
     fixture_cursor(&mut synth, slot)?.wait = 10;
     assert_eq!(synth.humanise_gate(slot, 0, 10), 11);
     assert_eq!(fixture_cursor(&mut synth, slot)?.wait, 11);
     assert_eq!(fixture_cursor(&mut synth, slot)?.gate_drift, 0);
     assert_eq!(
-        (synth.csm_random.previous, synth.csm_random.current),
+        (synth.synth_random.previous, synth.synth_random.current),
         (28194, 56388)
     );
     fixture_cursor(&mut synth, slot)?.gate_drift = i8::MIN;

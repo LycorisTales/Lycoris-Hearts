@@ -7,6 +7,7 @@ pub mod audio_session;
 pub mod capacity;
 pub mod console;
 pub mod disk;
+pub mod dwm;
 #[cfg(target_os = "ios")]
 pub mod haptics;
 #[cfg(target_os = "ios")]

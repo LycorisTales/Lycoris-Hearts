@@ -8,6 +8,7 @@
 use crate::pass_timing::TimedPasses;
 use egui_wgpu::{RenderState, RendererOptions, WgpuConfiguration, wgpu};
 use egui_winit::winit::window::Window;
+use lycoris_platform::dwm::DwmCompositionProbe;
 
 /// The size the game draws at, in pixels. On iOS winit's `inner_size` is the
 /// safe area (the screen minus the notch and home-bar insets) while the view
@@ -25,10 +26,8 @@ pub(crate) fn window_size(window: &Window) -> egui_winit::winit::dpi::PhysicalSi
 mod gpu_diagnostics;
 use std::{
     collections::VecDeque,
-    io::BufRead,
-    process::{Child, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread::JoinHandle,
@@ -1127,114 +1126,6 @@ impl Drop for WorkPoller {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
-    }
-}
-
-struct DwmCompositionProbe {
-    child: Child,
-    reader: Option<JoinHandle<()>>,
-    sample: Arc<Mutex<Option<(u64, u64)>>>,
-    alive: Arc<AtomicBool>,
-}
-
-impl DwmCompositionProbe {
-    fn start() -> Result<Self, String> {
-        let python =
-            std::env::var_os("LYCORIS_DWM_PROBE_PYTHON").unwrap_or_else(|| "python".into());
-        let mut child = std::process::Command::new(&python)
-            .args(["-u", "-c", include_str!("dwm_composition_probe.py")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            // Never hold a diagnostic helper's errors in a bounded unread pipe.
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|error| {
-                format!(
-                    "DWM composition helper could not start with {:?}: {error}",
-                    python
-                )
-            })?;
-        let Some(stdout) = child.stdout.take() else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("DWM composition helper has no stdout".to_owned());
-        };
-        let sample = Arc::new(Mutex::new(None));
-        let alive = Arc::new(AtomicBool::new(true));
-        let reader_sample = Arc::clone(&sample);
-        let reader_alive = Arc::clone(&alive);
-        let reader = match std::thread::Builder::new()
-            .name("lycoris-dwm-probe".to_owned())
-            .spawn(move || {
-                for line in std::io::BufReader::new(stdout).lines() {
-                    let Ok(line) = line else {
-                        break;
-                    };
-                    let Some((refresh, qpc)) = line.split_once(',') else {
-                        continue;
-                    };
-                    let (Ok(refresh), Ok(qpc)) = (refresh.parse(), qpc.parse()) else {
-                        continue;
-                    };
-                    let Ok(mut sample) = reader_sample.lock() else {
-                        break;
-                    };
-                    *sample = Some((refresh, qpc));
-                }
-                reader_alive.store(false, Ordering::Release);
-            }) {
-            Ok(reader) => reader,
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("DWM composition reader could not start: {error}"));
-            }
-        };
-        let mut probe = Self {
-            child,
-            reader: Some(reader),
-            sample,
-            alive,
-        };
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while probe.sample.lock().is_ok_and(|sample| sample.is_none())
-            && probe.alive.load(Ordering::Acquire)
-            && Instant::now() < deadline
-        {
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        if probe.sample.lock().map_or(true, |sample| sample.is_none()) {
-            probe.stop();
-            return Err(
-                "DWM composition helper produced no valid sample within one second".to_owned(),
-            );
-        }
-        Ok(probe)
-    }
-
-    fn sample(&self) -> Result<(u64, u64), String> {
-        if !self.alive.load(Ordering::Acquire) {
-            return Err("DWM composition helper stopped during the diagnostic".to_owned());
-        }
-        let sample = *self
-            .sample
-            .lock()
-            .map_err(|_| "DWM composition sample lock was poisoned".to_owned())?;
-        sample.ok_or_else(|| "DWM composition helper has no current sample".to_owned())
-    }
-
-    fn stop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
-        }
-    }
-}
-
-impl Drop for DwmCompositionProbe {
-    fn drop(&mut self) {
-        self.stop();
     }
 }
 

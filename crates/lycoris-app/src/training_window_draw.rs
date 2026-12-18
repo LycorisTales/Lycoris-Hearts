@@ -42,8 +42,7 @@ pub fn draw_training(
     )
 }
 
-/// [`draw_training`] with the text pool's answers for `CTraningMenuList`'s
-/// messages (`field_text`).
+/// Draw the training list using messages from the field text pool.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_training_pooled(
     items: &mut Vec<OverlayItem>,
@@ -58,8 +57,8 @@ pub fn draw_training_pooled(
     cursor: Option<&lycoris_engine::cursor_orbit::CampCursor>,
     text: Option<&FieldTextSnapshot>,
 ) -> io::Result<()> {
-    // During a scroll the rows keep the old page's messages and the
-    // arriving row (objects 18 and 40) is DrawScrlItem's (`field_text`).
+    // While scrolling, keep the old page's messages and read the incoming
+    // row from objects 18 and 40 in the field text pool.
     let pool = |object: usize| {
         text.and_then(|text| text.find(FieldWindowKey::TrainingList, u8::try_from(object).ok()?))
     };

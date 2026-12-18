@@ -515,10 +515,10 @@ fn a_back_face_is_not_hit_where_it_is_culled() {
     let projection = projection();
     let wall_z = gs_depth(projection.terms, 990.0);
     for (reversed, two_sided, drawn) in [
-        // Clockwise on screen with quadword 0xE x = 0: the renderer ADCs it.
+        // The renderer culls this clockwise face on a one-sided mesh.
         (false, 0, false),
         (true, 0, true),
-        // Non-zero takes `_$ncnlnfts_entry`, no face test.
+        // Both non-zero values disable the face test.
         (false, 1, true),
         (false, 2, true),
     ] {
@@ -560,8 +560,7 @@ fn a_record_without_a_block_draws_with_the_last_painted_block() {
 
 #[test]
 fn a_faded_object_writes_no_depth() {
-    // The colour rate sets extended transparency for alpha below 1, and
-    // rendering raises VU 0x0F.y for every record.
+    // Alpha below 1 extends transparency and masks depth writes for every record.
     let mesh = quad_mesh(
         [-1000.0, -1000.0],
         [1000.0, 1000.0],

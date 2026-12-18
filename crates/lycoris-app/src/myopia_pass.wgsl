@@ -12,7 +12,7 @@ struct Vertex {
     return Vertex(position,uv,alpha,flags,origin);
 }
 fn mosaic_texel(point:vec2<i32>,mask:i32,origin:vec2<i32>)->vec3<i32> {
-    // SetMosaicLevel: WMS/WMT=REGION_REPEAT, MINU=MINV=mask (Myopia 1F8;
+    // Mosaic sampling uses WMS/WMT=REGION_REPEAT, MINU=MINV=mask (Myopia 1F8,
     // character levels 1FD/1F8/3F0), MAXU=MAXV=0. Apply to each bilinear
     // contributor before lookup. Fit to window counts the blocks from the
     // composed frame's origin (zero otherwise); its widened mask has bit 15

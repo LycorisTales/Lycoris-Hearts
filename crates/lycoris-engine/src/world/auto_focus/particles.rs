@@ -47,7 +47,7 @@ pub struct SourceFacts {
     pub element: Option<ElementBytes>,
 }
 
-/// ZBUF_1.ZMSK of an engine's draws: VU 0x0F.y | VU 0x61.w.
+/// A transparency flag or a non-zero blend index sets `ZBUF_1.ZMSK`.
 #[must_use]
 pub fn depth_write_masked(
     element: Option<ElementBytes>,

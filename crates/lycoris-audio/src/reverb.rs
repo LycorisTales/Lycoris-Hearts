@@ -1,10 +1,8 @@
-//! The sound library's own reverb presets and a checkpointable SPU2 wet-return core.
+//! Reverb presets and a checkpointable SPU2 wet-return core.
 //!
-//! The sound library programs the topology and expands its address halfwords
-//! by four. Profiles parse the library's own tables, embedded byte-exact from
-//! its IRX module, never replacement room presets. The sample arithmetic is a
-//! scalar functional model: alternating 24 kHz channel processing, the
-//! documented 39-tap resampling filter, Q15 products, and saturated work RAM.
+//! The preset selects the topology and its address halfwords are scaled by
+//! four. The scalar model alternates channels at 24 kHz and uses a 39-tap
+//! resampling filter, Q15 products, and saturated work RAM.
 //! See PCSX2's SPU2/Reverb{,Resample}.cpp and
 //! https://problemkaputt.de/psx-spx.htm#spureverbeffect.
 use std::{fmt, io, mem::size_of, sync::Arc};
@@ -66,18 +64,17 @@ struct Preset {
     work_halfwords: usize,
 }
 
-/// The sound library's reverb presets, shared by both effect cores.
+/// Reverb presets shared by both effect cores.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct QualifiedReverbProfile {
     presets: [Preset; MODE_COUNT],
 }
 
 impl QualifiedReverbProfile {
-    /// The sound library's effect tables, embedded from IRX file bytes
-    /// 0x4B48..0x4E18. Each preset has a leading u32 register mask followed
-    /// by 32 raw hardware halfwords (stride 68).
+    /// Load the embedded presets. Each has a u32 register mask followed by
+    /// 32 raw hardware halfwords (stride 68).
     pub fn usa_libsd() -> io::Result<Self> {
-        Self::read_tables(&crate::embedded::LIBSD_REVERB_TABLES)
+        Self::read_tables(&crate::embedded::REVERB_TABLES)
     }
 
     fn read_tables(bytes: &[u8]) -> io::Result<Self> {
@@ -86,11 +83,11 @@ impl QualifiedReverbProfile {
                 .get(
                     at..at
                         .checked_add(4)
-                        .ok_or_else(|| invalid("libsd word overflow"))?,
+                        .ok_or_else(|| invalid("reverb table word offset overflow"))?,
                 )
-                .ok_or_else(|| invalid("truncated libsd reverb table word"))?
+                .ok_or_else(|| invalid("truncated reverb table word"))?
                 .try_into()
-                .map_err(|_| invalid("truncated libsd reverb table word"))?;
+                .map_err(|_| invalid("truncated reverb table word"))?;
             Ok(u32::from_le_bytes(raw))
         };
         let mut presets = [Preset {
@@ -100,16 +97,16 @@ impl QualifiedReverbProfile {
         }; MODE_COUNT];
         for (mode, preset) in presets.iter_mut().enumerate() {
             let halfwords = usize::try_from(word(WORK_COUNTS_OFFSET + mode * 4)?)
-                .map_err(|_| invalid("libsd workspace count cannot be represented"))?
+                .map_err(|_| invalid("reverb workspace count cannot be represented"))?
                 .checked_mul(4)
                 .filter(|count| *count > 0 && *count <= MAX_WORK_HALFWORDS)
-                .ok_or_else(|| invalid("libsd workspace exceeds SPU2 effect memory"))?;
+                .ok_or_else(|| invalid("reverb workspace exceeds SPU2 effect memory"))?;
             let at = PRESETS_OFFSET + mode * PRESET_BYTES;
             preset.update_mask = word(at)?;
             preset.work_halfwords = halfwords;
             let raw = bytes
                 .get(at + 4..at + PRESET_BYTES)
-                .ok_or_else(|| invalid("truncated libsd hardware preset"))?;
+                .ok_or_else(|| invalid("truncated reverb hardware preset"))?;
             for (parameter, raw) in preset.parameters.iter_mut().zip(raw.chunks_exact(2)) {
                 *parameter = u16::from_le_bytes([raw[0], raw[1]]);
             }
@@ -132,7 +129,7 @@ impl QualifiedReverbProfile {
     fn preset(&self, mode: u8) -> io::Result<&Preset> {
         self.presets
             .get(usize::from(mode))
-            .ok_or_else(|| invalid("libsd effect mode is outside0..9"))
+            .ok_or_else(|| invalid("reverb effect mode is outside 0..=9"))
     }
 }
 

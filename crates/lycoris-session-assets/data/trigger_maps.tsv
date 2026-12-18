@@ -8,10 +8,10 @@ lycoris-trigger-maps 3
 #
 # entry_source: map_trigger, npc, map_trigger+npc, authored_preview, or
 #   debug_preview. A field source precedes the event body, so later event map
-#   commands never veto it. Debug previews never contribute to retail rows.
+#   commands never veto it. Debug previews never contribute to gameplay rows.
 # candidates: only maps observed in retained non-debug launch origins. Several
 #   maps are valid preview choices; the first sorted candidate is the default.
-#   authored_preview is an event's debug-tester-only self-map, not a retail
+#   authored_preview is an event's debug-tester-only self-map, not a gameplay
 #   origin claim.
 # own_map: the event body's first displayed map from the chain, diagnostic only.
 # origins: semicolon-separated selected-map contexts. Each context is

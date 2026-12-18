@@ -12,7 +12,7 @@ mod landscape;
 mod registers;
 mod selection;
 
-pub use commands::{RETAIL_OPCODES, retail_operand_count};
+pub use commands::{SUPPORTED_OPCODES, operand_count};
 pub use host::*;
 pub use landscape::{AiLandscapePoint, nearest_landscape_point};
 pub use registers::{
@@ -106,7 +106,7 @@ impl AiFault {
 
 impl fmt::Display for AiFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ComThink actor {:08x}", self.actor)?;
+        write!(f, "battle AI actor {:08x}", self.actor)?;
         if let Some(pc) = self.pc {
             write!(f, " at BCB+{pc:08x}")?;
         }

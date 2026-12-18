@@ -174,7 +174,7 @@ impl EngineClipOut {
         ]
     }
 
-    /// VU0 slot 16C on the world sphere; `Outside` keeps bit 0x10.
+    /// Classify the world-space sphere. `Outside` keeps bit 0x10 set.
     pub fn classify(
         &self,
         matrix: &Matrix,

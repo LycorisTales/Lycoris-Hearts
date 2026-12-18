@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn linear_cycle_preserves_terminal_time_0021ea90() -> Result<(), Refusal> {
+fn linear_cycle_preserves_terminal_time() -> Result<(), Refusal> {
     let identity = [0., 0., 0., 1.];
     let peak = [0.2, 0., 0., 0.9797959];
     let keys = Keys::Quaternion(vec![

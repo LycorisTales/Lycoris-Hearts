@@ -1,4 +1,4 @@
-// CPersistence207420. Texture coordinates retain GS four-bit precision.
+// Texture coordinates retain GS four-bit precision.
 // The main-target layers test and write alpha sequentially, including DATE.
 struct Parameters {
     flags: vec4<u32>, // initialize, image, capture, warp

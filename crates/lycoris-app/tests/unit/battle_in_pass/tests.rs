@@ -48,7 +48,7 @@ fn black_fan_writes_destination_alpha_and_restores_live_scene()
         alpha: vec![128; 128 * 128],
     };
     let mut pass = BattleInPass::new(&device, &queue, &mask);
-    let target = Image::new(&device, "battle fade fixture scene", RETAIL);
+    let target = Image::new(&device, "battle fade fixture scene", MEDIA_SIZE);
     let frozen = solid([40, 80, 120, 128]);
     let none = CanvasExtent::NONE;
     target.import(&queue, &frozen)?;
@@ -105,7 +105,7 @@ fn strip_bounds_cover_partial_pixels_and_clip_at_canvas_edges() {
 
 #[test]
 fn fit_canvas_continues_native_strips_to_its_edges() {
-    let retail = canvas_strips(576.0, 9, [0.0, 0.0, 576.0, 416.0]);
+    let unscaled = canvas_strips(576.0, 9, [0.0, 0.0, 576.0, 416.0]);
     let native: Vec<[f32; 2]> = (0..9u64)
         .map(|strip| {
             [
@@ -114,7 +114,7 @@ fn fit_canvas_continues_native_strips_to_its_edges() {
             ]
         })
         .collect();
-    assert_eq!(retail, native, "no canvas keeps CurrFrmBlt's nine strips");
+    assert_eq!(unscaled, native, "the unscaled frame keeps all nine strips");
     let window = canvas_window([576.0, 416.0], CanvasExtent { x: 2.0, y: 1.0 });
     let wide = canvas_strips(576.0, 9, window);
     assert_eq!(wide.len(), 19);
@@ -124,7 +124,7 @@ fn fit_canvas_continues_native_strips_to_its_edges() {
         &native[..],
         "the composed frame's strips stay native"
     );
-    assert_eq!(image_size(CanvasExtent::NONE), RETAIL);
+    assert_eq!(image_size(CanvasExtent::NONE), MEDIA_SIZE);
 }
 
 #[test]

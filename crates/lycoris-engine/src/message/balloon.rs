@@ -140,7 +140,7 @@ pub struct BalloonSe {
     pub bank: i32,
     pub id: u16,
     pub reason: BalloonSeReason,
-    /// The `jal` site, so a report never has to be believed.
+    /// Source identifier retained for diagnostic reports.
     pub call_site: u32,
 }
 

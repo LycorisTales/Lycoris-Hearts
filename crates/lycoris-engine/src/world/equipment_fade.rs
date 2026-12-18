@@ -249,12 +249,11 @@ impl World {
             let held = match condition.kind {
                 0 => Some(false),
                 1 => {
-                    // USA CVariousTrigger::Checking (0x2F3748): life timers
-                    // use the same gfSyncCount as script waits, in frames.
+                    // Life timers and script waits use the same frame delta.
                     let remaining = f32::from_bits(condition.value) - sync;
                     self.equipment_fades.life.get_mut(id).unwrap().conditions[index].value =
                         remaining.to_bits();
-                    // `c.le.s`, so NaN does not count as settled.
+                    // A NaN timer stays pending.
                     Some(!(remaining <= 0.))
                 }
                 6 => {

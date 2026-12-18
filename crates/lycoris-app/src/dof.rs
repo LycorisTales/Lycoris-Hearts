@@ -97,7 +97,7 @@ fn linear_light() -> bool {
     )
 }
 
-/// The per-frame uniform `dof_enhanced.wgsl` reads.
+/// The per-frame uniform `dof.wgsl` reads.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct Lens {
     pub rect: [f32; 4],
@@ -312,7 +312,7 @@ fn bar_rows(focus: &FrameFocus, rect: [u32; 4], half: u32, work_scale: u32) -> [
 
 /// The shader's layout, sampler and pipelines for one output format, sample
 /// count and working scale; every target size with that scale shares them.
-struct EnhancedPrograms {
+struct DofPrograms {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     distance_pipeline: wgpu::RenderPipeline,
@@ -333,7 +333,7 @@ struct EnhancedPrograms {
     samples: u32,
 }
 
-impl EnhancedPrograms {
+impl DofPrograms {
     fn new(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32, scale: u32) -> Self {
         let depth_kind = if samples > 1 {
             "texture_depth_multisampled_2d"
@@ -341,16 +341,16 @@ impl EnhancedPrograms {
             "texture_depth_2d"
         };
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("enhanced depth of field"),
+            label: Some("depth of field"),
             source: wgpu::ShaderSource::Wgsl(
-                include_str!("dof_enhanced.wgsl")
+                include_str!("dof.wgsl")
                     .replace("DEPTH_TEXTURE_TYPE", depth_kind)
                     .replace("WORK_SCALE", &scale.to_string())
                     .into(),
             ),
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("enhanced dof linear"),
+            label: Some("dof linear"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             address_mode_w: wgpu::AddressMode::ClampToEdge,
@@ -369,7 +369,7 @@ impl EnhancedPrograms {
             count: None,
         };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("enhanced dof"),
+            label: Some("dof"),
             entries: &[
                 float_texture(0),
                 wgpu::BindGroupLayoutEntry {
@@ -414,7 +414,7 @@ impl EnhancedPrograms {
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("enhanced dof"),
+            label: Some("dof"),
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
@@ -460,30 +460,24 @@ impl EnhancedPrograms {
             write_mask: wgpu::ColorWrites::ALL,
         })];
         Self {
-            distance_pipeline: pipeline("enhanced dof distance", "distance", &distances, 1),
-            prefilter_pipeline: pipeline("enhanced dof prefilter", "prefilter", &work, 1),
-            reduce_pipeline: pipeline("enhanced dof reduce", "reduce", &work, 1),
-            tile_reduce_pipeline: pipeline("enhanced dof tile reduce", "tile_reduce", &work, 1),
-            tile_pipeline: pipeline("enhanced dof tile max", "tile_max", &work, 1),
-            dilate_h_pipeline: pipeline("enhanced dof dilate h", "dilate_h", &work, 1),
-            dilate_v_pipeline: pipeline("enhanced dof dilate v", "dilate_v", &work, 1),
-            near_rows_pipeline: pipeline("enhanced dof near rows", "near_rows", &work, 1),
-            near_columns_pipeline: pipeline("enhanced dof near columns", "near_columns", &work, 1),
+            distance_pipeline: pipeline("dof distance", "distance", &distances, 1),
+            prefilter_pipeline: pipeline("dof prefilter", "prefilter", &work, 1),
+            reduce_pipeline: pipeline("dof reduce", "reduce", &work, 1),
+            tile_reduce_pipeline: pipeline("dof tile reduce", "tile_reduce", &work, 1),
+            tile_pipeline: pipeline("dof tile max", "tile_max", &work, 1),
+            dilate_h_pipeline: pipeline("dof dilate h", "dilate_h", &work, 1),
+            dilate_v_pipeline: pipeline("dof dilate v", "dilate_v", &work, 1),
+            near_rows_pipeline: pipeline("dof near rows", "near_rows", &work, 1),
+            near_columns_pipeline: pipeline("dof near columns", "near_columns", &work, 1),
             gather_pipeline: pipeline(
-                "enhanced dof gather",
+                "dof gather",
                 "gather",
                 &[work[0].clone(), work[0].clone()],
                 1,
             ),
-            composite_pipeline: pipeline("enhanced dof composite", "composite", &output, 1),
-            composite_msaa_pipeline: (samples > 1).then(|| {
-                pipeline(
-                    "enhanced dof multisampled composite",
-                    "composite",
-                    &output,
-                    samples,
-                )
-            }),
+            composite_pipeline: pipeline("dof composite", "composite", &output, 1),
+            composite_msaa_pipeline: (samples > 1)
+                .then(|| pipeline("dof multisampled composite", "composite", &output, samples)),
             layout,
             sampler,
             format,
@@ -494,8 +488,8 @@ impl EnhancedPrograms {
 }
 
 /// Textures and bind groups for one target size, drawn by shared programs.
-pub(crate) struct EnhancedPass {
-    programs: Arc<EnhancedPrograms>,
+pub(crate) struct DofFilter {
+    programs: Arc<DofPrograms>,
     uniform: wgpu::Buffer,
     /// Every full-resolution pixel's distance, made once per filter.
     distances: wgpu::TextureView,
@@ -535,7 +529,7 @@ struct Groups {
     composite: wgpu::BindGroup,
 }
 
-impl EnhancedPass {
+impl DofFilter {
     /// Build for one target. `source` is the resolved colour view and `depth`
     /// the scene's depth-only attachment view.
     pub(crate) fn new(
@@ -547,7 +541,7 @@ impl EnhancedPass {
         source: &wgpu::TextureView,
         depth: &wgpu::TextureView,
     ) -> Self {
-        let programs = EnhancedPrograms::new(device, format, samples, work_scale(height));
+        let programs = DofPrograms::new(device, format, samples, work_scale(height));
         Self::with_programs(device, Arc::new(programs), width, height, source, depth)
     }
 
@@ -586,7 +580,7 @@ impl EnhancedPass {
     /// The working textures and bind groups for a `width` x `height` target.
     fn with_programs(
         device: &wgpu::Device,
-        programs: Arc<EnhancedPrograms>,
+        programs: Arc<DofPrograms>,
         width: u32,
         height: u32,
         source: &wgpu::TextureView,
@@ -619,24 +613,24 @@ impl EnhancedPass {
                 .create_view(&Default::default())
         };
         let mut prefiltered = vec![make(
-            "enhanced dof prefilter",
+            "dof prefilter",
             (width.div_ceil(2).max(1), height.div_ceil(2).max(1)),
         )];
         if scale > 2 {
-            prefiltered.push(make("enhanced dof reduce", half));
+            prefiltered.push(make("dof reduce", half));
         }
         let working = &prefiltered[prefiltered.len() - 1];
-        let background = make("enhanced dof background", half);
-        let foreground = make("enhanced dof foreground", half);
-        let near_rows = make("enhanced dof near rows", half);
-        let near_around = make("enhanced dof near around", half);
-        let tile_steps = make("enhanced dof tile steps", step_grid);
-        let tiles = make("enhanced dof tiles", tile_grid);
-        let tile_ping = make("enhanced dof tile ping", tile_grid);
-        let dilated = make("enhanced dof dilated tiles", tile_grid);
-        let placeholder = make("enhanced dof placeholder", (1, 1));
+        let background = make("dof background", half);
+        let foreground = make("dof foreground", half);
+        let near_rows = make("dof near rows", half);
+        let near_around = make("dof near around", half);
+        let tile_steps = make("dof tile steps", step_grid);
+        let tiles = make("dof tiles", tile_grid);
+        let tile_ping = make("dof tile ping", tile_grid);
+        let dilated = make("dof dilated tiles", tile_grid);
+        let placeholder = make("dof placeholder", (1, 1));
         let distances = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("enhanced dof distances"),
+            label: Some("dof distances"),
             size: wgpu::Extent3d {
                 width: width.max(1),
                 height: height.max(1),
@@ -655,7 +649,7 @@ impl EnhancedPass {
         });
         let distances_view = distances.create_view(&Default::default());
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("enhanced dof lens"),
+            label: Some("dof lens"),
             size: UNIFORM_BYTES as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
@@ -708,23 +702,17 @@ impl EnhancedPass {
         let none = &placeholder;
         let d = &distances_view;
         let groups = Groups {
-            distance: group("enhanced dof distance", none, none, none, none),
-            prefilter: group("enhanced dof prefilter", none, none, none, d),
-            reduce: group("enhanced dof reduce", &prefiltered[0], none, none, d),
-            tile_reduce: group("enhanced dof tile reduce", working, none, none, d),
-            tile: group("enhanced dof tile max", &tile_steps, none, none, d),
-            dilate_h: group("enhanced dof dilate h", &tiles, none, none, d),
-            dilate_v: group("enhanced dof dilate v", &tile_ping, none, none, d),
-            near_rows: group("enhanced dof near rows", working, none, none, d),
-            near_columns: group("enhanced dof near columns", &near_rows, none, none, d),
-            gather: group("enhanced dof gather", working, &dilated, none, d),
-            composite: group(
-                "enhanced dof composite",
-                &background,
-                &foreground,
-                &near_around,
-                d,
-            ),
+            distance: group("dof distance", none, none, none, none),
+            prefilter: group("dof prefilter", none, none, none, d),
+            reduce: group("dof reduce", &prefiltered[0], none, none, d),
+            tile_reduce: group("dof tile reduce", working, none, none, d),
+            tile: group("dof tile max", &tile_steps, none, none, d),
+            dilate_h: group("dof dilate h", &tiles, none, none, d),
+            dilate_v: group("dof dilate v", &tile_ping, none, none, d),
+            near_rows: group("dof near rows", working, none, none, d),
+            near_columns: group("dof near columns", &near_rows, none, none, d),
+            gather: group("dof gather", working, &dilated, none, d),
+            composite: group("dof composite", &background, &foreground, &near_around, d),
         };
         Self {
             programs,
@@ -785,7 +773,7 @@ impl EnhancedPass {
             // Every reader addresses pixels by their place in the target, so
             // the distances are drawn over the rect itself.
             let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("enhanced dof distance"),
+                label: Some("dof distance"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &self.distances,
                     depth_slice: None,
@@ -838,7 +826,7 @@ impl EnhancedPass {
             pass.draw(0..3, 0..1);
         };
         draw(
-            "enhanced dof prefilter",
+            "dof prefilter",
             &[&self.prefiltered[0]],
             &self.programs.prefilter_pipeline,
             &self.groups.prefilter,
@@ -846,7 +834,7 @@ impl EnhancedPass {
         );
         if let Some(working) = self.prefiltered.get(1) {
             draw(
-                "enhanced dof reduce",
+                "dof reduce",
                 &[working],
                 &self.programs.reduce_pipeline,
                 &self.groups.reduce,
@@ -858,7 +846,7 @@ impl EnhancedPass {
         // first far-only frame after a frame with foreground blur.
         if side_caps(focus).1 > 0.0 {
             draw(
-                "enhanced dof tile reduce",
+                "dof tile reduce",
                 &[&self.tile_steps],
                 &self.programs.tile_reduce_pipeline,
                 &self.groups.tile_reduce,
@@ -868,35 +856,35 @@ impl EnhancedPass {
                 ),
             );
             draw(
-                "enhanced dof tile max",
+                "dof tile max",
                 &[&self.tiles],
                 &self.programs.tile_pipeline,
                 &self.groups.tile,
                 tiles,
             );
             draw(
-                "enhanced dof dilate h",
+                "dof dilate h",
                 &[&self.tile_ping],
                 &self.programs.dilate_h_pipeline,
                 &self.groups.dilate_h,
                 tiles,
             );
             draw(
-                "enhanced dof dilate v",
+                "dof dilate v",
                 &[&self.dilated],
                 &self.programs.dilate_v_pipeline,
                 &self.groups.dilate_v,
                 tiles,
             );
             draw(
-                "enhanced dof near rows",
+                "dof near rows",
                 &[&self.near_rows],
                 &self.programs.near_rows_pipeline,
                 &self.groups.near_rows,
                 half,
             );
             draw(
-                "enhanced dof near columns",
+                "dof near columns",
                 &[&self.near_around],
                 &self.programs.near_columns_pipeline,
                 &self.groups.near_columns,
@@ -904,7 +892,7 @@ impl EnhancedPass {
             );
         }
         draw(
-            "enhanced dof gather",
+            "dof gather",
             &[&self.background, &self.foreground],
             &self.programs.gather_pipeline,
             &self.groups.gather,
@@ -914,7 +902,7 @@ impl EnhancedPass {
         // rect over the whole target writes every sample itself.
         let covers = x == 0 && y == 0 && width >= self.size.0 && height >= self.size.1;
         let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("enhanced dof composite"),
+            label: Some("dof composite"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: output,
                 depth_slice: None,
@@ -948,5 +936,5 @@ impl EnhancedPass {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/dof_enhanced/tests.rs"]
+#[path = "../tests/unit/dof/tests.rs"]
 mod tests;

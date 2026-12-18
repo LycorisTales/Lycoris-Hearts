@@ -16,7 +16,7 @@ use std::io;
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 224;
 /// The stored image's own size, and the size lycostate media keep in every mode.
-const RETAIL: [u32; 2] = [WIDTH, HEIGHT];
+const MEDIA_SIZE: [u32; 2] = [WIDTH, HEIGHT];
 pub(crate) const IMAGE_BYTES: usize = WIDTH as usize * HEIGHT as usize * 4;
 pub(crate) const FRAME_WORDS: usize = 15;
 /// The 640x224 store scales 640 by the AA magnitude (draw width / 640, never
@@ -61,7 +61,7 @@ fn canvas_strips(width: f32, strips: u64, window: [f32; 4]) -> Vec<[f32; 2]> {
 /// filtering stay native. Exactly 640x224 without a canvas.
 fn image_size(canvas: CanvasExtent) -> [u32; 2] {
     if canvas.is_none() {
-        return RETAIL;
+        return MEDIA_SIZE;
     }
     let scale = |base: u32, factor: f32| ((base as f32 * factor).round() as u32).clamp(base, 16384);
     [scale(WIDTH, canvas.x), scale(HEIGHT, canvas.y)]
@@ -157,7 +157,7 @@ impl Image {
         }
     }
     fn import(&self, queue: &wgpu::Queue, rgba: &[u8]) -> Result<(), String> {
-        if self.size != RETAIL {
+        if self.size != MEDIA_SIZE {
             return Err("battle image import needs a 640x224 image".into());
         }
         if rgba.len() != IMAGE_BYTES {
@@ -183,7 +183,7 @@ impl Image {
         Ok(())
     }
     fn export(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Vec<u8>, String> {
-        if self.size != RETAIL {
+        if self.size != MEDIA_SIZE {
             return Err("battle image export needs a 640x224 image".into());
         }
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -385,7 +385,7 @@ impl BattleInPass {
             }),
         );
         let composite = make("composite_scene", false, None);
-        let [capture, feedback, work_a, work_b] = Self::images(device, RETAIL);
+        let [capture, feedback, work_a, work_b] = Self::images(device, MEDIA_SIZE);
         let work = [work_a, work_b];
         let mask = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("battle-entry mask palette alpha"),
@@ -680,7 +680,7 @@ impl BattleInPass {
         capture: &[u8],
         feedback: &[u8],
     ) -> Result<(), String> {
-        self.resize(device, RETAIL);
+        self.resize(device, MEDIA_SIZE);
         self.capture.import(queue, capture)?;
         self.feedback.import(queue, feedback)?;
         self.frozen = Some(id);
@@ -693,15 +693,15 @@ impl BattleInPass {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Result<(Vec<u8>, Vec<u8>), String> {
-        if self.capture.size == RETAIL {
+        if self.capture.size == MEDIA_SIZE {
             return Ok((
                 self.capture.export(device, queue)?,
                 self.feedback.export(device, queue)?,
             ));
         }
         // Fit to window: the media keep 640x224 over the whole canvas.
-        let retail = |image: &Image| {
-            let copy = Image::new(device, "battle-entry 640x224 media", RETAIL);
+        let resample = |image: &Image| {
+            let copy = Image::new(device, "battle-entry 640x224 media", MEDIA_SIZE);
             let bind = self.image_bind(device, &self.copy, &image.view, 0);
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("battle-entry media resample"),
@@ -710,7 +710,7 @@ impl BattleInPass {
             queue.submit([encoder.finish()]);
             copy.export(device, queue)
         };
-        Ok((retail(&self.capture)?, retail(&self.feedback)?))
+        Ok((resample(&self.capture)?, resample(&self.feedback)?))
     }
 
     /// `target` is the whole picture: the canvas under Fit to window, whose

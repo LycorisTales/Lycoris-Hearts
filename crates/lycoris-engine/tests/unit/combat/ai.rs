@@ -160,7 +160,7 @@ impl Host {
                 hero: Some(SELF),
                 battle_frames: 0.0,
                 battle_script: 2,
-                radiata_clock: 0,
+                world_clock: 0,
                 map: 3,
                 deleted_by_team: [0; 16],
             },
@@ -601,8 +601,8 @@ fn unsafe_pc_unknown_opcodes_register_overflow_and_loops_produce_explicit_latche
 
 #[test]
 fn every_one_of_the_88_commands_executes_its_defined_path() {
-    assert_eq!(RETAIL_OPCODES.len(), 88);
-    for opcode in RETAIL_OPCODES {
+    assert_eq!(SUPPORTED_OPCODES.len(), 88);
+    for opcode in SUPPORTED_OPCODES {
         let (flags, ops) = match opcode {
             0x0000..=0x0002
             | 0x0009..=0x000c
@@ -656,7 +656,7 @@ fn every_one_of_the_88_commands_executes_its_defined_path() {
         };
         assert_eq!(
             Some(ops.len() as u8),
-            retail_operand_count(opcode),
+            operand_count(opcode),
             "opcode {opcode:04x}"
         );
         let _ = run(commands(&[(opcode, flags, ops)]));

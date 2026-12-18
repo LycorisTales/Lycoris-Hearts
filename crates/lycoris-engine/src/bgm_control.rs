@@ -26,14 +26,10 @@ pub fn music_disk_index(music: u32) -> Option<u32> {
         .then_some(MUSIC_DISK_BASE + music)
 }
 
-/// Last music number whose on-memory file id is read from the executable's
-/// static data. From music 209 on the read reaches writable runtime globals.
+/// Last music number with a fixed in-memory file ID.
 pub const ON_MEMORY_PINNED_LAST: u32 = 208;
-/// An on-memory music's file id is the halfword at its music-list row, read
-/// with no range test. The music list (134 rows of 4 bytes) gives 41+music;
-/// music 135..=208 read past it, into static data (zero words, the reverb
-/// parameter table, float pools and strings), as the USA executable holds
-/// them.
+/// Preserve file IDs for music numbers 135..=208, beyond the 134-row
+/// music table. Higher numbers depend on runtime state.
 pub const ON_MEMORY_OVERRUN_FILES: [u16; 74] = [
     0, 0, 8191, 0, 126, 34464, 8191, 0, // 135..=142
     126, 20000, 8191, 0, 126, 20000, 12287, 0, // 143..=150
@@ -47,8 +43,7 @@ pub const ON_MEMORY_OVERRUN_FILES: [u16; 74] = [
     35456, 0, // 207..=208
 ];
 
-/// The file id loaded for an on-memory music, or None where the halfword
-/// read is not static data.
+/// Return the file ID for in-memory playback, if fixed.
 pub fn on_memory_music_file(music: u32) -> Option<u16> {
     match music {
         1..=MUSIC_COUNT => Some((MUSIC_DISK_BASE + music) as u16),
@@ -57,27 +52,18 @@ pub fn on_memory_music_file(music: u32) -> Option<u16> {
     }
 }
 
-/// What the game's EE does with an on-memory music's file. The load takes
-/// the length from the storage TOC copy: the low 24 bits of the file's
-/// sector word, shifted left 11. The TOC is held as three 0x1200-word arrays
-/// (LBA, sectors, logical id), so ids 0x1200..0x23FF read the logical-id
-/// array and ids from 0x2400 read storage memory past the TOC.
+/// Classify in-memory playback by file ID and the size available from
+/// the storage table of contents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnMemoryFile {
-    /// Files 42..=175 are the music streams: the file of music `music` is
-    /// loaded and played from memory as that music.
+    /// Files 42..=175 are playable music streams.
     Stream { file: u16, music: u32 },
-    /// File 0x1FFF: logical-id word 0xDFF gives 0x7A0CB800 bytes on both
-    /// discs. No allocation that large succeeds, the load returns -1, and the
-    /// run clears the pending music and takes the music-0 path in the same Run.
+    /// File 0x1FFF exceeds the allocation limit. Clear pending music
+    /// and take the music-0 path in the same Run.
     LoadFails { file: u16 },
-    /// File 0: the file system points it at the TOC sector 0x78D83 and the
-    /// TOC gives 27 sectors (both discs), so the 0xD800-byte TOC loads and
-    /// phase 6 plays it from memory. Those bytes are not a music stream; what
-    /// the IOP sound driver does with them is outside the EE code.
+    /// File 0 loads the table of contents, which contains no music stream.
     NotMusic { file: u16 },
-    /// The file id or its length is runtime memory (music above 208, or an id
-    /// from 0x2400): not fixed by the executable or the disc.
+    /// The file ID or its length depends on runtime state.
     Unpinned { file: Option<u16> },
 }
 
@@ -92,12 +78,12 @@ impl OnMemoryFile {
                  the IOP's handling of it is unknown, so the music does not sound"
             )),
             Self::Unpinned { file: Some(file) } => Some(format!(
-                "on-memory music {music} loads file {file}, whose length retail reads from \
+                "on-memory music {music} loads file {file}, whose length comes from \
                  runtime memory; the music does not sound"
             )),
             Self::Unpinned { file: None } => Some(format!(
-                "on-memory music {music} reads its file id from runtime memory past \
-                 RadiMusicList; the music does not sound"
+                "on-memory music {music} reads its file id from runtime memory beyond \
+                 the music table, so playback is unavailable"
             )),
         }
     }
@@ -340,8 +326,8 @@ pub struct QualifiedBgmInit {
     pub prepared_capacity: u8,
 }
 impl QualifiedBgmInit {
-    /// Shape of the USA build's sound-manager init payload. Whether the music source
-    /// and catalog are supported is checked separately, not implied here.
+    /// Initialize the small-ring profile. Check music source and catalog
+    /// support separately.
     pub fn usa_small_ring(manager_disabled: bool) -> Self {
         Self {
             version: 1,
@@ -1903,7 +1889,7 @@ impl BgmController {
         candidate.state.phase = BgmPhase::Idle;
         candidate.state.bank2_owns = false;
         if let Some(sound) = &mut candidate.state.sound {
-            sound.reset_radi_sound();
+            sound.reset_sound_requests();
         }
         let mut ramp = candidate.ramp();
         ramp.elapsed = -1.0;

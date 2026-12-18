@@ -168,8 +168,8 @@ fn the_transparent_gate_is_the_pass_bytes_or_the_blend_index() {
     assert_eq!(transparent_gate(None, 1), Some(true));
 }
 
-/// The particle renderers' first chunk: `ZBUF_1` is VU 0x42 (ZMSK 1) when
-/// `VU 0x0F.y | VU 0x61.w` is non-zero, VU 0x41 (ZMSK 0) otherwise.
+/// Depth writes are masked if either the transparency flag or the blend
+/// index is non-zero.
 #[test]
 fn particle_depth_writes_follow_the_packet_flag_or_the_blend_index() {
     let clear = ElementTransparency {
@@ -185,9 +185,9 @@ fn particle_depth_writes_follow_the_packet_flag_or_the_blend_index() {
     assert!(!depth_write_masked(Some(clear), false, 0));
     assert!(depth_write_masked(Some(fourth_only), false, 0));
     assert!(depth_write_masked(Some(clear), false, 1));
-    // With an element attached the extend flag is not what packet +0x104 holds.
+    // An attached element supplies the flag even with extended transparency.
     assert!(!depth_write_masked(Some(clear), true, 0));
-    // No element: packet +0x104 is the extend flag, and VU 0x61.w the blend index.
+    // Without an element, extended transparency supplies the flag.
     assert!(!depth_write_masked(None, false, 0));
     assert!(depth_write_masked(None, true, 0));
     assert!(depth_write_masked(None, false, 3));

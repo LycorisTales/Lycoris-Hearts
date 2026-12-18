@@ -17,10 +17,10 @@ pub mod synthesis;
 pub mod window;
 pub mod work;
 
-/// Number of quantiles initialized by Csd 0x3174..0x31d0.
+/// Number of quantiles in the probability model.
 pub const QUANTILES: usize = 16_383;
 
-/// Half of the 0x9c000-byte IOP input ring (Csd 0x14d0 and 0x16d8).
+/// Half of the 0x9c000-byte input ring.
 pub const INPUT_CHUNK_BYTES: usize = 0x4e000;
 
 /// One physical pass through encoded frames in an extracted SAC stream.
@@ -96,7 +96,7 @@ impl<'a> EncodedStream<'a> {
         Ok(())
     }
 
-    /// Whether the recovered output tail selects joint stereo (header byte 24).
+    /// Whether the stream selects joint stereo (header byte 24).
     pub fn joint_stereo(&self) -> bool {
         self.input[24] != 0
     }
@@ -122,7 +122,7 @@ impl<'a> EncodedStream<'a> {
         self.final_sequence
     }
 
-    /// Number of PCM samples in the final decoded frame, from Csd 0x33c0..33cc.
+    /// Number of PCM samples in the final decoded frame.
     /// The consumer loads a zero-based final-sample index at header offset 14,
     /// so the public count is one greater. This metadata is validated here and
     /// makes no playback-duration promise.
@@ -253,7 +253,7 @@ fn frame_input_at(input: &[u8], mut position: usize) -> io::Result<(usize, &[u8]
     }
 }
 
-/// Fixed probability model loaded by Csd 0x3080..0x31dc.
+/// Fixed probability model for the arithmetic decoder.
 #[serde_with::serde_as]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ProbabilityModel {
@@ -323,7 +323,7 @@ impl ProbabilityModel {
         self.cumulative[usize::from(symbol)]
     }
 
-    /// Reject out-of-table quantiles rather than reproducing the IOP's unbounded read.
+    /// Reject quantiles outside the lookup table.
     pub fn symbol(&self, quantile: u32) -> io::Result<u8> {
         self.symbols
             .get(quantile as usize)
@@ -377,24 +377,24 @@ pub struct ExpandedChannels {
     pub entropy_bytes_consumed: usize,
 }
 
-/// One original Pass1_sub1 call; a zero selector consumes no input coefficients.
+/// One interpolation group. A zero selector consumes no input coefficients.
 #[derive(Debug, Clone, Copy)]
 pub struct Pass1Group<'a> {
     pub selector: i16,
     pub coefficients: &'a [i16],
 }
 
-/// Borrowed inputs in VU Pass1 call order, before floating-point reconstruction.
+/// Borrowed inputs for one channel in interpolation order.
 #[derive(Debug)]
 pub struct Pass1Channel<'a> {
-    /// VU data 0x101.x, used for the initial table lookup at program 0xdc.
+    /// Index for the channel's initial scale lookup.
     pub initial_table_index: i16,
     pub groups: [Pass1Group<'a>; 27],
 }
 
 impl ExpandedChannels {
-    /// Map the entropy output to the recovered VU input consumers. Reject an
-    /// inconsistent expansion instead of supplying zeroes for missing groups.
+    /// Split the channel's entropy output into a table index and 27 groups.
+    /// Reject missing or extra coefficients before reconstruction.
     pub fn pass1_channel(&self, channel: usize) -> io::Result<Pass1Channel<'_>> {
         let values = self
             .channels
@@ -429,7 +429,7 @@ impl ExpandedChannels {
     }
 }
 
-/// First 28 values per channel persist across dependent frames (Csd 0x2b90).
+/// First 28 values per channel persist across dependent frames.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct EntropyHistory {
@@ -482,7 +482,7 @@ impl EntropyHistory {
     }
 }
 
-/// Csd 0x27a4..0x2b90. All coder arithmetic follows unsigned MIPS word wrapping.
+/// All coder arithmetic uses wrapping unsigned words.
 struct RangeDecoder<'a> {
     input: &'a [u8],
     position: usize,
@@ -569,7 +569,7 @@ impl<'a> RangeDecoder<'a> {
     }
 }
 
-/// Csd 0x14e4 table construction and 0x2f74 frame validation, expressed bitwise.
+/// Compute the frame checksum one bit at a time.
 /// Initial state 0xffff, polynomial 0x1021, MSB first, final low-word complement.
 fn frame_crc(bytes: &[u8]) -> u16 {
     let mut crc = 0xffff_u16;

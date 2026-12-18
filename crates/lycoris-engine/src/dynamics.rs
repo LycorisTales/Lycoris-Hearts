@@ -201,9 +201,8 @@ pub fn multiply(left: &Matrix, right: &Matrix) -> Matrix {
     result
 }
 
-/// The VU0 quaternion-to-matrix micro (`0xE5`): the transposed Hamilton form
-/// the engine composes with, in the micro program's VU0 order
-/// ([`crate::vu0::micro_quaternion_matrix`]).
+/// The transposed Hamilton form used for composition, in the operation
+/// order of [`crate::vu0::micro_quaternion_matrix`].
 pub fn quaternion_rows(q: [f32; 4], position: [f32; 3]) -> Matrix {
     crate::vu0::micro_quaternion_matrix(q, position)
 }
@@ -240,10 +239,9 @@ pub fn root_quaternion(euler: [f32; 3]) -> [f32; 4] {
 }
 
 fn root_quaternion_uncached(euler: [f32; 3]) -> [f32; 4] {
-    // Euler to quaternion: each unit rotation is the precise sincos of
-    // mul.s 0.5 * angle, mul.s of the axis by the sine. The normalisation
-    // after each unit rotation and after the products is VU0 micro 0xCE
-    // (`crate::vu0::micro_normalize4`).
+    // For each axis, compute the sine and cosine of the half angle and
+    // scale the axis by the sine. Normalise each rotation and each product
+    // with `crate::vu0::micro_normalize4`.
     use crate::fall_control::ee;
     let unit = |axis: [f32; 3], angle: f32| -> [f32; 4] {
         let half = ee::mul(0.5, angle);
@@ -359,11 +357,11 @@ fn square_length(a: [f32; 3]) -> f32 {
 /// Fast slerp. The dot is a COP1 mula.s/madd.s/adda.s chain and the angle is
 /// the fast acos of it, or of its neg.s when negative. Below 0.01 (`c.lt.s`
 /// 0x3C23D70A) the weights are (`sub.s` 1 - t, t); otherwise `sub.s`/`mul.s`
-/// (theta (1 - t), theta t, theta) go through the fast three-sine (VU0 micro
-/// 0x13D/0x143/0x14F, [`crate::vu0::micro_fast_sin3`]) and Q = VDIV 1 / sin
-/// theta. The blend is VU0: ACC = b * w_b (`vmulay`), then `vmsubx` (negative
-/// dot) or `vmaddx` a * w_a, times Q on the sine arm (`vmulq`); the result is
-/// normalised with the same sequence as micro 0xCE.
+/// (theta (1 - t), theta t, theta) go through [`crate::vu0::micro_fast_sin3`]
+/// and Q = VDIV 1 / sin theta. Start with ACC = b * w_b (`vmulay`), then
+/// subtract (`vmsubx` for a negative dot) or add (`vmaddx`) a * w_a.
+/// On the sine path, multiply by Q (`vmulq`). Normalise the result with
+/// [`crate::vu0::micro_normalize4`].
 pub fn fast_slerp(a: [f32; 4], b: [f32; 4], s: f32) -> [f32; 4] {
     use crate::{fall_control::ee, vu0};
     let dot = ee::add(
@@ -2733,10 +2731,9 @@ impl Rig {
         let source = state.joints.start + link.source as usize;
         let target = state.joints.start + link.target as usize;
         let source_node = self.store.node[source] as usize;
-        // The world rotation is refreshed from the world without the pivot,
-        // then inverted; the orthonormal test reads the world-with-pivot
-        // matrix (micro 0xFE lengths, then a transposed or a low-error
-        // inverse); it never refuses.
+        // Refresh and invert the world rotation without the pivot. Use the
+        // axis lengths of the world matrix with the pivot to choose between
+        // a transpose and a low-error inverse. Both paths yield a result.
         let world = self.skeleton.world(source_node);
         let to_local = crate::world::battle_geometry::hierarchical_inverse(
             &self.skeleton.render_world(source_node),

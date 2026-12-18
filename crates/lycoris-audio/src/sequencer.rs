@@ -4,7 +4,7 @@ use lycoris_formats::seqw::{AdsrOverride, Command, CommandKind, Sequencer, Zone}
 use std::{io, mem::size_of};
 
 mod lfo;
-use lfo::{CsmRandom, LfoState};
+use lfo::{LfoState, SynthRandom};
 
 /// The synth driver's pitch table: 108 halfwords, one per folded note index. The SPU2
 /// plays the sample at `48000 * TABLE[n] / 0x1000` Hz.
@@ -478,7 +478,8 @@ pub struct Synth {
     /// The caller runs the reverb (wet) cores itself and reads the Mixer buses.
     qualified_reverb: bool,
     /// The synth driver's random generator, which the sequence driver shares.
-    csm_random: CsmRandom,
+    #[serde(rename = "csm_random")]
+    synth_random: SynthRandom,
 }
 
 impl Default for Synth {
@@ -504,7 +505,7 @@ impl Synth {
             diagnostics: Vec::new(),
             accuracy_gap: None,
             qualified_reverb: false,
-            csm_random: CsmRandom::default(),
+            synth_random: SynthRandom::default(),
         }
     }
 
@@ -678,8 +679,8 @@ impl Synth {
         if self.qualified_reverb {
             word(0x5256_4231);
         }
-        word(u32::from(self.csm_random.previous));
-        word(u32::from(self.csm_random.current));
+        word(u32::from(self.synth_random.previous));
+        word(u32::from(self.synth_random.current));
         fold_usize(word, self.free.len());
         for index in &self.free {
             fold_usize(word, *index);
@@ -1713,11 +1714,15 @@ impl Synth {
         if probability == 0 || (wait as i32) < 6 || (gate as i32) < 6 {
             return gate;
         }
-        if self.csm_random.draw(100) >= i32::from(probability) {
+        if self.synth_random.draw(100) >= i32::from(probability) {
             return gate;
         }
         let step = if drift == 0 {
-            if self.csm_random.draw(2) != 0 { 1 } else { -1 }
+            if self.synth_random.draw(2) != 0 {
+                1
+            } else {
+                -1
+            }
         } else if drift > 0 {
             -1
         } else {
@@ -1935,13 +1940,13 @@ impl Synth {
         let mut velocity = velocity;
         if track_state.random_velocity != 0 && velocity != 0 {
             let range = i32::from(track_state.random_velocity);
-            let variation = self.csm_random.draw(range) - (range >> 1);
+            let variation = self.synth_random.draw(range) - (range >> 1);
             velocity = (i32::from(velocity) + shift_toward_zero(variation * i32::from(velocity), 7))
                 .clamp(1, 127) as u8;
         }
         let random_fine = if track_state.random_fine != 0 {
             let range = i32::from(track_state.random_fine);
-            (self.csm_random.draw(range) - (range >> 1)) as i8
+            (self.synth_random.draw(range) - (range >> 1)) as i8
         } else {
             0
         };
@@ -2056,7 +2061,7 @@ impl Synth {
                 track.lfo_depth,
                 track.lfo_speed,
                 track.lfo_fade,
-                &mut self.csm_random,
+                &mut self.synth_random,
             ) {
                 self.events.push(VoiceEvent::Retune {
                     voice: index,

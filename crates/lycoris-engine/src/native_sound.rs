@@ -34,9 +34,8 @@ pub struct NativeSoundProfile {
 }
 
 impl NativeSoundProfile {
-    /// The constant driver profile (the USA and Japanese executables share
-    /// the same room table). Only the built-in room table is checked.
-    pub fn retail(room_table: &[u8]) -> io::Result<Self> {
+    /// Build the driver profile from the shared, built-in room table.
+    pub fn from_room_table(room_table: &[u8]) -> io::Result<Self> {
         if room_table.len() != 128 {
             return Err(invalid("sound room table is not 128 bytes"));
         }
@@ -710,11 +709,10 @@ impl NativeSoundControl {
     pub fn request_room(&mut self, argument: u8) {
         self.pending_room = i32::from(argument & 15);
     }
-    /// The sound-system reset resets the sound object's request and new-play
-    /// gate. The separate sound-manager administration and current reverb
-    /// operation survive, as do the source driver's voices and effect RAM.
-    /// The count is cleared and the DC buffer freed before bank readiness.
-    pub fn reset_radi_sound(&mut self) {
+    /// Reset the pending room request and the new-play gate. Preserve the
+    /// sound manager, current reverb operation, voices and effect RAM.
+    /// Cancel a bank transfer only while it is waiting for readiness.
+    pub fn reset_sound_requests(&mut self) {
         self.pending_room = 0;
         self.play_gate = 0;
         if self

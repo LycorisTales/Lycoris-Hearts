@@ -1,4 +1,4 @@
-//! Original final clamp/FTOI0 stage, VU 0x530..0x559.
+//! Final clamp and integer conversion for SAC samples.
 use super::pass1::VuArithmetic;
 use std::io;
 
@@ -20,10 +20,9 @@ pub trait VuOutputArithmetic: VuArithmetic {
     fn max(&mut self, a: u32, b: u32) -> io::Result<u32>;
 }
 
-/// Convert the final 256 vectors to the original signed integer output words.
-/// Input must already include original synthesis, gain and rounding bias.
+/// Convert the final 256 vectors to signed integer output words.
+/// Input must already include synthesis, gain and rounding bias.
 /// This does not implement EE sample packing, stereo interleaving or playback.
-/// See sac-pcm-expressions.json for the issue-order stored-expression proof.
 pub fn convert(
     input: &[[u32; 4]; 256],
     arithmetic: &mut impl VuOutputArithmetic,

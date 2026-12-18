@@ -1043,7 +1043,7 @@ impl World {
         }
         self.battle_flush_effects(assets, random)
     }
-    /// Action sequencer399380 runs after tactics readiness, before formation.
+    /// Run the action sequence after tactics readiness and before formation.
     pub(super) fn battle_action_tactics_run_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,

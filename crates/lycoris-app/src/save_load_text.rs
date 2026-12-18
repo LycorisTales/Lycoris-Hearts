@@ -25,10 +25,7 @@ pub(crate) fn adapt_prompts(menu: &[u8], font: &Font) -> io::Result<BTreeMap<u16
         let packet = Prompt::parse(&asset.packet).and_then(|prompt| {
             if (prompt.declared as usize) < prompt.glyphs {
                 crate::accuracy_log::record(&format!(
-                    "Save/Load prompt {id}: its header counts {} glyphs but its stream draws \
-                     {}. The console sizes TextOut's sprite buffers from that count (USA \
-                     0x2B9A20..0x2B9A34) and can run out of primitives; every glyph is drawn \
-                     here",
+                    "Save/Load prompt {id} declares {} glyphs. Drawing all {} glyphs in the stream.",
                     prompt.declared, prompt.glyphs
                 ));
             }

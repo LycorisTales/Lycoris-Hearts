@@ -30,7 +30,7 @@ and `--target aarch64-apple-ios`); linking and running need a Mac.
    - *The Windows PC's checkout over the network* (no commit or push needed
      for each change): in Finder, Go › Connect to Server, enter
      `smb://<PC name>/C` and sign in with the Windows account. The checkout
-     is then `/Volumes/C/Users/ht/Desktop/Radiata Rust`. Builds still go to
+     is then `/Volumes/C/Users/<user>/Desktop/<checkout>`. Builds still go to
      the Mac's own disk (`~/lycoris-target`).
    - *A clone*: `git clone https://github.com/LycorisTales/Lycoris-Tales.git`
      (sees only pushed commits).
@@ -246,12 +246,11 @@ tests that read the ISO, set `LYCORIS_GAME_PATH` (and `LYCORIS_USA_ISO`,
 Copy the newest logs (`run-…` from the scripts, `lycoris-…` from the app),
 and anything in
 `~/Library/Application Support/Lycoris Tales/diagnostics/` or `playtests/`,
-to the PC's `Radiata Rust/artifacts/apple/` folder. Over the network share
-that's:
+to `artifacts/apple/` in the Windows checkout. From the root of the mounted checkout, run
 
 ```sh
-mkdir -p "/Volumes/C/Users/ht/Desktop/Radiata Rust/artifacts/apple"
-cp ~/Library/Logs/Lycoris\ Tales/*.log "/Volumes/C/Users/ht/Desktop/Radiata Rust/artifacts/apple/"
+mkdir -p artifacts/apple
+cp ~/Library/Logs/Lycoris\ Tales/*.log artifacts/apple/
 ```
 
 ## Builds on GitHub

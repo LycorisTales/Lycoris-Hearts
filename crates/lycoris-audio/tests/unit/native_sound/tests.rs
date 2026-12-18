@@ -1,7 +1,7 @@
 use super::*;
 
-// Test-only numerical libsd rows; the public constructor parses the embedded
-// tables. Source integration separately exercises that path.
+// The fixture supplies numerical reverb rows. The integration test exercises
+// the public constructor with the embedded tables.
 fn driver(secondary: bool) -> io::Result<NativeSoundDriver> {
     let effect = crate::reverb::tests::profile();
     let room = RoomParameters {
@@ -409,7 +409,7 @@ fn room_dma_preserves_partial_copy_and_descriptor_credit() {
 }
 
 #[test]
-fn csm_speaker_change_refreshes_keyed_se_and_dialogue_in_both_lanes() -> io::Result<()> {
+fn speaker_change_refreshes_keyed_se_and_dialogue_in_both_lanes() -> io::Result<()> {
     let mut voice = bank(-1, 1001, [0x13, 0x57, 0x79]);
     voice.alternates[0] = Some(lycoris_engine::native_sound::NativeVocalBank {
         content_sha256: voice.content_sha256,

@@ -184,7 +184,7 @@ pub struct TextureFrameUpdate {
     pub select_controller: bool,
 }
 
-/// SAF dispatch table39EEF0 entries33..36. Controller values/priorities are
+/// SAF texture controllers 33–36. Values and priorities are
 /// already evaluated by the caller. Binding a null target remains owner work.
 pub fn frame_dispatch(
     kind: u16,

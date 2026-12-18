@@ -4,8 +4,8 @@ use super::*;
 fn live_basis_changes_azimuth_and_strips_nonuniform_scale() -> io::Result<()> {
     // Local D points +Z and N points +Y: native reflector yields -Z.
     // Identity therefore emits U=1; rotating local Z onto world X emits
-    // U=1/4. These quadrant endpoints come directly from ENG328660/6D0,
-    // independently of reflected_uv and its polynomial implementation.
+    // U=1/4. Both endpoints can be checked independently of the polynomial
+    // used by reflected_uv.
     for (world, expected_u) in [
         (
             [

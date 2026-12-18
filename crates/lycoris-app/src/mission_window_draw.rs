@@ -62,8 +62,8 @@ pub fn draw_mission_pooled(
     let pool = |key: FieldWindowKey, object: usize| {
         text.and_then(|text| text.find(key, u8::try_from(object).ok()?))
     };
-    // During a scroll the rows keep the old page's messages and the
-    // arriving row (object 13) is DrawScrlItem's (`field_text`).
+    // While scrolling, keep the old page's messages and read the incoming
+    // row from object 13 in the field text pool.
     let list_pool = |object: usize| pool(FieldWindowKey::MissionList, object);
     if matches!(state.phase, MissionPhase::Waiting | MissionPhase::Finished) {
         return Ok(());

@@ -339,7 +339,7 @@ fn item_names_count(names: &ItemNameWords) -> usize {
 
 pub(crate) fn read_plate_page(source: &dyn AssetSource) -> io::Result<paf::TexturePageImage> {
     let file = paf::texture_disc_file(FALLBACK_TEXTURE_SLOT)
-        .ok_or_else(|| other("2-D texture index 1 is outside GetTextureFileDatas' table"))?;
+        .ok_or_else(|| other("2-D texture index 1 is outside the texture file table"))?;
     let size = source.size(file)?;
     if size > MAX_OVERLAY_ASSET_BYTES as u64 {
         return Err(other(format!(

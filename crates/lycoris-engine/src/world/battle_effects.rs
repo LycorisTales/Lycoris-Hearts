@@ -544,7 +544,7 @@ mod status_reference_tests {
         let owner = &world.battle.effects.owners[0];
         assert_eq!(
             owner.revision_owner, None,
-            "unready SE GetBtlChr cannot bind direct status"
+            "a sound effect without a ready battle character cannot bind direct status"
         );
         assert_eq!(owner.revisions, EffectRevisions::default());
     }
@@ -4681,8 +4681,8 @@ impl World {
             .collect::<Vec<_>>();
         for id in actors {
             // Each party control is replaced after the chance roll.
-            // ComThink/formation teardown executes against the same live
-            // script owner; a full effect dispatch must retain it here.
+            // The AI and formation teardown callbacks share the live script
+            // owner. Retain it for the full effect dispatch.
             self.battle_activate_plugin(
                 assets,
                 runtime.interpreter(),

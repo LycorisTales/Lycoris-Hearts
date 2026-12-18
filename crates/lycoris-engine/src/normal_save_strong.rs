@@ -30,7 +30,7 @@ pub fn apply(
     config[2] = (config[2] & !1) | (old[2] & 1);
     config[3] = (config[3] & !0xf0) | (old[3] & 0x10) | 0xc0;
     config[4..8].copy_from_slice(&old[4..8]);
-    config[8..16].fill(0); // shared tail385574/580, time selector bit29 clear
+    config[8..16].fill(0); // Clear the shared tail, including time selector bit 29.
     config[0x84a..0x84c].copy_from_slice(&old[0x84a..0x84c]);
     config[0x854..0x864].copy_from_slice(&old[0x854..0x864]);
     state.config = ConfigState::from_bytes(&config)?;

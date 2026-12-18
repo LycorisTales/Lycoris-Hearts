@@ -2659,7 +2659,7 @@ fn scan_metadata(
     // The first read (offset 0) tells the disc's encrypted movie from a plain
     // program stream a mod supplies, which is demuxed as is.
     let mut movie_stream: Option<MovieStream> = None;
-    let mut demuxer = PssDemuxer::retail();
+    let mut demuxer = PssDemuxer::default();
     let scan_limit = bytes.min(METADATA_SCAN_BYTES);
     let mut offset = 0_u64;
     let mut sequence = None;

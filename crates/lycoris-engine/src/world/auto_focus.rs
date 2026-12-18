@@ -298,8 +298,7 @@ pub fn distance_from_depth(terms: (f32, f32), zmax: u32) -> f32 {
             -f32::MAX
         };
     }
-    // The divide is the VU0 micro's (vcallms 0), which keeps the
-    // truncating model; it is not an EE `div.s`.
+    // The projection uses truncating VU0 division.
     r5900::div_truncated(b, denominator)
 }
 
@@ -759,9 +758,8 @@ impl super::World {
                 }) {
                     continue;
                 }
-                // A colour-rate alpha below 1 extends the transparency, and
-                // preparing for rendering masks depth for every record (VU
-                // 0x0F.y).
+                // A colour-rate alpha below 1 extends transparency and masks
+                // all depth writes unless the mesh explicitly keeps them.
                 let alpha = if managed_tree {
                     alphas
                         .iter()
@@ -879,9 +877,8 @@ impl super::World {
             };
             let specified_camera = actor.clone_of.is_none() || actor.specified_camera.is_some();
             let waves = self.actors.wave_rows(id);
-            // Per mesh: culled by the last frustum/occlusion culling (the
-            // clip-out list's bits), and VU 0x0F.y from the object's
-            // combined colour-rate alpha.
+            // Pair the last culling result for each mesh with its depth-write
+            // mask, which depends on the object's combined colour-rate alpha.
             let states: Vec<(bool, bool)> = model
                 .meshes
                 .iter()

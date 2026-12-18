@@ -6,18 +6,15 @@ pub const fn focus_depth_node() -> FocusDepthNode {
     FocusDepthNode {
         controller_kind: 0x0A,
         background_offset: 0x14D0,
-        handler: 0x0028_9F50,
     }
 }
 
-/// The focus-depth controller arm's three constants.
+/// Controller type and offset for the focus-depth node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FocusDepthNode {
     pub controller_kind: u8,
 
     pub background_offset: u32,
-    /// The jump-table arm itself.
-    pub handler: u32,
 }
 
 pub const SCREEN_SCALE_NUMERATOR: f32 = 3.5;
@@ -717,7 +714,7 @@ pub fn slide_table(radius: f32) -> Vec<SlideTap> {
         if sum == 0.0 {
             break;
         }
-        // `div a0,a1` at0x001D97F4 takes an integer quotient in sixteenths.
+        // Integer division gives the number of sixteenths.
         let split = (16.0 * high_units / sum).trunc() / 16.0;
         let offset = 1.0 + 2.0 * pair as f32 + split;
         for record in 0..2 {

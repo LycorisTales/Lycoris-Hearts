@@ -100,7 +100,7 @@ fn onset_and_model_callbacks_cure_the_live_control_without_resurrection() -> io:
             &mut world,
             &mut interpreter,
             actor,
-            &[0x8080_01d5, 3], // Abort3: its real Finish invokes SetQueerState(0).
+            &[0x8080_01d5, 3], // Finishing the aborted effect clears the ailment.
             model_change,
         )?;
         let old_identity = world.battle.ailments[&actor].incarnation;

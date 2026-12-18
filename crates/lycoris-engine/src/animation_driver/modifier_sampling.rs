@@ -236,7 +236,7 @@ impl AnimationDriver {
 }
 
 impl AnimationDriver {
-    /// GetSafController: mode1 rebuilds on each access; mode2 returns its
+    /// Mode 1 rebuilds on each access. Mode 2 returns its
     /// previously allocated row or retries a bare one. Source and bindings
     /// remain owned by the slot and are checkpointed with it.
     pub(super) fn acquire_cached_main(

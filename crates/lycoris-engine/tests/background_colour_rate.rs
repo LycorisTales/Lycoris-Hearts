@@ -31,8 +31,7 @@ fn play(request: &background::BackgroundAutoRateRequest, store: &mut CharaAutoRa
 
 #[test]
 fn event_500_4_ramps_the_map_to_black_over_forty_frames() -> io::Result<()> {
-    // 500/4 tick 1861. One `gfSyncCount` of 1.0 per Run, which is what a
-    // sixty-frame session advances the background manager by.
+    // Event 500/4, tick 1861. At 60 Hz the background advances one frame per Run.
     let request = background::command_4d(&command(0x00, vec![0x0A, 40, 0, 0, 0]))?;
     let mut store = CharaAutoRate::default();
     play(&request, &mut store);

@@ -5,16 +5,16 @@
 
 use super::PITCH_TABLE;
 
-/// The sound driver's own random source, not the gameplay stream. A draw uses
-/// a signed i16 remainder; a zero limit returns without advancing either halfword.
+/// The synthesizer's independent random source. A draw uses a signed i16
+/// remainder. A zero limit leaves both halfwords unchanged.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
-pub(super) struct CsmRandom {
+pub(super) struct SynthRandom {
     pub(super) previous: u16,
     pub(super) current: u16,
 }
 
-impl CsmRandom {
+impl SynthRandom {
     pub(super) fn draw(&mut self, limit: i32) -> i32 {
         if limit == 0 {
             return 0;
@@ -62,7 +62,7 @@ impl LfoState {
         depth: u8,
         speed: u8,
         fade: u8,
-        random: &mut CsmRandom,
+        random: &mut SynthRandom,
     ) -> Option<u16> {
         // Disabled LFOs retain all voice counters, including the note-on delay.
         if depth == 0 {

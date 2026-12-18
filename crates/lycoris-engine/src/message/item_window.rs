@@ -1,37 +1,3 @@
-// ---------------------------------------------------------------- addresses --
-
-pub const CARD_INIT: u32 = 0x003C_9AE0;
-
-pub const CARD_INIT_TEXT_POS: u32 = 0x003C_95E0;
-
-pub const CARD_UPDATE: u32 = 0x003C_99D0;
-
-pub const CARD_WORK: u32 = 0x003C_98C0;
-
-pub const CAMP_WINDOW_SETUP: u32 = 0x0034_E7F0;
-
-pub const CAMP_WINDOW_GET_OBJECT: u32 = 0x0034_DFA0;
-
-pub const CAMP_WINDOW_CREATE_OBJECT: u32 = 0x0034_EFC0;
-
-pub const CAMP_WINDOW_PLAY_PAF_ANIM: u32 = 0x0034_DD40;
-
-pub const SET_ITEM_ICON: u32 = 0x0035_3390;
-
-pub const SET_ITEM_MSG: u32 = 0x0035_1B90;
-
-pub const SET_CAMP_MSG: u32 = 0x0035_14A0;
-
-pub const PLAY_ITEM_GET_SOUND: u32 = 0x003C_1560;
-
-pub const PLAY_ITEM_GET_SOUND_SITE: u32 = 0x003C_158C;
-
-pub const ON_SET_PARAMETER: u32 = 0x003C_CDE0;
-
-pub const GET_ITEM_ICON_TEX_SLOT: u32 = 0x003C_CB10;
-
-pub const CARD_CAMPWINDAT_ADDRESS: u32 = 0x003E_C1E0;
-
 // ------------------------------------------------------------------- layout --
 
 pub const CARD_SETUP_PAF: u16 = 180;

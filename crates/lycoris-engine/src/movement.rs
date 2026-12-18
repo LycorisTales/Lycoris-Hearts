@@ -643,24 +643,6 @@ fn mask_posture(
     }
 }
 
-pub const SUBMANAGER_ORDER: [(&str, u32, u32); 15] = [
-    ("chara load check manager", 0x0029_6230, 0x0000_1000),
-    ("chr life manager", 0x0029_C800, 0x0000_2000),
-    ("chara equipment manager", 0x002A_D690, 0x0000_2800),
-    ("chara auto rate manager", 0x0029_C6D0, 0x0000_3000),
-    ("chara move manager", 0x0029_C060, 0x0000_5000),
-    ("chr rotate manager", 0x0029_BE50, 0x0000_6000),
-    ("chr effect manager", 0x002A_B360, 0x0000_6800),
-    ("chara option manager", 0x0029_C320, 0x0000_7000),
-    ("chr collision manager", 0x002B_70E0, 0x0000_8000),
-    ("chara anm speed from differ", 0x0029_B440, 0x0000_8800),
-    ("chara reflect differ", 0x0029_B390, 0x0000_9000),
-    ("chara fix object manager", 0x0029_AFF0, 0x0000_9400),
-    ("chara disp manager", 0x002A_8CE0, 0x0000_A000),
-    ("chara comp bill board manager", 0x0029_B660, 0x0000_B000),
-    ("chara make matrix manager", 0x0029_BD20, 0x8000_0000),
-];
-
 pub mod move_flags {
 
     pub const DROP_Y: u16 = 0x0001;
@@ -680,8 +662,7 @@ pub mod move_flags {
 // Diagnostics
 // ---------------------------------------------------------------------------
 
-/// Everything this module refuses to invent, reported with the address of the
-/// routine that would answer it.
+/// Movement operations that could not be completed with the available state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MovementDiagnostic {
     UnmodelledRunState(u16),
@@ -3293,9 +3274,9 @@ pub const CONNECT_RATE: f32 = 0.05;
 pub const CONNECT_SPEED: f32 = 0.1;
 
 pub fn float_to_u32(value: f32) -> u32 {
-    // `c.le.s f0, f1` with `f0 = 2^31`; `bc1t` takes the high arm.
+    // Split unsigned conversion at 2^31.
     const SPLIT: f32 = 2147483648.0;
-    // `c.le.s` is false for an unordered pair, so a NaN takes the low arm.
+    // Unordered comparisons take the low branch.
     if value < SPLIT || value.is_nan() {
         value as i32 as u32
     } else {
@@ -3632,9 +3613,8 @@ pub fn quaternion_look_at_vector(q: [f32; 4]) -> [f32; 4] {
     ]
 }
 
-/// Command 0x2A's throw arm: `c.eq.s 0, z` of the
-/// [`quaternion_look_at_vector`], then atan2f of (x, y) or (x, z), passed
-/// straight to the throw with no add.s or fmodf.
+/// Command 0x2A uses the look vector directly. When z is zero, use y
+/// instead for the second argument to atan2.
 pub fn throw_heading(look: [f32; 4]) -> f32 {
     use crate::world::fall_ground::atan2f;
     if crate::fall_control::ee::eq(0.0, look[2]) {

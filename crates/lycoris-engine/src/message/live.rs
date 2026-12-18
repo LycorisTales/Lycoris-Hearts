@@ -732,15 +732,13 @@ impl LiveMessageState {
             Some(address) => {
                 let talk = LiveTalk::read(memory, address)?;
                 if talk.vtable != TALK_VTABLE {
-                    notes.push(format!(
-                        "dialogue state at {address:#010X} has vtable {:#010X}, not the debug build's {TALK_VTABLE:#010X}",
-                        talk.vtable
-                    ));
+                    notes
+                        .push("Dialogue state has an unexpected vtable for this build.".to_owned());
                 }
                 Some(talk)
             }
             None => {
-                notes.push(format!("dialogue state [{GP_TALK:#010X}] is null"));
+                notes.push("dialogue state is null".to_owned());
                 None
             }
         };
@@ -764,7 +762,7 @@ impl LiveMessageState {
                     )?);
                 }
             }
-            None => notes.push(format!("message manager [{GP_MESSAGE:#010X}] is null")),
+            None => notes.push("message manager is null".to_owned()),
         }
         let mut name_windows = Vec::new();
         for address in memory.find_word(NAME_WINDOW_VTABLE, limits.max_name_windows) {
@@ -776,7 +774,7 @@ impl LiveMessageState {
         let bustup = match memory.pointer(memory.u32_at(GP_TALK_BUSTUP)?, 0x48) {
             Some(address) => Some(LiveBustupControl::read(memory, address)?),
             None => {
-                notes.push(format!("bust-up control [{GP_TALK_BUSTUP:#010X}] is null"));
+                notes.push("bust-up control is null".to_owned());
                 None
             }
         };

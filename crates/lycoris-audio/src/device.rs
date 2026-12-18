@@ -24,7 +24,7 @@ pub struct ListenerSettings {
     pub enabled: bool,
     pub mute: bool,
     pub volume: u16,
-    /// Original IOP mode: Stereo=0, Mono=1, Headphones=3. Headphones changes
+    /// Speaker mode: Stereo=0, Mono=1, Headphones=3. Headphones changes
     /// the SE synthesis pan law; streamed music/movie PCM remains stereo.
     pub speaker_mode: u8,
 }
@@ -110,8 +110,8 @@ pub struct ListenerControl {
     settings: Arc<AtomicU64>,
     /// [`MixGains`], read by the timeline once per rendered block.
     mix: Arc<AtomicU64>,
-    /// Endpoint-local stage. Event PCM already used the IOP SE/BGM mode;
-    /// raw movie PCM needs Csd's streamed Mono fold at the endpoint.
+    /// Event PCM already uses the selected speaker mode. Raw movie PCM
+    /// still needs the mono mix at the endpoint.
     streamed_pcm: Arc<AtomicBool>,
 }
 

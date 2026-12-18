@@ -312,11 +312,10 @@ impl PackingFiles {
         }
     }
 
-    /// First matching member in ready row order. `GetKodsIndexFromAlias`
-    /// uses the outer Kods alias table and returns the first exact match.
-    /// Native then takes offset[i]..offset[i+1]. `Ok(None)` means the direct
-    /// character-file fallback is allowed; malformed selected bytes are an
-    /// error, never silently converted into a fallback.
+    /// Search ready rows in order. The first exact match in the outer Kods
+    /// alias table selects the bytes at `offset[i]..offset[i+1]`.
+    /// `Ok(None)` permits a direct character-file lookup. Malformed bytes
+    /// in a selected member are an error.
     pub fn character_member(
         &self,
         character: u16,

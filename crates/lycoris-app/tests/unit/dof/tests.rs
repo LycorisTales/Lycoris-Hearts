@@ -198,11 +198,11 @@ fn every_shader_variant_validates_and_translates_to_metal() {
     use egui_wgpu::wgpu::naga;
     for depth in ["texture_depth_2d", "texture_depth_multisampled_2d"] {
         for scale in [2, 4] {
-            let source = include_str!("../../../src/dof_enhanced.wgsl")
+            let source = include_str!("../../../src/dof.wgsl")
                 .replace("DEPTH_TEXTURE_TYPE", depth)
                 .replace("WORK_SCALE", &scale.to_string());
             let module = naga::front::wgsl::parse_str(&source)
-                .unwrap_or_else(|error| panic!("{}", error.emit_to_string("dof_enhanced.wgsl")));
+                .unwrap_or_else(|error| panic!("{}", error.emit_to_string("dof.wgsl")));
             let info = naga::valid::Validator::new(
                 naga::valid::ValidationFlags::all(),
                 naga::valid::Capabilities::all(),
@@ -261,7 +261,7 @@ fn a_resize_keeps_the_programs_while_the_working_scale_holds()
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let colour = view(&device, format, (8, 8), 1);
     let depth = view(&device, wgpu::TextureFormat::Depth32Float, (8, 8), 1);
-    let pass = EnhancedPass::new(&device, format, 1280, 720, 1, &colour, &depth);
+    let pass = DofFilter::new(&device, format, 1280, 720, 1, &colour, &depth);
     let narrower = pass.resized(&device, 1152, 720, &colour, &depth);
     assert!(Arc::ptr_eq(&pass.programs, &narrower.programs));
     assert_eq!(narrower.half, (576, 360));
@@ -285,7 +285,7 @@ fn a_frame_encodes_without_validation_errors() -> Result<(), Box<dyn std::error:
         let depth = view(&device, wgpu::TextureFormat::Depth32Float, size, samples);
         let composite = view(&device, format, size, 1);
         let continuation = (samples > 1).then(|| view(&device, format, size, samples));
-        let pass = EnhancedPass::new(&device, format, size.0, size.1, samples, &colour, &depth);
+        let pass = DofFilter::new(&device, format, size.0, size.1, samples, &colour, &depth);
         let mut state = fade_in_state();
         state.front = false;
         let far_only = FrameFocus::resolve(&state, 64.0, &perspective(38.4, 16_770_000.0)).unwrap();
@@ -325,7 +325,7 @@ fn a_partly_covered_pixel_takes_its_nearest_sample_s_distance()
     let colour = view(&device, format, size, 1);
     let depth = view(&device, wgpu::TextureFormat::Depth32Float, size, samples);
     let composite = view(&device, format, size, 1);
-    let pass = EnhancedPass::new(&device, format, size.0, size.1, samples, &colour, &depth);
+    let pass = DofFilter::new(&device, format, size.0, size.1, samples, &colour, &depth);
     // A triangle at depth 0.3 over a cleared 0.9, its long edge a diagonal.
     let corners = [[-1.0f32, -1.0], [0.3, -1.0], [-1.0, 1.0]];
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {

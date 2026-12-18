@@ -845,7 +845,7 @@ impl World {
                 .battle
                 .plugins
                 .get_mut(&id)
-                .ok_or_else(|| absent("ComThink actor absent"))?;
+                .ok_or_else(|| absent("battle AI actor absent"))?;
             // Capture the authored selector at activation. -2 has no engine;
             // -1 has no loader.
             destination.ai_aux.algorithm = u16::try_from(destination.attachment).ok();
@@ -1069,7 +1069,7 @@ impl World {
                 .fall_character_bits &= !0x800;
         }
         // Deactivating the base, pad, move, flying and both collision
-        // plugins answers 1 (deleted); ComThink/Escape and parameters answer 0.
+        // plugins returns 1 (deleted). AI, escape and parameters return 0.
         let deleted = plugin & 255 != 0 && !matches!(plugin, 0x102 | 0x103 | 0x401 | 0x402);
         if plugin == 0x301 && deleted {
             let formation = self
@@ -5098,8 +5098,8 @@ impl World {
         // (A) Every other slot, ascending, is told of the deletion; each runs
         //     plugin groups 1..6, then relinks its creator.
         for other in deletion_notification_order(&self.battle.characters, id) {
-            // Group 1, control: ComThink (may draw Random) and its Sefaid
-            // navigator; the formation control's navigator callback.
+            // Notify the battle AI and its navigator, then the formation
+            // navigator. The AI callback can consume a random value.
             // Effect retirement needs this even without an RNG owner.
             let stream = deletion_stream(&mut random, &mut interpreter);
             self.battle_ai_character_deleted_for(assets, other, id, stream)?;

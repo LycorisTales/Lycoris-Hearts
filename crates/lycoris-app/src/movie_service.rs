@@ -1374,7 +1374,7 @@ fn run_source(
     // The first chunk (offset 0) tells the disc's encrypted movie from a
     // plain program stream a mod supplies, which is demuxed as is.
     let mut movie_stream: Option<MovieStream> = None;
-    let mut demux = PssDemuxer::retail();
+    let mut demux = PssDemuxer::default();
     let mut audio = MovieAudioDecoder::new(epoch, seek_target, audio_sender)?;
     let mut pictures = PictureStartCounter::default();
     let mut offset = 0_u64;
@@ -1985,9 +1985,8 @@ fn div_ceil_u128(numerator: u128, denominator: u128) -> u128 {
 
 /// The frame-header gain the movie SAC decoder runs at.
 ///
-/// `stream_header_gain(register, ramp)` is Csd `0x2c18`-`0x2c44`
-/// (`register * ramp / 128`, truncated); `PLAYBACK_RAMP_TARGET` is the `0x4ae8`
-/// target 127. See [`MOVIE_SAC_STREAM_CONTROL`].
+/// The header gain truncates `register * ramp / 128`. The ramp target is 127.
+/// See [`MOVIE_SAC_STREAM_CONTROL`].
 fn movie_sac_gain() -> i16 {
     lycoris_engine::bgm_control::stream_header_gain(
         MOVIE_SAC_STREAM_CONTROL,

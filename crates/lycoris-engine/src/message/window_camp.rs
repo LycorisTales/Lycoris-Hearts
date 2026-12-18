@@ -4094,18 +4094,6 @@ impl CampStyleWindow {
     }
 }
 
-pub const MAP_NAME_RUN: u32 = 0x003C_52C0;
-
-pub const MAP_NAME_SEND_MESSAGE: u32 = 0x003C_54A0;
-
-pub const MAP_NAME_SHOW: u32 = 0x003C_53A0;
-
-pub const MAP_NAME_HIDE: u32 = 0x003C_5350;
-
-pub const MAP_NAME_PROCESS_NUMBER: u32 = 0x003C_52A0;
-
-pub const MAP_NAME_TABLE: u32 = 0x003F_7560;
-
 pub const MAP_NAME_MAX_MAP: u32 = 1000;
 
 pub const MAP_NAME_DEFAULT_X: i16 = -300;

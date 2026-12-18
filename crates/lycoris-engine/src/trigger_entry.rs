@@ -336,15 +336,15 @@ pub fn authored_preview_pose(
             })
         })
         .max_by_key(|gate| gate.block.map(|(_, stop)| stop))?;
-    let (_, retail_start) = preview_gate.block?;
+    let (_, normal_start) = preview_gate.block?;
     let script = lycoris_formats::evd::Script::parse(payload, decode_limit, marker_limit).ok()?;
     let end = script.payload().len();
-    let mut bypassed_until = retail_start;
+    let mut bypassed_until = normal_start;
     // Prove that no earlier normal-play edge jumps around the selected preview
     // gate and into or beyond the checked prefix. The gate itself is the
-    // one expected edge: flag 8000 clear lands exactly at `retail_start`.
+    // one expected edge: flag 8000 clear lands exactly at `normal_start`.
     let mut offset = lycoris_formats::evd::ENTRY_OFFSET;
-    while offset < retail_start {
+    while offset < normal_start {
         let instruction = script.instruction(offset).ok()?;
         let next = instruction.next_offset();
         if next <= offset {
@@ -367,7 +367,7 @@ pub fn authored_preview_pose(
                         usize::try_from(i64::try_from(base).ok()?.checked_add(displacement)?)
                             .ok()?;
                     if offset == preview_gate.offset {
-                        if target != retail_start {
+                        if target != normal_start {
                             return None;
                         }
                     } else {
@@ -382,7 +382,7 @@ pub fn authored_preview_pose(
         }
         offset = next;
     }
-    if offset != retail_start {
+    if offset != normal_start {
         return None;
     }
     while offset + 4 <= end {

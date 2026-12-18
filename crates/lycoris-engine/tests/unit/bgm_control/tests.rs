@@ -87,7 +87,11 @@ fn native_sound_loading_reads_room_requests_and_music_phase_not_manager_activity
         BgmPhase::AwaitPlayedPublication,
     ] {
         live.state.phase = phase;
-        assert_eq!(live.sound_loading(), Some(true), "RadiSound+68 {phase:?}");
+        assert_eq!(
+            live.sound_loading(),
+            Some(true),
+            "sound loading flag during {phase:?}"
+        );
     }
     live.state.phase = BgmPhase::Idle;
     assert_eq!(live.sound_loading(), Some(false));

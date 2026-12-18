@@ -1,10 +1,10 @@
-//! Contiguous-frame recovery policy from Csd 0x2734 and 0x2f74.
+//! Recovery policy for contiguous frames.
 //! Chunk markers, ring refills, seeking and final-sequence handling are caller-owned.
 use super::{Frame, frame_crc};
 use std::io;
 
-/// Original mode 2 retains damaged input; other inspected modes advance it.
-/// Choose from verified playback setup, not from the frame header.
+/// Playback mode 2 retains damaged input. Other supported modes advance it.
+/// The playback setup determines this policy independently of the frame header.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub enum DamagedInput {
     Retain,

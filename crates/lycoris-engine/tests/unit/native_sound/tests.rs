@@ -118,7 +118,7 @@ fn readydata_bank_waits_for_idle_and_exact_source_completion_without_an_ee_timer
 }
 
 #[test]
-fn radi_sound_reset_reopens_play_and_requests_room_zero_without_recreating_manager() {
+fn sound_reset_reopens_play_and_requests_room_zero_without_recreating_manager() {
     let mut state = NativeSoundControl::new(profile());
     let admin = started(&mut state, 0x1000_0001, 16);
     state.room = 3;
@@ -134,12 +134,12 @@ fn radi_sound_reset_reopens_play_and_requests_room_zero_without_recreating_manag
     let mut expected = state.clone();
     expected.pending_room = 0;
     expected.play_gate = 0;
-    state.reset_radi_sound();
+    state.reset_sound_requests();
     assert_eq!(state, expected);
     assert!(state.rows.iter().flatten().any(|row| row.admin == admin));
     assert!(state.play(play(2), 0, false, 0, 0).unwrap().0);
 
-    // The reset is a RadiSound request, not immediate hardware reinitialization.
+    // Reset queues a request for the sound manager.
     // A busy manager defers it, and the reset it runs once idle uses room0.
     let mut task = 3;
     assert!(
@@ -216,7 +216,7 @@ fn disc_profile_folds_the_constant_module_witnesses() {
         .flatten()
         .flat_map(|field| field.to_le_bytes())
         .collect();
-    let profile = NativeSoundProfile::retail(&table).unwrap();
+    let profile = NativeSoundProfile::from_room_table(&table).unwrap();
     assert_eq!(profile.rooms[7].distance_curve, [50, 126, 1, 10000]);
 }
 

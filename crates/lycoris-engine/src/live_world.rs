@@ -144,7 +144,7 @@ pub const DEBUG_PROFILE: BuildProfile = BuildProfile {
 
 /// Release-build memory is identified by its build signature, but its global
 /// layout is unsupported for reference-memory decoding.
-pub const RETAIL_PROFILE: BuildProfile = BuildProfile {
+pub const USA_PROFILE: BuildProfile = BuildProfile {
     name: "usa",
     probe_address: 0x001B_5330,
     probe_words: [
@@ -168,7 +168,7 @@ pub const RETAIL_PROFILE: BuildProfile = BuildProfile {
     globals: None,
 };
 
-pub const PROFILES: [&BuildProfile; 2] = [&DEBUG_PROFILE, &RETAIL_PROFILE];
+pub const PROFILES: [&BuildProfile; 2] = [&DEBUG_PROFILE, &USA_PROFILE];
 
 /// One build profile's score against the dump.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -232,7 +232,7 @@ pub fn identify_build(image: &EeImage<'_>) -> io::Result<(&'static BuildProfile,
         [only] => Ok((**only, evidence)),
         [] => Err(invalid(
             "no build signature matched this EE memory; the dump is neither the \
-             May 2005 debug build nor the retail USA build",
+             May 2005 debug build nor the USA release build",
         )),
         many => Err(invalid(format!(
             "{} build signatures matched the same dump, which cannot be true",

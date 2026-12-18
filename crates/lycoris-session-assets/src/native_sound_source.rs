@@ -15,7 +15,7 @@ pub(super) fn cold_work(
     use lycoris_engine::native_sound::{
         NativeSoundBankAdmission, NativeSoundProfile, NativeSoundWork, SOUND_BANK_LIMIT,
     };
-    let profile = NativeSoundProfile::retail(room_table)?;
+    let profile = NativeSoundProfile::from_room_table(room_table)?;
     let work = lycoris_audio::native_sound::NativeSoundDriver::new(profile, lanes)?;
     let revision = source.revision()?;
     let size = source.size(DiskIndex(lycoris_formats::seqw::KEEP_SE_DISK))?;
@@ -54,8 +54,9 @@ mod tests {
     use lycoris_engine::native_sound::NativeSoundProfile;
 
     #[test]
-    fn constant_profile_matches_the_embedded_room_table_and_libsd_dsp() {
-        let profile = NativeSoundProfile::retail(&crate::embedded::BGM_ROOM_TABLE).unwrap();
+    fn embedded_room_table_builds_a_sound_driver() {
+        let profile =
+            NativeSoundProfile::from_room_table(&crate::embedded::BGM_ROOM_TABLE).unwrap();
         assert!(lycoris_audio::native_sound::NativeSoundDriver::new(profile, [false; 3]).is_ok());
     }
 }

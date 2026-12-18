@@ -46,7 +46,7 @@ const IPIO2: [i32; 198] = [
 /// The word `__ieee754_rem_pio2f` compares against for quotient n (a load
 /// one word before `npio2_hw` plus 4n): `npio2_hw[n - 1]` for n >= 1, and for
 /// n = 0 the last `two_over_pi` word 0x6B, which no masked argument equals.
-const NPIO2_HW_FROM_14DA44: [u32; 32] = [
+const NPIO2_HW_BY_QUOTIENT: [u32; 32] = [
     0x0000_006B,
     0x3FC9_0F00,
     0x4049_0F00,
@@ -414,7 +414,7 @@ fn rem_pio2f(x: f32) -> (i32, f32, f32) {
         let mut r = ee::sub(t, ee::mul(fn_, PIO2_1));
         let mut w = ee::mul(fn_, PIO2_1T);
         let mut y0 = ee::sub(r, w);
-        let quick = n < 32 && (ix as u32 & 0xffff_ff00) != NPIO2_HW_FROM_14DA44[n as usize];
+        let quick = n < 32 && (ix as u32 & 0xffff_ff00) != NPIO2_HW_BY_QUOTIENT[n as usize];
         if !quick {
             let j = ix >> 23;
             let exponent = |value: f32| ((value.to_bits() >> 23) & 0xff) as i32;

@@ -4,7 +4,7 @@ use crate::commands::DecodedCommand;
 use std::io;
 
 // ---------------------------------------------------------------------------
-// Constants, each with the instruction that carries it
+// Camera constants
 // ---------------------------------------------------------------------------
 
 pub const SYNC_COUNT: f32 = 1.0;
@@ -32,9 +32,6 @@ pub const VIBRATION_PERIOD_HALF: f32 = f32::from_bits(0x4049_0fdb);
 pub const VIBRATION_NOISE_MULTIPLIER: u32 = 1_664_525;
 
 pub const VIBRATION_NOISE_INCREMENT: u32 = 0x3c6e_f35f;
-
-/// The fast random seed's start, shared with particles and facial animation.
-pub const VIBRATION_NOISE_STATE: u32 = 0x0037_ede0;
 
 /// A row-major 4x4, `row · (x, y, z, 1)` — the same shape as
 /// `lycoris_assets::skin::MatrixRows`, which this crate cannot name.
@@ -1911,8 +1908,6 @@ pub enum DisplayMode {
     FourThree,
     SixteenNine,
 }
-
-pub const CONFIG_BLOCK_POINTER: u32 = 0x003B_2664;
 
 pub const WIDESCREEN_CONFIG_BIT: u8 = 0x02;
 

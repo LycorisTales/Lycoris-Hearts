@@ -8,7 +8,6 @@ pub const TITLE_SCRIPT: u16 = 256;
 /// Compatibility name; this is a map-local script selector.
 pub const TITLE_EVENT: u16 = TITLE_SCRIPT;
 pub const TITLE_ENTRY: u16 = 0;
-pub const LOGO_TEXTURE_ADDRESS_USA: u32 = 0x0039_0580;
 pub const LOGO_TEXTURE_BYTES: usize = 0x0e54;
 pub const LOGO_SPRITE_SIZE: [u16; 2] = [398, 62];
 pub const LOGO_HOLD_FRAMES: u16 = 120;

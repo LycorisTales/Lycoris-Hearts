@@ -1,4 +1,4 @@
-//! Original Pass3 static input tables; full history orchestration is separate.
+//! SAC synthesis tables and single-channel history processing.
 use std::io;
 
 /// Backend must retain each lane's MAC sign from the four final MADD calls
@@ -31,10 +31,10 @@ impl Default for History {
     }
 }
 
-/// Execute Pass3 stored results using the original 32-iteration ring layout.
-/// `gain` is the prepared vector stored at VU address zero; `entry_vf2` is the
-/// incoming raw register before the first MULx. Setup/pipeline verification is
-/// caller-owned. History input stays unchanged if any arithmetic operation fails.
+/// Process 32 groups through the history ring with the prepared `gain` vector.
+/// The caller verifies the pipeline state and supplies `entry_vf2` as raw bits
+/// before the first multiplication by zero. The input history stays unchanged
+/// if any arithmetic operation fails.
 pub fn process(
     input: &[[u32; 4]; 256],
     history: &[[u32; 4]; 256],
@@ -80,7 +80,7 @@ pub struct Tables {
 }
 
 impl Tables {
-    /// Parse the original 2,208-byte static reference before MSCAL patching.
+    /// Parse the 2,208-byte static reference before MSCAL patching.
     /// Preserves raw bits and checks all upload destinations and the FLUSH tail.
     pub fn from_static_reference(bytes: &[u8]) -> io::Result<Self> {
         if bytes.len() != 2208 {

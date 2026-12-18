@@ -3,20 +3,6 @@ use crate::fade::ColorFade;
 use lycoris_core::Severity;
 use std::io;
 
-pub const STATE_ARMS: [u32; 11] = [
-    0x0028_7848,
-    0x0028_7078,
-    0x0028_7138,
-    0x0028_7178,
-    0x0028_72B8,
-    0x0028_7560,
-    0x0028_75B0,
-    0x0028_7668,
-    0x0028_76C0,
-    0x0028_7758,
-    0x0028_77F8,
-];
-
 pub const MAP_SCRIPT_MODE: u8 = 3;
 pub const MAP_SCRIPT_NUMBER: u32 = 0;
 /// The mode-3 script a fade-out map change stops when it starts the fade.
@@ -405,7 +391,6 @@ pub(crate) fn process_with_scripts(
             return Ok(());
         };
         let state = transition.state;
-        let arm = STATE_ARMS.get(usize::from(state)).copied().unwrap_or(0);
         match state {
             0 => return Ok(()),
             1 => {
@@ -425,9 +410,7 @@ pub(crate) fn process_with_scripts(
                     }
                     world.note_once(
                         "session.map.change_stop_se",
-                        format!(
-                            "change map process state 1 (arm {arm:#010x}) calls stop type se(4, 45) and (3, 45) and stops a running mode-3 script 298; this session publishes the two stops as SeStop requests and the fade is applied"
-                        ),
+                        "Map change state 1 applies the fade, sends two sound stops and stops script 298 if running.".to_owned(),
                         Some(0x44),
                     );
                     // Then the first running mode-3 script 298, of any
@@ -467,7 +450,7 @@ pub(crate) fn process_with_scripts(
                     sound.set_sound_play_gate(1);
                 } else {
                     world.note_once("session.map.sound_gate_unowned",
-                        format!("change map state 3 (arm {arm:#010x}) requires the sound play gate; the sound owner is unavailable"), Some(0x44));
+                        "Map change state 3 requires the sound play gate, but the sound owner is unavailable.".to_owned(), Some(0x44));
                 }
                 if transition.flags & 2 != 0 {
                     // Deletion callbacks can detach a later child or retire other slots.
@@ -619,9 +602,7 @@ pub(crate) fn process_with_scripts(
                 }
                 world.note_once(
                     "session.map.attach_data_unowned",
-                    format!(
-                        "change map process state 6 (arm {arm:#010x}) calls attach data main and delete data for the slot it swapped; this session owns the slot record and no scene, so the attach is recorded and only the record moves"
-                    ),
+                    "Map change state 6 updates the swapped slot record without attaching scene data.".to_owned(),
                     Some(0x44),
                 );
 
@@ -681,7 +662,7 @@ pub(crate) fn process_with_scripts(
                     Severity::Error,
                     "session.map.change_state_invalid",
                     format!(
-                        "change map process reached state {other}, outside the eleven-entry table `sltiu at, v1, 0x0B` bounds at debug; the change is abandoned rather than held for ever"
+                        "Map change stopped at invalid state {other}. Expected a state from 0 to 10."
                     ),
                     Some(0x44),
                 );
@@ -697,8 +678,7 @@ fn fade_working(world: &World) -> u8 {
     world.fade.get(0).map_or(0, ColorFade::working) & 3
 }
 
-/// The state byte's increment, `(byte & ~0x3F) | ((byte + 1) & 0x3F)` — the
-/// same three instructions at every arm's tail.
+/// Advance the six-bit map transition state.
 fn advance(world: &mut World) {
     if let Some(transition) = world.map.transition.as_mut() {
         transition.state = (transition.state + 1) & 0x3f;

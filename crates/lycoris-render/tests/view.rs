@@ -633,28 +633,30 @@ fn a_canvas_widens_the_window_at_the_game_focal_length() -> io::Result<()> {
     use lycoris_render::view::CanvasExtent;
     let state = recorded_state(0);
     let world = hand_built_world();
-    let retail = GameCamera::new(&state, ScreenPlacement::default(), &world)?;
-    let wide = retail.with_canvas(CanvasExtent { x: 2.0, y: 1.0 });
-    assert_eq!(wide.screen_scales(), retail.screen_scales());
-    assert_eq!(wide.near(), retail.near());
-    assert_eq!(wide.window(), retail.window());
-    assert_eq!(wide.screen_matrix()?, retail.screen_matrix()?);
-    let [x0, _, x1, _] = retail.window();
+    let base_camera = GameCamera::new(&state, ScreenPlacement::default(), &world)?;
+    let wide = base_camera.with_canvas(CanvasExtent { x: 2.0, y: 1.0 });
+    assert_eq!(wide.screen_scales(), base_camera.screen_scales());
+    assert_eq!(wide.near(), base_camera.near());
+    assert_eq!(wide.window(), base_camera.window());
+    assert_eq!(wide.screen_matrix()?, base_camera.screen_matrix()?);
+    let [x0, _, x1, _] = base_camera.window();
     let [cx0, _, cx1, _] = wide.canvas();
     assert!(((cx1 - cx0) - 2.0 * (x1 - x0)).abs() < 1e-3);
     // NDC x halves: the same point lands half as far from the centre.
-    let (narrow, broad) = (retail.window_projection()?, wide.window_projection()?);
+    let (narrow, broad) = (base_camera.window_projection()?, wide.window_projection()?);
     assert!((broad[0][0] * 2.0 - narrow[0][0]).abs() < 1e-6);
     // No canvas: the planes are the base ones bit for bit.
     assert_eq!(
         format!(
             "{:?}",
-            retail.with_canvas(CanvasExtent::NONE).frustum_planes()?
+            base_camera
+                .with_canvas(CanvasExtent::NONE)
+                .frustum_planes()?
         ),
-        format!("{:?}", retail.frustum_planes()?)
+        format!("{:?}", base_camera.frustum_planes()?)
     );
     // The side planes open outward; the near plane does not move.
-    let (narrow_planes, broad_planes) = (retail.frustum_planes()?, wide.frustum_planes()?);
+    let (narrow_planes, broad_planes) = (base_camera.frustum_planes()?, wide.frustum_planes()?);
     for axis in 0..3 {
         assert!((narrow_planes.normals[4][axis] - broad_planes.normals[4][axis]).abs() < 1e-5);
     }

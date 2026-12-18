@@ -1,4 +1,4 @@
-//! Immutable SEQW preparation for the Csd/Csm sound driver.
+//! Immutable SEQW preparation for the sound driver.
 //! Source access stays outside Run and physical audio callbacks. Bank bodies
 //! selected here carry their content identities into the kept sound work.
 use lycoris_audio::bank::SeBank;

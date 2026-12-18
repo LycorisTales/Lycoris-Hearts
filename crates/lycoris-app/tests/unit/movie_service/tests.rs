@@ -241,7 +241,7 @@ fn pcm_block(left: i16, right: i16) -> Vec<u8> {
 /// then two PCM audio packets.
 fn encrypted_fixture(video: &[u8]) -> io::Result<Arc<[u8]>> {
     let mut plain = program_stream_fixture(video)?;
-    encrypt_retail(&mut plain)?;
+    encrypt_fixture(&mut plain)?;
     Ok(Arc::from(plain))
 }
 
@@ -275,7 +275,7 @@ fn program_stream_fixture(video: &[u8]) -> io::Result<Vec<u8>> {
     Ok(plain)
 }
 
-fn encrypt_retail(bytes: &mut [u8]) -> io::Result<()> {
+fn encrypt_fixture(bytes: &mut [u8]) -> io::Result<()> {
     if !bytes.len().is_multiple_of(8) {
         return Err(io::Error::other("test movie is not qword aligned"));
     }

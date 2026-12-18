@@ -84,7 +84,7 @@ fn missing(message: impl Into<String>) -> io::Error {
 }
 
 impl World {
-    /// The same global RadiSound loading fields used by script mask40.
+    /// Global sound loading fields shared with script mask40.
     pub(crate) fn battle_sound_loading(&self) -> io::Result<bool> {
         super::loading::sound_loading(self)
             .ok_or_else(|| missing("battle sound loading: sound manager missing"))
@@ -526,7 +526,7 @@ impl World {
     }
 
     fn create_battle_hero_hud(&mut self) -> io::Result<()> {
-        // winFrameIn3E3930 updates manager values before allocating its HUD.
+        // Refresh meter values before allocating the HUD.
         let hero = self.battle_hero_hud_data();
         self.battle.presentation.hud_meters.update(hero);
         if self.battle.presentation.hud.is_some() {

@@ -87,7 +87,7 @@ pub trait VuAccumulator: VuArithmetic {
     fn msub(&mut self, acc: Self::Accumulator, a: u32, b: u32) -> io::Result<u32>;
 }
 
-/// Materialize the 216 interpolated vectors and 40 copies of the entry vf1.
+/// Materialize 216 interpolated vectors and 40 copies of the input vector.
 /// The raw register argument keeps numeric zeroing an explicit precondition.
 pub fn prepare_scratch(groups: &[[u32; 32]; 27], vf1: [u32; 4]) -> [[u32; 4]; 256] {
     let mut memory = [vf1; 256];
@@ -134,8 +134,8 @@ pub fn transform_groups(
     Ok(output)
 }
 
-/// Expand the 27 selector-controlled groups into the 864 scalar values written
-/// at VU data 0x000..0x0d7 before Pass1's following transform. Zero groups do not
+/// Expand the 27 selector-controlled groups into 864 scalar values
+/// for the next transform. Zero groups do not
 /// consume coefficients or perform interpolation. Preconditions from
 /// `interpolate` apply; this does not establish the arithmetic backend's fidelity.
 pub fn expand_groups(
@@ -177,9 +177,9 @@ pub fn expand_groups(
 /// Reconstruct one coefficient through SAC's VU interpolation sequence.
 ///
 /// `scale` is the already-computed product of the two table.y values; `curve`
-/// contains the current VU memory x lanes beginning at data address 0x200.
-/// This reduction requires vf1 to have been established as positive zero and
-/// MAC zero/sign classification to match the signed halfword coefficient.
+/// contains the x lanes of the interpolation table.
+/// This reduction requires a positive-zero input vector and MAC zero/sign
+/// classification matching the signed halfword coefficient.
 /// The caller must verify those preconditions for its execution backend.
 pub fn interpolate(
     coefficient: i16,
@@ -214,7 +214,7 @@ pub fn interpolate(
             && curve[index] > 0
             && curve[index] <= 0x4000_0000
         {
-            // The microprogram's LQ wraps the upper address 0x400 to scratch0.
+            // The upper load wraps to the first scratch entry.
             // In the supported finite reconstruction state, an exact zero Q
             // makes that upper value irrelevant: subtracting a positive <=2
             // endpoint from finite scratch cannot overflow host f32, and its
@@ -230,7 +230,7 @@ pub fn interpolate(
             (pair[0], pair[1])
         }
     };
-    let fraction = arithmetic.add(0, q)?; // ADDq vf4, vf1, Q
+    let fraction = arithmetic.add(0, q)?; // Add positive zero before weighting.
     let difference = arithmetic.sub(upper, lower)?;
     let weighted = arithmetic.mul(difference, fraction)?;
     let interpolated = arithmetic.add(weighted, lower)?;

@@ -3187,7 +3187,7 @@ impl CutsceneState {
             if ui
                 .toggle_value(&mut self.presenter.depth_of_field_enabled, "Depth of field")
                 .on_hover_text(
-                    "Soften out-of-focus areas using enhanced depth of field. Off disables the blur.",
+                    "Blur out-of-focus areas.",
                 )
                 .changed()
             {

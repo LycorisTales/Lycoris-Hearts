@@ -1,4 +1,4 @@
-// Enhanced depth of field: a per-pixel circle of confusion from the same
+// Depth of field: a per-pixel circle of confusion from the same
 // optics the game's filter uses (`FocusOptics`, `DofPlan`), gathered at a
 // working resolution (`WORK` full pixels per texel: 2, or 4 from 1440p) in
 // linear light and composited at full resolution.

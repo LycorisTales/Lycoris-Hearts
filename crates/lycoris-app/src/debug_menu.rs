@@ -399,7 +399,7 @@ fn processing(font: &DebugFont, out: &mut Vec<OverlayItem>, p: &DebugProcessingS
         16,
         8,
         &format!(
-            "Radiata World Time {:03}  {:02}:{:02}:{:02}:{:02}",
+            "World Time {:03}  {:02}:{:02}:{:02}:{:02}",
             p.time.day, p.time.hour, p.time.minute, p.time.second, p.time.frame
         ),
         WHITE,

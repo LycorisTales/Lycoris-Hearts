@@ -5514,7 +5514,7 @@ impl PlaybackSession {
                     while world.event_skip
                         && extra < PASSES
                         && !(0..2)
-                            .any(|counter| world.radiata_time_enable(counter, &interpreter.flags))
+                            .any(|counter| world.world_time_enabled(counter, &interpreter.flags))
                     {
                         // A character's own script waiting on its walk is
                         // not the event's wait unless an event script waits

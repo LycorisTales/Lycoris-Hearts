@@ -320,7 +320,7 @@ fn script_shot_deletion_retires_battle_shell_before_next_ai_scan_and_replay() ->
     };
 
     let (mut world, thinker, mut interpreter) = tactics_world(tactics_source(&[], &[]))?;
-    // This fixture exercises the ComThink control's release callback with the
+    // This fixture exercises the AI control's release callback with the
     // Base parameter view, without unrelated Standard status sources.
     world.battle.plugins.get_mut(&thinker).unwrap().ids[3] = 0x400;
     let item_parameters: std::sync::Arc<[u8]> =

@@ -83,7 +83,7 @@ impl WorldClock {
     }
 
     /// Config bit 28 and the counter's own bit 30/31, the last two of the
-    /// world-time gates (`World::radiata_time_enable`).
+    /// world-time gates (`World::world_time_enabled`).
     #[must_use]
     pub fn runnable(&self, index: usize) -> bool {
         self.enabled && self.running.get(index).copied().unwrap_or(false)
@@ -643,8 +643,8 @@ impl super::World {
             );
         }
         let enabled = [
-            self.radiata_time_enable(0, flags),
-            self.radiata_time_enable(1, flags),
+            self.world_time_enabled(0, flags),
+            self.world_time_enabled(1, flags),
         ];
         self.map.world_clock.advance_counters(sync, enabled);
     }
@@ -652,7 +652,7 @@ impl super::World {
     /// The world-time gate, asked for each counter by the scene's run before it
     /// advances it.
     #[must_use]
-    pub fn radiata_time_enable(&self, index: usize, flags: &crate::flags::EventFlags) -> bool {
+    pub fn world_time_enabled(&self, index: usize, flags: &crate::flags::EventFlags) -> bool {
         let application = self.application.flags_174;
         let system = self.system_parameters.app_flags_177();
         // Only counters 0 and 1.

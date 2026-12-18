@@ -145,5 +145,5 @@ pub(crate) fn field_playback_rate(
 mod tests;
 
 #[cfg(test)]
-#[path = "../tests/unit/field_control/retail_full_stick_tests.rs"]
-mod retail_full_stick_tests;
+#[path = "../tests/unit/field_control/full_stick_tests.rs"]
+mod full_stick_tests;

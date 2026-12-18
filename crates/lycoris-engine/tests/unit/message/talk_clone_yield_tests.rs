@@ -46,7 +46,7 @@ fn a_bustup_create_stops_put_text_until_the_world_has_routed_it() -> io::Result<
     assert_eq!(
         create,
         talk.events().len() - 1,
-        "nothing after the Create ran in this PutText call"
+        "the text step stopped at the Create record"
     );
     let stopped_at = talk.cursor_token_index();
     assert_eq!(

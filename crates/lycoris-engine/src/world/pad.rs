@@ -3,9 +3,6 @@ use crate::message::window::WindowInput;
 pub const HELD_ADDRESS: u32 = 0x003B_2A2C;
 
 pub const EDGE_ADDRESS: u32 = 0x003B_2A52;
-/// The address of the logical-button table.
-pub const BUTTON_TABLE_ADDRESS: u32 = 0x0037_EA90;
-
 pub const BUTTON_CONFIG_FLAG_A: u32 = 891;
 
 pub const BUTTON_CONFIG_FLAG_B: u32 = 892;

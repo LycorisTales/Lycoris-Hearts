@@ -5,22 +5,7 @@ use lycoris_formats::{
 use std::collections::BTreeMap;
 use std::io;
 
-pub const COMMAND_10_DEBUG: u32 = 0x002e_aeb0;
-/// The same command in the USA executable, identical but for its global base
-/// and its call target.
-pub const COMMAND_10_USA: u32 = 0x002c_cfe0;
-
-pub const GET_FLAG_DEBUG: u32 = 0x0028_c860;
-
-pub const GET_FLAG_USA: u32 = 0x0027_6fc0;
-
-pub const SET_FLAG_DEBUG: u32 = 0x0028_c8a0;
-
-pub const SET_FLAG_USA: u32 = 0x0027_7000;
-
 pub const FLAG_LIMIT: u32 = 0x2000;
-
-pub const COMMAND_0A_DEBUG: u32 = 0x002e_b390;
 
 pub const GAME_MODE_CHANGED_FLAG: u32 = 99;
 

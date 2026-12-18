@@ -363,7 +363,7 @@ pub const CAMP_FRAME_TEXTURE_SLOT: u16 = 14;
 /// [`ICON_TEXTURE_MEMBER`], SLZ-decoded to its `FIS`.
 pub fn read_icon_page(source: &dyn AssetSource) -> io::Result<paf::TexturePageImage> {
     let slot = paf::texture_index_slot(ICON_TEXTURE_INDEX)
-        .ok_or_else(|| invalid("2-D texture index 0 is outside GetTextureFileDatas' table"))?;
+        .ok_or_else(|| invalid("2-D texture index 0 is outside the texture file table"))?;
     let disk = paf::texture_disc_file(ICON_TEXTURE_INDEX)
         .ok_or_else(|| invalid("2-D texture index 0 has no disc file"))?;
     let bytes = read_indexed_span(source, slot, disk, ICON_TEXTURE_MEMBER)?;

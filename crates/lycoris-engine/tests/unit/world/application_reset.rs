@@ -96,7 +96,7 @@ fn reset_preserves_cpp_stores_rng_people_and_absolute_tick() -> io::Result<()> {
     );
     assert!(
         world.audio.pending_map_bank.is_none(),
-        "Reset releases RadiSound DC/D8"
+        "Reset releases the pending map sound bank"
     );
     assert!(
         world.audio.prepared_map_bank.is_none(),

@@ -1,4 +1,4 @@
-# Built-in MPEG-2 decoder output for the retail FMVs (`lycoris mpeg2-verify`).
+# Built-in MPEG-2 decoder output for the disc FMVs (`lycoris mpeg2-verify`).
 # FNV-1a 64 over each picture's yuv420p bytes as little-endian words, chained
 # over 64 display-order pictures per row: `<movie> <first picture> <hash>`.
 # Hashes only, no game content. Recorded after the decoder matched an

@@ -1,4 +1,4 @@
-//! The Csd/Csm sound service and its two SPU2 cores.
+//! The sound service and its two SPU2 cores.
 //!
 //! EE management, sound handles, and synthesized PCM share the existing IOP
 //! credits. Reverb DMA advances in IOP cycles while the frame thread waits;
@@ -674,8 +674,8 @@ impl SoundLane {
             word(*handle as u32);
             crate::voice::fold_usize(word, *slot);
         }
-        // Pending events have already changed Synth but wait for Csm's real KON
-        // write. Their full register values are required to restore that cut.
+        // Pending events have changed Synth but still await the KON write.
+        // Restoring that point requires their full register values.
         word(self.pending_events.len() as u32);
         for event in &self.pending_events {
             fold_event(*event, word);
@@ -962,8 +962,8 @@ impl NativeSoundDriver {
                 self.room_state = 0;
             }
             self.drain_deferred_plays(receipts)?;
-            // Csm6 runs before the first Csm7 semaphore wait even on the wake
-            // which launches async clearing. Preserve that EVOL countdown.
+            // Advance the EVOL countdown before the first semaphore wait,
+            // even on the wake that starts asynchronous clearing.
             for core in 0..2 {
                 if self.dirty[core] != 0 {
                     self.dirty[core] -= 1;
@@ -1471,8 +1471,8 @@ impl NativeSoundWork for NativeSoundDriver {
             }
             next.pending_map_bank = Some(admission.clone());
         } else if admission.is_absent() {
-            // No body to upload: only the primary lane decides whether a Play
-            // reaches Csd, so the mark is held there alone.
+            // Only the primary lane decides whether to submit a Play request,
+            // so it alone tracks the missing bank.
             next.primary.mark_absent(admission.slot, admission.alias)?;
         } else {
             next.primary.bind(admission, None, &next.deferred_plays)?;

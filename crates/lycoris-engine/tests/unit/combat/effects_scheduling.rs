@@ -156,10 +156,13 @@ fn formation_member_skip_still_replace_aborts_the_existing_type() -> io::Result<
         &mut random,
     )?;
     assert!(!manager.contains(s.identity, 0x3d, 0xfff));
-    assert!(output.commands.iter().map(operation).any(|command| matches!(
-        command,
-        EffectCommand::BuffFinished { id: 0x903d, .. }
-    )));
+    assert!(
+        output
+            .commands
+            .iter()
+            .map(operation)
+            .any(|command| matches!(command, EffectCommand::BuffFinished { id: 0x903d, .. }))
+    );
     assert_eq!(output.result_flags[0] & 2, 0);
     Ok(())
 }
@@ -205,7 +208,7 @@ fn ailment_btlstart_rearms_timer_and_threshold_but_keeps_struggle() -> io::Resul
     assert_eq!(
         ailments,
         [(3, 1850.0, 40.0, 90.0), (7, f32::MAX, 40.0, 60.0)],
-        "table372FA0 duration from the new clock; FLT_MAX stays permanent"
+        "ailment durations use the new clock and FLT_MAX stays permanent"
     );
     Ok(())
 }

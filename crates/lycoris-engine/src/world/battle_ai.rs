@@ -229,11 +229,11 @@ impl World {
             .battle
             .plugins
             .get_mut(&id)
-            .ok_or_else(|| invalid("ComThink plugin is absent"))?;
+            .ok_or_else(|| invalid("battle AI plugin is absent"))?;
         let mut engine = plugin
             .ai
             .take()
-            .ok_or_else(|| invalid("ComThink engine is absent"))?;
+            .ok_or_else(|| invalid("battle AI engine is absent"))?;
         plugin.ai_aux.engine_lent = true;
         if std::mem::take(&mut plugin.ai_aux.tactics_received_pending) {
             engine.tactics_received();
@@ -305,10 +305,9 @@ impl World {
         let runtime = if let Some(interpreter) = interpreter {
             BattleAiRuntime::Full(interpreter)
         } else {
-            BattleAiRuntime::Deletion(
-                random
-                    .ok_or_else(|| invalid("ComThink FunctionHalt has no shared execution RNG"))?,
-            )
+            BattleAiRuntime::Deletion(random.ok_or_else(|| {
+                invalid("battle AI deletion callback has no shared execution RNG")
+            })?)
         };
         let mut host = BattleAiHost::with_runtime(self, assets, runtime)?;
         let mut engine = host.world.battle_ai_take(id)?;
@@ -383,17 +382,17 @@ impl World {
             let number = u16::try_from(
                 self.battle
                     .character(id)
-                    .ok_or_else(|| invalid("ComThink character was deleted"))?
+                    .ok_or_else(|| invalid("battle AI character was deleted"))?
                     .order
                     .character,
             )
-            .map_err(|_| invalid("ComThink character exceeds native number"))?;
+            .map_err(|_| invalid("battle AI character exceeds native number"))?;
             // The loader is still reading this character's algorithm.
             if !self.battle_algorithms_prepared(number) {
                 return Ok(());
             }
             let requested = plugin.ai_aux.algorithm.unwrap_or(0);
-            // _LoadStart3A18F0 retries file1 only when file0 has no loader.
+            // Use file 1 only when file 0 has no loader.
             // Explicit scripts (e.g. tutorial file2) never run that selector.
             let file = if requested == 0 && !self.battle.algorithms.contains_key(&(number, 0)) {
                 1
@@ -405,7 +404,7 @@ impl World {
                     .battle
                     .plugins
                     .get_mut(&id)
-                    .ok_or_else(|| invalid("ComThink actor absent"))?;
+                    .ok_or_else(|| invalid("battle AI actor absent"))?;
                 plugin.ai = None;
                 plugin.ai_aux.stage = 4;
                 return Ok(());
@@ -413,13 +412,13 @@ impl World {
             let actor = handle(
                 self.battle
                     .character(id)
-                    .ok_or_else(|| invalid("ComThink character was deleted"))?,
+                    .ok_or_else(|| invalid("battle AI character was deleted"))?,
             );
             let plugin = self
                 .battle
                 .plugins
                 .get_mut(&id)
-                .ok_or_else(|| invalid("ComThink control plugin was deleted"))?;
+                .ok_or_else(|| invalid("battle AI control plugin was deleted"))?;
             plugin.ai_aux.algorithm = Some(file);
             plugin.ai = Some(ComThinkEngine::new(source, actor));
             if file == 0 {
@@ -449,7 +448,7 @@ impl World {
                 self.battle
                     .plugins
                     .get_mut(&id)
-                    .ok_or_else(|| invalid("ComThink control plugin was deleted"))?
+                    .ok_or_else(|| invalid("battle AI control plugin was deleted"))?
                     .ai_aux
                     .stage = 2;
             }
@@ -461,12 +460,12 @@ impl World {
         let character = self
             .battle
             .character(id)
-            .ok_or_else(|| invalid("ComThink character was deleted"))?;
+            .ok_or_else(|| invalid("battle AI character was deleted"))?;
         let plugin = self
             .battle
             .plugins
             .get(&id)
-            .ok_or_else(|| invalid("ComThink control plugin was deleted"))?;
+            .ok_or_else(|| invalid("battle AI control plugin was deleted"))?;
         if plugin.modes[0] == 1 || plugin.ai_aux.mode == 1 || !character.live() {
             return Ok(());
         }
@@ -507,7 +506,7 @@ impl World {
                 .battle
                 .plugins
                 .get(&id)
-                .ok_or_else(|| invalid("ComThink control plugin was deleted"))?
+                .ok_or_else(|| invalid("battle AI control plugin was deleted"))?
                 .ai_aux
                 .navigator
                 .is_some()
@@ -518,7 +517,7 @@ impl World {
                 .battle
                 .plugins
                 .get_mut(&id)
-                .ok_or_else(|| invalid("ComThink control plugin was deleted"))?;
+                .ok_or_else(|| invalid("battle AI control plugin was deleted"))?;
             plugin.ai = None;
             plugin.ai_aux.navigator = None;
         }
@@ -1146,7 +1145,7 @@ impl ComThinkHost for BattleAiHost<'_> {
                 .runtime
                 .as_ref()
                 .map_or(0, |runtime| runtime.settings().script),
-            radiata_clock: self.world.map.world_clock.current() as u32,
+            world_clock: self.world.map.world_clock.current() as u32,
             map: self.world.map.slots.slots()[0]
                 .resource
                 .map_or(0, |resource| resource.map as u16),

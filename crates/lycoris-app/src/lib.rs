@@ -41,7 +41,7 @@ pub mod debug_menu;
 pub mod debug_text_draw;
 pub mod display_alpha;
 pub mod dissolve_pass;
-pub mod dof_enhanced;
+pub mod dof;
 pub mod dof_pass;
 pub mod dxc_override;
 pub mod effects_report;

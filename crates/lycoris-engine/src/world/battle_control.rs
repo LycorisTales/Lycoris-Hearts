@@ -97,7 +97,7 @@ impl MovementQuery for BattleMovementQuery {
 
 impl World {
     /// The halt function belongs to the selected control object. Pad masks replace
-    /// signal slots; ComThink and Formation turn mask&3F into a signal bit.
+    /// signal slots. AI and formation controls use the low six bits as the bit index.
     #[expect(
         clippy::too_many_arguments,
         reason = "Selected cached control and actual interpreter/shared RNG remain explicit"
@@ -218,7 +218,7 @@ impl World {
     }
 
     /// The attacker's active control receives the attack-hit notification.
-    /// Only Pad and ComThink act on it.
+    /// Only player and AI controls act on it.
     pub(crate) fn battle_control_hit_feedback(&mut self, id: ActorId) -> io::Result<()> {
         let Some(plugin) = self.battle.plugins.get_mut(&id) else {
             return Ok(());

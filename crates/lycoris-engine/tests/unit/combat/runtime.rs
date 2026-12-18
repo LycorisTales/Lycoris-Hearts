@@ -690,7 +690,7 @@ fn loading_holds_comthink_until_the_authored_intro_releases_battle_start() {
         assert_eq!(runtime.phase(), BattlePhase::BattleStart);
         // BattleMain's cursor/conversation/flash managers run around every
         // state call. Either intro bit must still prevent all start effects,
-        // including ComThink mode0 activation and finish-check release.
+        // including AI activation in mode 0 and finish-check release.
         assert_eq!(
             held.effects,
             vec![

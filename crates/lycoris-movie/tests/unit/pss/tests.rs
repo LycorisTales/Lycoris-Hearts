@@ -55,7 +55,7 @@ fn fixture() -> Vec<u8> {
 #[test]
 fn incremental_demux_retains_timing_and_sequence_metadata() -> Result<(), DemuxError> {
     let source = fixture();
-    let mut demux = PssDemuxer::retail();
+    let mut demux = PssDemuxer::default();
     let mut events = Vec::new();
     let split_pattern = [1_usize, 2, 7, 3, 31, 5, 409];
     let mut offset = 0;
@@ -99,7 +99,7 @@ fn incremental_demux_retains_timing_and_sequence_metadata() -> Result<(), DemuxE
 
 #[test]
 fn every_private_pes_loses_its_own_typed_selector() -> Result<(), DemuxError> {
-    let mut demux = PssDemuxer::retail();
+    let mut demux = PssDemuxer::default();
     let events = demux.push(&fixture())?;
     let audio: Vec<_> = events
         .iter()
@@ -118,7 +118,7 @@ fn every_private_pes_loses_its_own_typed_selector() -> Result<(), DemuxError> {
 #[test]
 fn program_end_requires_a_complete_aligned_sector() -> Result<(), DemuxError> {
     let source = fixture();
-    let mut demux = PssDemuxer::retail();
+    let mut demux = PssDemuxer::default();
     let events = demux.push(&source[..SECTOR_BYTES + 4])?;
     assert!(!demux.has_program_end());
     assert!(
@@ -150,7 +150,7 @@ fn malformed_and_oversized_packets_are_rejected() {
         Err(DemuxError::PacketLimit { .. })
     ));
 
-    let mut demux = PssDemuxer::retail();
+    let mut demux = PssDemuxer::default();
     let unknown = pes(0xBD, 0, None, &[0xFF, 0x90, 0, 2]);
     assert!(matches!(
         demux.push(&unknown),

@@ -231,7 +231,7 @@ pub enum BattleEffect {
     ActivatePlugin {
         character: BattleId,
         number: u16,
-        /// Activation argument: loading ComThink uses 1; battle start uses 0.
+        /// The AI activation argument is 1 during loading and 0 at battle start.
         mode: u32,
     },
     SetLeader(BattleId),
@@ -2524,7 +2524,7 @@ fn activate(
         emit(
             host,
             out,
-            // Loading the party and the extra loads pass 1 for ComThink.
+            // Party and additional actor loads activate the battle AI with 1.
             // Its process loads normally but holds AI until the
             // battle-start state reactivates the same object with 0.
             BattleEffect::ActivatePlugin {

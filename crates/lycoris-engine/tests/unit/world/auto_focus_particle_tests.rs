@@ -85,7 +85,7 @@ fn a_depth_writing_particle_in_front_is_hit_and_a_masked_one_is_not() {
         surface
     };
     let behind = request_depth(&projection, DRAW, 1, std::slice::from_ref(&wall)).unwrap();
-    // Blend index 0 and no element: VU 0x0F.y | VU 0x61.w is 0 (ZMSK 0).
+    // With no element, no extended transparency and blend index 0, depth writes remain enabled.
     let writes = !depth_write_masked(None, false, 0);
     assert!(writes);
     let near = request_depth(

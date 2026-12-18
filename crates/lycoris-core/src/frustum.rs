@@ -212,7 +212,7 @@ impl FrustumPlanes {
     }
 }
 
-/// Geometric result of VU slots16C/191, before object flags/list publication.
+/// Sphere classification before updating object flags or publishing the list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SphereFrustumClass {
     Outside,
@@ -245,7 +245,7 @@ pub fn classify_sphere_distances(
     if outer.into_iter().any(f32::is_sign_negative) {
         return Ok(SphereFrustumClass::Outside);
     }
-    // vi3 observes the current sign of the last Y/Z subtraction in slot16C.
+    // Check the near and far planes for intersections before the side planes.
     let near_far = [distances[4] - radius, distances[5] - radius];
     if !near_far.into_iter().all(f32::is_finite) {
         return Err(invalid());

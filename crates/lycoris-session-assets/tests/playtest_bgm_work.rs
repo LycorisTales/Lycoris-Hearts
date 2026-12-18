@@ -168,7 +168,10 @@ fn playtest_bgm_thirteen_actual_returns_match_shared_reconstruction_and_cold_sta
             prepared.receipt, reconstructed.receipt, returned.receipt
         );
     }
-    assert_eq!(state.ring_read, 0x800, "fresh Csd2148/2198 passes BASE+800");
+    assert_eq!(
+        state.ring_read, 0x800,
+        "the first read advances by one input block"
+    );
     cold_same(
         &six.work,
         &fresh.work,

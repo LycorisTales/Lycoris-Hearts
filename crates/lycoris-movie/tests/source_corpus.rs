@@ -43,7 +43,7 @@ fn scans_every_available_movie_in_bounded_chunks() -> Result<(), Box<dyn Error>>
             continue;
         }
         let mut decryptor = MovieDecryptor::new(MOVIE_CIPHER_KEY, 0)?;
-        let mut demuxer = PssDemuxer::retail();
+        let mut demuxer = PssDemuxer::default();
         let mut decrypted = Vec::with_capacity(usize::try_from(READ_BYTES)?);
         let mut source_offset = 0;
         let mut video_packets = 0_u64;

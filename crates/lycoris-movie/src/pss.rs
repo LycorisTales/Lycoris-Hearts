@@ -272,6 +272,12 @@ pub struct PssDemuxer {
     sequence: SequenceScanner,
 }
 
+impl Default for PssDemuxer {
+    fn default() -> Self {
+        Self::new(DemuxLimits::default())
+    }
+}
+
 impl PssDemuxer {
     pub fn new(limits: DemuxLimits) -> Self {
         Self {
@@ -283,8 +289,10 @@ impl PssDemuxer {
         }
     }
 
+    /// Compatibility entry point for existing CLI callers.
+    #[doc(hidden)]
     pub fn retail() -> Self {
-        Self::new(DemuxLimits::default())
+        Self::default()
     }
 
     pub const fn has_program_end(&self) -> bool {

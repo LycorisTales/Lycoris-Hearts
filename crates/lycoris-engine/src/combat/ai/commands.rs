@@ -11,7 +11,7 @@ const ACTION_CLASSES: [i32; 22] = [
 
 /// Every command-table entry is deliberately enumerated. The F000 debug
 /// entries and unknown table indices are faults, never Nop aliases.
-pub const RETAIL_OPCODES: [u16; 88] = [
+pub const SUPPORTED_OPCODES: [u16; 88] = [
     0x0000, 0x0001, 0x0002, 0x0003, 0x0004, 0x0005, 0x0006, 0x0007, 0x0008, 0x0009, 0x000a, 0x000b,
     0x000c, 0x000d, 0x000e, 0x000f, 0x0010, 0x0011, 0x0012, 0x0013, 0x0014, 0x0015, 0x0016, 0x1000,
     0x1001, 0x1002, 0x1003, 0x1004, 0x1005, 0x1006, 0x1007, 0x1008, 0x1009, 0x100a, 0x100b, 0x2000,
@@ -22,7 +22,7 @@ pub const RETAIL_OPCODES: [u16; 88] = [
     0x3003, 0xe000, 0xe001, 0xe002,
 ];
 
-pub fn retail_operand_count(opcode: u16) -> Option<u8> {
+pub fn operand_count(opcode: u16) -> Option<u8> {
     Some(match opcode {
         0x0000..=0x0002
         | 0x0009..=0x000c
@@ -110,7 +110,7 @@ impl ComThinkEngine {
             .as_float();
         if !value.is_finite() {
             return Err(AiFault::bare(AiFaultKind::Host(
-                "non-finite ComThink numeric operand".into(),
+                "non-finite battle AI operand".into(),
             )));
         }
         Ok(value)
@@ -166,7 +166,7 @@ impl ComThinkEngine {
         execution: &mut Execution,
     ) -> AiResult<CommandFlow> {
         let opcode = command.opcode;
-        let expected = retail_operand_count(opcode)
+        let expected = operand_count(opcode)
             .ok_or_else(|| AiFault::bare(AiFaultKind::UnknownOpcode(opcode)))?;
         if command.operand_count != expected {
             return Err(AiFault::bare(AiFaultKind::OperandCount {
@@ -272,7 +272,7 @@ impl ComThinkEngine {
             0x000a => self.count_results(host.globals().battle_frames, shared)?,
             0x000b => self.count_results(self.elapsed, shared)?,
             0x000c => {
-                let time = host.globals().radiata_clock;
+                let time = host.globals().world_clock;
                 for (at, value) in [
                     time / 5_184_000,
                     time % 5_184_000 / 216_000,

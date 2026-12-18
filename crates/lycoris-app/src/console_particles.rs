@@ -43,16 +43,14 @@ pub struct ConsoleElement {
 
 #[derive(Debug, Clone)]
 pub struct ConsoleEngine {
-    /// EE address, so a report can name the object the reading came from.
+    /// Location of this object in the memory image.
     pub address: u32,
     pub vtable: u32,
     pub pool: u32,
     pub capacity: usize,
-    /// `engine+0xAAC`: how many elements the **last completed update** wrote into
-    /// the draw chain. Not the pool's occupancy — see [`ConsoleEngine::alive`]
-    /// and the module note on why the two are allowed to disagree.
+    /// Elements written to the draw chain by the last completed update.
     pub live: usize,
-    /// `engine+0x90`, as stored: `world = M * point`, translation in `m[i][3]`.
+    /// Local-to-world matrix with translation in `m[i][3]`.
     pub matrix: [[f32; 4]; 4],
 
     pub width: f32,
@@ -67,8 +65,7 @@ pub struct ConsoleEngine {
     pub transparent_gate: u8,
     pub local_sphere: [f32; 4],
     pub world_sphere: [f32; 4],
-    /// The four `ALPHA_1` A+D data words of the live `TPFC` packet, one per
-    /// render pass (`engine+0x6F0` quadwords 6..9).
+    /// The four `ALPHA_1` A+D data words of the live `TPFC` packet, one per pass.
     pub alpha_registers: [u64; 4],
 
     pub tex0: [u64; 2],
@@ -81,9 +78,8 @@ impl ConsoleEngine {
         self.elements.len()
     }
 
-    /// `+0xAAC - alive`: the elements the chain-building update drew and then
-    /// retired (positive), or the ones an emitter has spawned since that update
-    /// (negative). Zero on a pool observed between the two.
+    /// A positive difference counts elements drawn and then retired. A
+    /// negative difference counts elements spawned since the last update.
     #[must_use]
     pub fn chain_lag(&self) -> i64 {
         self.live as i64 - self.alive() as i64
@@ -96,7 +92,7 @@ impl ConsoleEngine {
         [self.matrix[0][3], self.matrix[1][3], self.matrix[2][3]]
     }
 
-    /// One stored element carried through `engine+0x90`.
+    /// Transform a stored element into world coordinates.
     #[must_use]
     pub fn world_position(&self, element: &ConsoleElement) -> [f32; 3] {
         std::array::from_fn(|axis| {
@@ -150,13 +146,12 @@ impl Memory {
 ///
 /// The scan is a vtable match plus the structural invariants the object must
 /// satisfy — a pool pointer that resolves, a capacity inside [`MAX_CAPACITY`],
-/// an `engine+0xAAC` no larger than that capacity, an alive bitmap with no bit
+/// a draw count no larger than that capacity, an alive bitmap with no bit
 /// set past the capacity, a finite draw matrix and finite live elements. A
 /// pool that fails any of them is skipped rather than reported, because
 /// the alternative is inventing elements out of unrelated heap.
 ///
-/// `engine+0xAAC` is deliberately **not** required to equal the popcount; the
-/// module note explains why the engine lets them differ.
+/// The draw count and the live bitmap may differ. See [`ConsoleEngine::chain_lag`].
 pub fn read_engines(memory: &Path) -> io::Result<Vec<ConsoleEngine>> {
     let bytes =
         std::fs::read(memory).map_err(|error| other(format!("{}: {error}", memory.display())))?;
@@ -353,7 +348,7 @@ pub fn engine_draws(
     let pairs = match_nodes(engines, pack);
     if pairs.len() < engines.len() {
         notes.push(format!(
-            "particles.console-engines-unmatched: {} of {} live console engine(s) sit at no tree node of {} and are not drawn (an actor's own create tree, or another package)",
+            "particles.console-engines-unmatched: {} of {} saved particle engine(s) sit at no tree node of {} and are not drawn (an actor's own create tree, or another package)",
             engines.len() - pairs.len(),
             engines.len(),
             pack.source_address
@@ -416,7 +411,7 @@ pub fn engine_draws(
                 .and_then(|slot| sequence.get(slot));
             if records && record.is_none() {
                 return Err(other(format!(
-                    "{} node {}: console element {} holds sprite record {}, outside its \
+                    "{} node {}: saved particle {} holds sprite record {}, outside its \
                          {}-record sequence",
                     pack.source_address,
                     entry.node_index,
@@ -506,8 +501,8 @@ pub fn engine_draws(
         };
         draws.push(EngineDraw {
             label: format!(
-                "{} node {} (console engine {:#010x})",
-                pack.source_address, entry.node_index, engine.address
+                "{} node {} (saved particle engine {index})",
+                pack.source_address, entry.node_index
             ),
             model_index,
             node_index: entry.node_index,
@@ -516,8 +511,7 @@ pub fn engine_draws(
             screen_locked: false,
             bucket: entry.bucket,
             blend: entry.blend,
-            // Packet +0x104 | state +0x2C, as the package fixes them
-            // (particle renderer first chunk, depth_write_masked).
+            // Preparation combines the packet and renderer depth-write masks.
             zmsk: entry.zmsk,
             textured: entry.textured,
             shape: entry.shape,
@@ -525,11 +519,8 @@ pub fn engine_draws(
             sphere: particle_draw::engine_sphere(minimum, maximum, engine.elements.len(), bounds),
             sphere_complete: true,
             elements,
-            // The savestate's pool holds the element colours **before** the
-            // VU1 colour-rate shader scales them: the shader writes back into
-            // the VIF packet in VU memory, never into `pool+0x20`. So the
-            // comparison render applies the same colour rate the playback path
-            // does, from this node's own particle record `+0x2E`/`+0x58`.
+            // The saved pool holds unscaled colours. Apply the particle
+            // node's light rate once, just as playback does.
             lit: node.is_some_and(|node| node.parameters.light_enable),
             light_rate: node.map_or(0.0, |node| node.parameters.light_rate),
             position: node.map_or([0.0; 3], |node| {
@@ -563,18 +554,14 @@ pub fn scene_particles(
     let draws = engine_draws(&engines, pack, prepared, model_index, &mut notes)?;
     let live: usize = draws.iter().map(|draw| draw.elements.len()).sum();
     notes.push(format!(
-        "particles.console-pool: {} live element(s) in {} engine(s) read out of {}, not simulated (particle engine vtables {:#010x}/{:#010x}, pool +0x14/+0x1C/+0x28)",
-        live,
+        "particles.console-pool: {live} live element(s) in {} engine(s) read from {}",
         draws.len(),
-        memory.display(),
-        ENGINE_VTABLES[0],
-        ENGINE_VTABLES[1]
+        memory.display()
     ));
-    for engine in &engines {
+    for (index, engine) in engines.iter().enumerate() {
         if engine.chain_lag() != 0 {
             notes.push(format!(
-                "particles.console-pool-chain-lag: engine {:#010x} holds {} alive slot(s) while engine+0xAAC reads {} ({:+}); the bitmap is what the pool holds, +0xAAC is the element count of the last update's chain (zeroed, then accumulated), and the pool draws and counts an element before retiring it",
-                engine.address,
+                "particles.console-pool-chain-lag: engine {index} has {} live slot(s). The last update drew {} ({:+}).",
                 engine.alive(),
                 engine.live,
                 engine.chain_lag()

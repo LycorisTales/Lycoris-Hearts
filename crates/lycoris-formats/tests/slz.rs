@@ -286,7 +286,7 @@ fn samples() -> Vec<Vec<u8>> {
             })
             .collect()
     };
-    let text: Vec<u8> = b"Radiata Stories: Jack Russell joins the Radiata knights. "
+    let text: Vec<u8> = b"At sunrise the blue courier passes the blue watchtower. "
         .iter()
         .copied()
         .cycle()

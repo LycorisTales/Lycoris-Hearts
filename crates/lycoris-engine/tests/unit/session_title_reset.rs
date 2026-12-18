@@ -155,7 +155,7 @@ fn an_event_title_return_from_the_field_continues_like_a_game_over() -> io::Resu
                 .any(|slot| slot.live() && slot.mode() == 3 && slot.script_number == 256)
         );
         assert!(session.native_title_reset().is_none());
-        // Tags 5/6 take CTitle's MemoryCardLoadField route, not the logo.
+        // Tags 5 and 6 load the field from a save and bypass the logo.
         let mut session = with_tag(6)?;
         assert!(session.prepare_native_title_after_reset().is_err());
         assert!(!session.native_title_after_reset_prepared());

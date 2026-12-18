@@ -5,8 +5,8 @@ use std::io;
 pub const LIGHT_ROWS: usize = 4;
 
 pub const HEMISPHERE_LIGHT_ROWS: usize = 3;
-/// The VU quadword-0 upper clamp `MINI` uses before `FTOI0`. A vertex colour is
-/// a GS byte, so 255 is the maximum the packet can carry.
+/// `MINI` caps the colour at the largest value a GS byte can hold before
+/// `FTOI0` truncates it.
 pub const VERTEX_COLOUR_MAXIMUM: f32 = 255.0;
 
 pub const PREPARED_ALPHA_LIMIT: f32 = f32::from_bits(0x3f7e_353f);
@@ -180,35 +180,31 @@ pub fn base_colour(renderer_580: [f32; 4], manager_340: [f32; 4]) -> io::Result<
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LightState {
-    /// Row `i` is light `i`'s negated shading direction, as the light manager
-    /// stores it. VU quadwords 1..3 hold the same
-    /// values transposed, one component per quadword;
-    /// [`LightState::direction_columns`] produces that layout.
+    /// Each row stores one light's negated shading direction. The shader
+    /// uses the transposed layout from [`LightState::direction_columns`].
     pub directions: [[f32; 3]; LIGHT_ROWS],
 
     pub colours: [[f32; 4]; LIGHT_ROWS],
-    /// VU quadword 19, added last by `MADDw`.
+    /// Ambient colour added last by `MADDw`.
     pub ambient: [f32; 4],
-    /// VU quadword 13: the base colour after the optional alpha limit. It is
-    /// the unlit path's only multiplier and supplies every lit vertex's alpha.
+    /// The base colour after the optional alpha limit. It is the unlit
+    /// path's only multiplier and supplies every lit vertex's alpha.
     pub base_colour: [f32; 4],
     /// Ordinary rows actually filled, before any hemisphere row.
     pub rows: usize,
 }
 
 impl LightState {
-    /// The direction matrix as VU quadwords 1..3: quadword `c` holds component
-    /// `c` of all four lights. The Lambert shader reduces against this
-    /// layout, so an uploader must transpose; the manager stores rows.
+    /// Transpose the direction matrix for the Lambert shader. Each column
+    /// holds one component across all four lights.
     pub fn direction_columns(&self) -> [[f32; LIGHT_ROWS]; 3] {
         std::array::from_fn(|component| {
             std::array::from_fn(|light| self.directions[light][component])
         })
     }
 
-    /// The Lambert intensity lanes: VU `MULAx`/`MADDAy`/`MADDz` over the
-    /// vertex normal at slots `0x5C2..0x5C4`, then the `MAXx vf31, vf30, vf0`
-    /// clamp against zero at `0x5CA`.
+    /// Compute each Lambert intensity by taking the dot product with the
+    /// vertex normal in x, y, z order and clamping the result at zero.
     ///
     /// `normal` is the `ITOF12`-converted vertex normal, i.e. the stored
     /// 16-bit sample divided by `fps::NORMAL_DIVISOR`. It is not renormalized:
@@ -229,10 +225,8 @@ impl LightState {
         Ok(result)
     }
 
-    /// The per-vertex light colour, VU slots `0x5C5..0x5C9`: the four colour
-    /// rows accumulated against the clamped intensities in light order, the
-    /// ambient added last through `MADDw` with `vf0.w`, and `W` copied from
-    /// quadword 13 by `LQ.w vf29, 13(vi0)` rather than accumulated.
+    /// Accumulate the four colour rows in light order using the clamped
+    /// intensities, then add ambient light. Copy alpha from the base colour.
     pub fn lit_colour(&self, normal: [f32; 3]) -> io::Result<[f32; 4]> {
         let intensities = self.intensities(normal)?;
         self.colour_from_intensities(intensities)
@@ -281,10 +275,9 @@ impl LightState {
         clamped.trunc() as u8
     }
 
-    /// The colour-rate shader: the unlit path, where
-    /// the stored byte is converted with `ITOF0`, multiplied by quadword 13
-    /// alone and written straight back. A mesh takes this path when its FPS
-    /// `+0x4E` light-enable byte is zero.
+    /// When the FPS `+0x4E` light-enable byte is zero, the unlit shader
+    /// converts each stored byte with `ITOF0`, multiplies by the base colour
+    /// and writes the result back.
     pub fn shade_vertex_unlit(&self, colour: [u8; 4]) -> io::Result<[u8; 4]> {
         let mut result = [0u8; 4];
         for (channel, byte) in result.iter_mut().enumerate() {

@@ -16,10 +16,8 @@ fn invalid(message: String) -> io::Error {
 
 pub const EMPTY_RADIUS: f32 = 10000.0;
 
-/// VU quadword 0, the `MINI` ceiling the colour-rate stage clamps an element
-/// colour against: the same 255 the vertex kernel uses
-/// (`crate::lighting::VERTEX_COLOUR_MAXIMUM`), kept here so the particle path
-/// states its own constant.
+/// The colour-rate stage clamps element colours to the same byte maximum
+/// as [`crate::lighting::VERTEX_COLOUR_MAXIMUM`].
 pub const ELEMENT_COLOUR_MAXIMUM: f32 = 255.0;
 
 #[must_use]
@@ -34,11 +32,11 @@ pub struct EngineShading {
     pub lit: bool,
     /// The emitter payload's `+0x58`, the light rate.
     pub light_rate: f32,
-    /// VU quadwords 5..8.
+    /// One colour per light.
     pub colours: [[f32; 4]; 4],
-    /// VU quadword 19.
+    /// Ambient light added after scaling the light sum.
     pub ambient: [f32; 4],
-    /// VU quadword 13 before the colour-rate recalculation overwrites its `xyz`.
+    /// Base colour before lighting replaces RGB and preserves alpha.
     pub base_colour: [f32; 4],
 }
 
@@ -72,7 +70,7 @@ pub fn colour_rate(shading: EngineShading) -> Option<[f32; 4]> {
         rate[3] = shading.base_colour[3];
         return Some(rate);
     }
-    // VU 14 lane x: the packet's own equality test, lane for lane.
+    // Skip modulation only if every lane equals one exactly.
     if shading.base_colour.iter().all(|lane| *lane == 1.0) {
         return None;
     }
@@ -705,12 +703,9 @@ pub fn transparent_gate(element: Option<ElementTransparency>, blend_index: u8) -
 
 /// `ZBUF_1.ZMSK` of a particle engine's draws.
 ///
-/// Every particle renderer's first chunk reads VU 0x0F lane y and VU 0x61
-/// lane w, ORs them and emits VU 0x42 when the result is non-zero, VU 0x41
-/// otherwise: the camera's prebuilt `ZBUF_1` pairs with ZMSK 1 and ZMSK 0.
-/// VU 0x0F lane y is, with an element, any of its four `+0x0C` bytes, and
-/// without one the extended transparency; VU 0x61 lane w is set by the
-/// attribute setup for a non-zero blend index.
+/// A non-zero blend index or a transparency flag masks depth writes.
+/// With an element, any of its four bytes at `+0x0C` can set that flag.
+/// Without an element, the flag comes from extended transparency.
 #[must_use]
 pub fn depth_write_masked(
     element: Option<ElementTransparency>,
@@ -799,11 +794,9 @@ pub fn prepare_pack(pack: &MapParticlePack) -> io::Result<PackDraw> {
             continue;
         }
         if matches!(node.parameters.renderer, 0 | 1 | 2 | 5) {
-            // These classes attach no FISP/FIS; the attribute setup's own
-            // ALPHA table is their material. TME remains clear except for
-            // renderer 5, which binds the filter-texture capture instead; its
-            // packet carries only TEX0, because the filter program sends VU
-            // 0x2E1..0x2E3 alone.
+            // These classes use the attribute setup's ALPHA table without
+            // FISP/FIS. Only renderer 5 enables texturing. Its filter program
+            // binds the captured texture and sends only TEX0.
             let state = facts
                 .get(index)
                 .and_then(|entry| entry.blend)

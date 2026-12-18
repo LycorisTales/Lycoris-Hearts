@@ -1,4 +1,4 @@
-//! Immutable ComThink (`1bcb`) node tree and bounded instruction access.
+//! Immutable combat AI (`1bcb`) node tree and bounded instruction access.
 //! Code offsets stay relative to the file base; zero is a missing handler.
 //! No control-flow execution occurs here.
 use crate::reader::Reader;

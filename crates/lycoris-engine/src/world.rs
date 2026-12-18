@@ -638,7 +638,7 @@ pub trait EventAssets {
     ) -> io::Result<Option<SoundBankAdmission>> {
         Ok(None)
     }
-    /// Immutable bank preparation outside Run for the accepted Csd/Csm work.
+    /// Prepare immutable sound banks outside the simulation tick.
     fn prepare_native_sound_bank(
         &mut self,
         _slot: i32,

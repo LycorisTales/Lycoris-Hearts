@@ -141,7 +141,7 @@ fn world_camera_keeps_the_day_colour_for_implicit_animation_starts() -> io::Resu
     assert_eq!(
         world.camera_system.system.environment_colour(),
         Some(0x0000_00ff),
-        "without a day writer SetWldFog makes no call and retains the last word"
+        "without a day writer the fog keeps its previous value"
     );
     Ok(())
 }

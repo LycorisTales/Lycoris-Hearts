@@ -1,4 +1,4 @@
-//! The existing native Csd integer level ramp, shared below audio/source work.
+//! Integer volume ramp shared by the audio and source workers.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RampState {

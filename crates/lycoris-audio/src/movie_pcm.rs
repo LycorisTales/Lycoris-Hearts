@@ -9,7 +9,7 @@ pub const MOVIE_PCM_SAMPLE_BYTES: usize = 2;
 
 /// One channel plane in a layout block; the second starts at base `+0x800`.
 pub const MOVIE_PCM_PLANE_BYTES: usize = 0x800;
-/// `Csd_ 0x33D0` selects `0x400` samples for an ordinary plane pair.
+/// Each channel plane in an ordinary pair holds `0x400` samples.
 pub const MOVIE_PCM_BLOCK_FRAMES: usize = 0x400;
 pub const MOVIE_PCM_BLOCK_BYTES: usize = MOVIE_PCM_PLANE_BYTES * MOVIE_PCM_CHANNELS;
 

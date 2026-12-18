@@ -1,4 +1,4 @@
-//! Typed boundary between the ComThink VM and the battle's plugin owners.
+//! Typed boundary between the battle AI interpreter and its plugin owners.
 
 use crate::rng::EngineRandom;
 use std::io;
@@ -8,7 +8,7 @@ pub struct AiGlobals {
     pub hero: Option<u32>,
     pub battle_frames: f32,
     pub battle_script: u16,
-    pub radiata_clock: u32,
+    pub world_clock: u32,
     pub map: u16,
     pub deleted_by_team: [u32; 16],
 }

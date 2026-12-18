@@ -725,7 +725,7 @@ fn a_fade_ramps_the_sequence_volume_and_stops_when_it_lands() -> io::Result<()> 
             volumes.push(info.volume);
         }
     }
-    // `Csd_ sub_04AC`'s own quotients, then the target exactly.
+    // The volume ramp uses integer quotients and lands exactly on the target.
     assert_eq!(volumes, vec![96, 64, 32, 0]);
     // Four rewrites, monotonically quieter, ending in silence.
     assert_eq!(levels.len(), 4);

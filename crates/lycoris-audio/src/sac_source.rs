@@ -46,7 +46,7 @@ impl<'a> SacSource<'a> {
         })
     }
 
-    /// Csd Push/Pop restores IOP producer state while EE synthesis continues.
+    /// Restore the producer state while synthesis continues uninterrupted.
     pub(crate) fn restore_producer(&mut self, saved: &Self) {
         let synthesis = self.state.synthesis.clone();
         *self = saved.clone();
@@ -83,8 +83,8 @@ impl<'a> SacSource<'a> {
             )?;
             match result {
                 Some(recovery::Outcome::Decoded { value, .. }) => {
-                    // Original consumer tests exact markers; final marker wins
-                    // when the loop target is also the final frame.
+                    // The final marker wins when the loop target is also
+                    // the final frame.
                     let marker = if value.sequence == self.stream.final_sequence() {
                         OutputMarker::Final
                     } else if self.pending_loop_entry {

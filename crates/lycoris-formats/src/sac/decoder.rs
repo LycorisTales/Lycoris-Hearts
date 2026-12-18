@@ -50,7 +50,7 @@ impl DecodedFrame {
         }
     }
 
-    /// Write output according to the recovered Csd 0x3440..0x349c tail loop.
+    /// Write decoded channel samples in playback order.
     /// Joint mode stores saturated channel sum/difference; ordinary mode keeps
     /// the direct ordinal channel interleave.
     pub fn write_output_interleaved(&self, joint_stereo: bool, output: &mut [i16; 2048]) {

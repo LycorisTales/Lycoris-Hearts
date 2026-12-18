@@ -11,7 +11,7 @@ pub struct RendererColour {
 }
 
 impl RendererColour {
-    /// Polygon virtual4C21E910: returned class publishes both cached792 and60.
+    /// The polygon transparency class updates both cached values.
     /// Missing payload retains the dirty bit; a present payload clears it.
     /// The callback is deliberately lazy for forced and cached paths.
     pub fn polygon_transparency(
@@ -55,13 +55,13 @@ impl RendererColour {
     /// bits 2/4 zero and bit 1 copies the manager byte's low bit. Keep those
     /// inputs explicit rather than guessing allocator bytes or global manager
     /// state.
-    pub fn from_constructor(previous_flags_59d: u8, manager_3b0bb0: u8) -> Self {
+    pub fn from_constructor(previous_flags_59d: u8, manager_flags: u8) -> Self {
         Self {
             base_560: [1.; 4],
             multiplier_570: [1.; 4],
             combined_580: [1.; 4],
             transparency_210: 0,
-            flags_59d: (previous_flags_59d & 0xe0) | 9 | ((manager_3b0bb0 & 1) << 1),
+            flags_59d: (previous_flags_59d & 0xe0) | 9 | ((manager_flags & 1) << 1),
         }
     }
 

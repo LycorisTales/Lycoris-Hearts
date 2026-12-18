@@ -1,8 +1,8 @@
-//! Original Pass3 sixteen-product window accumulation, before gain/bias.
+//! Accumulate sixteen products per window before applying gain and bias.
 use super::idct::VuDotAccumulator;
 use std::io;
 
-/// Apply original 0x502..0x528 stored-result gain/bias operations. `sign_mask`
+/// Apply gain and bias to the stored results. `sign_mask`
 /// contains MAC sign bits 0x80/0x40/0x20/0x10 captured from the final window MADD,
 /// BEFORE multiplication by gain. The caller must establish those flags using
 /// its verified VU backend; inferring them from host floats is not assumed.
@@ -15,7 +15,7 @@ pub fn apply_gain_bias(
     apply_gain_bias_with_register(window, gain, sign_mask, arithmetic).map(|(output, _)| output)
 }
 
-/// Also retain vf2 for the next outer iteration's original MULx zeroing.
+/// Retain the bias vector for the next iteration's multiplication by zero.
 pub(crate) fn apply_gain_bias_with_register(
     window: [u32; 4],
     gain: [u32; 4],
@@ -30,7 +30,7 @@ pub(crate) fn apply_gain_bias_with_register(
     let mut output = [0; 4];
     let mut register = [0; 4];
     for lane in 0..4 {
-        // vf2.xyz = ADDw vf0,vf0.w; vf2.w is overwritten by MULw.
+        // Form one by addition in the first three lanes and multiplication in w.
         let one = if lane == 3 {
             arithmetic.mul(0x3f80_0000, 0x3f80_0000)?
         } else {
@@ -48,8 +48,8 @@ pub(crate) fn apply_gain_bias_with_register(
 }
 
 /// Accumulate one output vector from a 256-vector history ring and the
-/// 128-vector window table. `position` is the original masked vi4 value;
-/// `column` is the 0..7 offset from the original coefficient base vi6=0x100.
+/// 128-vector window table. `position` is the wrapped history index and
+/// `column` is the offset within an eight-vector coefficient group.
 /// Caller owns history synthesis, iteration order, gain and rounding bias.
 pub fn accumulate(
     history: &[[u32; 4]; 256],

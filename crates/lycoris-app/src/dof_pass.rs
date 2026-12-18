@@ -7,7 +7,7 @@ use std::{io, time::Instant};
 /// leaves every frame exactly as the colour pass resolved it.
 ///
 /// It exists so `--console-compare` can measure the same build with and without the filter;
-/// anything else leaves enhanced depth of field enabled.
+/// anything else leaves depth of field enabled.
 #[must_use]
 pub fn enabled_by_environment() -> bool {
     match std::env::var("LYCORIS_DEPTH_OF_FIELD") {
@@ -198,14 +198,14 @@ fn screen_transfer_terms(clip: &lycoris_assets::skin::MatrixRows) -> Option<(f32
     (offset.is_finite() && scale.is_finite() && scale != 0.0).then_some((offset, scale))
 }
 
-/// The enhanced filter and composite target for one scene size.
+/// The filter and composite target for one scene size.
 pub(crate) struct DofPass {
     gpu_timing: std::cell::RefCell<crate::geometry_view::gpu_timing::GpuTiming>,
     width: u32,
     height: u32,
     samples: u32,
     format: wgpu::TextureFormat,
-    enhanced: crate::dof_enhanced::EnhancedPass,
+    filter: crate::dof::DofFilter,
     composite_texture: wgpu::Texture,
     composite_view: wgpu::TextureView,
 }
@@ -232,12 +232,11 @@ impl DofPass {
         // silently dropping a later scene submission.
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let (composite_texture, composite_view) = composite_target(device, format, width, height);
-        let enhanced = crate::dof_enhanced::EnhancedPass::new(
-            device, format, width, height, samples, source, depth,
-        );
+        let filter =
+            crate::dof::DofFilter::new(device, format, width, height, samples, source, depth);
         if let Some(error) = pollster::block_on(validation.pop()) {
             return Err(io::Error::other(format!(
-                "enhanced depth of field could not be built: {error}"
+                "depth of field could not be built: {error}"
             )));
         }
         if let Some(start) = probe {
@@ -252,7 +251,7 @@ impl DofPass {
             height,
             samples,
             format,
-            enhanced,
+            filter,
             composite_texture,
             composite_view,
         })
@@ -260,7 +259,7 @@ impl DofPass {
 
     /// This filter for a target of a new size, bound to that target's
     /// `source` and `depth`. The old composite target is released before the
-    /// new one is made; the enhanced filter keeps its compiled programs when
+    /// new one is made; the filter keeps its compiled programs when
     /// they suit the new height. An error leaves no pass.
     pub(crate) fn into_resized(
         self,
@@ -279,7 +278,7 @@ impl DofPass {
         let Self {
             samples,
             format,
-            enhanced,
+            filter,
             composite_texture,
             composite_view,
             ..
@@ -288,11 +287,11 @@ impl DofPass {
         drop(composite_texture);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let (composite_texture, composite_view) = composite_target(device, format, width, height);
-        let resized = enhanced.resized(device, width, height, source, depth);
-        drop(enhanced);
+        let resized = filter.resized(device, width, height, source, depth);
+        drop(filter);
         if let Some(error) = pollster::block_on(validation.pop()) {
             return Err(io::Error::other(format!(
-                "enhanced depth of field could not be resized: {error}"
+                "depth of field could not be resized: {error}"
             )));
         }
         if let Some(start) = probe {
@@ -307,7 +306,7 @@ impl DofPass {
             height,
             samples,
             format,
-            enhanced: resized,
+            filter: resized,
             composite_texture,
             composite_view,
         })
@@ -358,11 +357,11 @@ impl DofPass {
         let continuation = continuation.filter(|_| self.samples > 1);
         let trace = std::env::var("LYCORIS_DOF_TRACE").is_ok();
         if trace {
-            let (far, near) = crate::dof_enhanced::side_caps(focus);
+            let (far, near) = crate::dof::side_caps(focus);
             #[expect(clippy::cast_precision_loss, reason = "small whole pixel axis")]
-            let scale = crate::dof_enhanced::pixels_per_unit(focus.optics_frame(rect)[2] as f32);
+            let scale = crate::dof::pixels_per_unit(focus.optics_frame(rect)[2] as f32);
             eprintln!(
-                "dof enhanced: rect {rect:?} D {} native {} far cap {far} ({} px) near cap {near} ({} px)",
+                "dof: rect {rect:?} D {} native {} far cap {far} ({} px) near cap {near} ({} px)",
                 focus.focus_distance,
                 focus.native_gs_depth,
                 far * scale,
@@ -371,17 +370,17 @@ impl DofPass {
         }
         let validation = trace.then(|| device.push_error_scope(wgpu::ErrorFilter::Validation));
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("enhanced depth of field"),
+            label: Some("depth of field"),
         });
         let gpu_sample = self.gpu_timing.borrow_mut().begin(
             device,
             queue,
             &mut encoder,
-            "depth_of_field_enhanced",
+            "depth_of_field",
             None,
             [self.width, self.height, self.samples],
         );
-        self.enhanced.encode(
+        self.filter.encode(
             queue,
             &mut encoder,
             rect,
@@ -417,7 +416,7 @@ impl DofPass {
         }
         if let Some(error) = validation.and_then(|scope| pollster::block_on(scope.pop())) {
             return Err(io::Error::other(format!(
-                "enhanced depth of field submission refused: {error}"
+                "depth of field submission refused: {error}"
             )));
         }
         if let Some(start) = probe {

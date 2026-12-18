@@ -158,7 +158,7 @@ fn build_mesh(spec: &MeshSpec) -> io::Result<Vec<u8>> {
         put_u16(&mut data, at + 0xc0, record.two_sided)?;
         put_u32(&mut data, at + 0xc8, record.texture_id)?;
         if let Some((chain, parameters)) = record.chain {
-            // The retail batch header: V4-16, seven quads, destination 0. The
+            // The batch header uses V4-16, seven quads, destination 0. The
             // record's fixed fields occupy lanes of the same payload, with quad
             // 4 at +0x24 and quad 5 at +0x2C. The draw record follows as its
             // own UNPACK to VU quad 7.

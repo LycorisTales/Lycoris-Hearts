@@ -58,7 +58,7 @@ fn digest(core: &ReverbCore) -> [u8; 32] {
 }
 
 #[test]
-fn embedded_usa_libsd_tables_parse_with_the_irx_identity() {
+fn embedded_reverb_tables_match_the_workspace_sizes_and_presets() {
     let embedded = QualifiedReverbProfile::usa_libsd().unwrap();
     for (mode, count) in WORK_COUNTS.into_iter().enumerate() {
         assert_eq!(embedded.work_bytes(mode as u8).unwrap(), count as usize * 8);
@@ -71,14 +71,11 @@ fn embedded_usa_libsd_tables_parse_with_the_irx_identity() {
             .iter()
             .all(|preset| preset.update_mask == 0)
     );
-    assert_eq!(
-        fixture_bytes().len(),
-        crate::embedded::LIBSD_REVERB_TABLES.len()
-    );
+    assert_eq!(fixture_bytes().len(), crate::embedded::REVERB_TABLES.len());
 }
 
 #[test]
-fn libsd_echo_attributes_keep_raw_words_and_wrap_parameters() {
+fn echo_attributes_keep_raw_words_and_wrap_parameters() {
     let mut core = ReverbCore::new(profile(), 1).unwrap();
     core.apply(EffectWrite::SetEffectAttr {
         mode: 0x207,

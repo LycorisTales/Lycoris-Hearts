@@ -605,9 +605,8 @@ impl PreparedMap {
         }
     }
 
-    /// Whether slot 0 draws at all: its display write, unless a later
-    /// ChangeBgZone showed "Zone" objects of a hidden map, which are then
-    /// drawn alone ([`Self::live_hidden_nodes`] hides the rest per object).
+    /// Slot 0 draws when its map is visible or a zone change reveals
+    /// individual "Zone" objects. [`Self::live_hidden_nodes`] hides the rest.
     #[must_use]
     pub fn display_visible(
         &self,

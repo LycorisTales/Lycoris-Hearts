@@ -111,7 +111,7 @@ requires `waypoints`, `grid`, `map`, `exit`, `destination`, `contact_position`,
 
 `equipment/personal.bin` is a complete personal record used only to select a
 reference inventory and model. The memory files are external EE memory captures:
-an open retail message box, a matched 4:3/16:9 display pair, and a camp inventory.
+an open in-game message box, a matched 4:3/16:9 display pair, and a camp inventory.
 Each display camera report includes a finite positive `aspect_27c`. Live actor
 reports and the mask describe the same captured scene; the mask must contain
 `excluded_content_1` for a 640-by-224 frame.

@@ -360,9 +360,8 @@ impl PlaybackSession {
             };
             self.skip_native_sound_bank(slot, kind, alias, &reason)?;
             if matches!(slot, -3..=-1) {
-                // The queued Play still needs its answer, or it would wait
-                // (and ask again) every Run. Without a body it retires
-                // silently, as a GetSoundDatas failure does.
+                // Answer an absent bank explicitly so the queued Play retires
+                // silently instead of requesting the same bank every Run.
                 sound_prepared.push(crate::native_sound::NativeSoundBankAdmission::absent(
                     slot, kind, alias,
                 ));
@@ -486,9 +485,8 @@ impl PlaybackSession {
             return Ok(());
         };
         let boundary = cut.source_boundary(self.world.tick());
-        // Native CRadiSound samples the selected WorldClock counter at Sound,
-        // after this Run's clock/script writers. It is an input to this call;
-        // WorldClock retains and hashes the source rather than a cached sample.
+        // Sample the selected world clock after this Run's scripts have
+        // updated it. Hash the clock state once and pass the sample to sound.
         let selected_clock_word = self.world.map.world_clock.current() as u32;
         self.world.stage_map_sound_bank_load()?;
         if let Some(controller) = self.world.audio.native_bgm.as_mut() {

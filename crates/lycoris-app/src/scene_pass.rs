@@ -510,9 +510,9 @@ impl SceneFog {
 /// strip-parity normalisation `topology::triangles` applies, **front is
 /// counter-clockwise on the y-down GS screen**; the inspection view negates
 /// game Y, so front is clockwise in this pass's framebuffer. `two_sided_raw`
-/// is 0, 1 or 2 and two-sidedness is cancelled only when it plus VU quad
-/// `0x29.z` is exactly 3; that global is 0, so non-zero means two-sided, as
-/// `RecordState::two_sided` reports.
+/// is 0, 1 or 2. Two-sidedness is cancelled only when adding the global
+/// flag gives exactly 3. That flag is zero here, so any non-zero value is
+/// two-sided, as `RecordState::two_sided` reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BackfacePolicy {
     /// The engine reading above.
@@ -529,7 +529,7 @@ pub enum BackfacePolicy {
 /// Every record this pass draws takes its `TEST_1` from the camera, which sets
 /// it once at construction (`0x0005000D`: `ATE = 1`, `ATST = GREATER`,
 /// `AREF = 0`, `AFAIL = KEEP`, `ZTST = GEQUAL`): polygon and particle objects
-/// copy it into their packet's VU quad 0x12, replacing only DATE/DATM from the
+/// copy it into their packet, replacing only DATE/DATM from the
 /// destination-alpha mode. A polygon object would also force `ZTST = ALWAYS`
 /// for a flag nothing sets. So the test is the same for every model and
 /// particle record and is no per-draw choice. Other `ATE = 0` words (the
@@ -1433,9 +1433,8 @@ fn build_particle_content(
     Ok(())
 }
 
-/// The clip judgement the line-particle VU program makes per stream vertex:
-/// `CLIPw.xyz` of the position through VU 0x55..0x58, which hold the camera's
-/// clip matrix (VU 0x38) times the object's view matrix. A vertex is inside
+/// Line particles transform each stream vertex by the object's view matrix
+/// and then the camera's clip matrix. The `CLIPw.xyz` test accepts a vertex
 /// when every lane of `clip.xyz` lies in `[-|w|, +|w|]`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ParticleClip {
@@ -1537,8 +1536,8 @@ fn expand_particle_corners(
                         quad.uvs = [[0.0; 2]; 4];
                     }
                 }
-                // ST/Q adds VU 0x27's engine offset to the screen mapping;
-                // carried in native GS pixels in `uv`.
+                // ST/Q adds the engine offset to the screen mapping.
+                // `uv` carries the offset in native GS pixels.
                 particle_draw::ElementShape::FilterSprite { uv_offset, .. } => {
                     quad.uvs =
                         [particle_draw::filter_uv_offset_pixels(uv_offset, frame.capture_mode); 4];
@@ -9946,9 +9945,8 @@ fn projector_pass_flags(key: PipelineKey, record_flags: u32) -> u32 {
 /// non-shadow records of one node whose FPS header `+0x54` has bit 1; it
 /// chooses a projector once per picture, with the node `+0x10` mask and its
 /// placed bounding sphere. A pass record is a first-pass record of a receiving
-/// object whose packet header quad `0x14 .x` (FPS record `+0x120`, by the
-/// `blend.rs` quad mapping) is set. The first record's GIFtag upper word is
-/// the projector texture's source.
+/// object with the projector flag set in the FPS record at `+0x120`.
+/// The first record's GIFtag upper word is the projector texture's source.
 fn projector_receivers<'a>(
     package: &ScenePackage<'_>,
     build: &'a PackageBuild,
@@ -10044,7 +10042,7 @@ fn projector_receivers<'a>(
                 .and_then(|at| segment.data.get(at..at.checked_add(4)?))
                 .map(|bytes| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
         };
-        // `ilw.x vi2, 0x14(vi14)` gates the shader per packet.
+        // Each packet enables the projector shader independently.
         if word(record_index, 0x120).is_none_or(|flag| flag == 0) {
             continue;
         }
