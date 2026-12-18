@@ -4379,6 +4379,7 @@ impl ApplicationHandler for Game {
                     eprintln!("game: the iOS audio session could not restart: {error}");
                 }
                 self.pause_if_needed();
+                self.sync_settings_audio_pause(Instant::now());
                 if cfg!(target_os = "ios") {
                     self.reset_ios_presentation(Instant::now());
                 }
@@ -4895,6 +4896,7 @@ impl ApplicationHandler for Game {
         self.suspended = true;
         self.stop_motor_output(false);
         self.pause_if_needed();
+        self.sync_settings_audio_pause(Instant::now());
         crate::metrics::cadence_probe::flush();
     }
     fn memory_warning(&mut self, _events: &ActiveEventLoop) {

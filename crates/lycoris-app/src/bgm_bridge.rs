@@ -33,9 +33,66 @@ pub(crate) struct HeldClock {
     elapsed_nanos: u128,
     accepted: u64,
     source_credit: Option<(u64, u64)>,
+    reserved: bool,
+    previous: DriverActivity,
 }
 
 impl HeldClock {
+    /// Account for source work first. The endpoint can defer a due credit
+    /// while presentation is blocked, but can never create one.
+    fn poll(
+        &mut self,
+        elapsed: Duration,
+        poll: DriverPoll,
+        status: HeldServiceStatus,
+        buffered: impl FnOnce() -> bool,
+    ) -> bool {
+        let activity = if status.clock_paused {
+            DriverActivity::Stopped
+        } else {
+            poll.activity
+        };
+        if poll.reset_clock
+            || activity == DriverActivity::Stopped
+            || self.previous == DriverActivity::Stopped
+        {
+            self.reanchor();
+        } else {
+            if activity.running() != self.previous.running() {
+                self.hand_over();
+            }
+            self.advance(elapsed);
+        }
+        self.observe_source(status.attachment, status.accepted_credit);
+        self.previous = activity;
+        self.exclude_delivery_wait(poll.delivery_wait);
+        if status.frozen || !activity.permits_credit(poll.publication_pending) {
+            return false;
+        }
+        let explicit_hold = activity == DriverActivity::RunningHeld && !poll.publication_pending;
+        // A reserved deadline is already due. Report no admission so the
+        // worker polls normally instead of spinning on a zero deadline.
+        !self.due()
+            || !self.reserve_for_run(
+                activity == DriverActivity::WaitingForPicture,
+                activity.running() && !explicit_hold && buffered(),
+            )
+    }
+
+    /// A full ordered picture queue can be waiting on *our own* buffered
+    /// audio. A new held block then postpones the next picture by another
+    /// tick. Reserve the due deadline for the next Run, even across the
+    /// brief interval between freeing a slot and committing that Run.
+    fn reserve_for_run(&mut self, pressure: bool, buffered: bool) -> bool {
+        self.reserved = (pressure || self.reserved) && buffered && self.due();
+        if self.reserved {
+            // Keep one deadline available immediately if the reserve runs
+            // low. Never replay the presentation wait as a burst of credits.
+            self.hand_over();
+        }
+        self.reserved
+    }
+
     pub(crate) fn advance(&mut self, elapsed: Duration) {
         self.elapsed_nanos = self.elapsed_nanos.saturating_add(elapsed.as_nanos());
     }
@@ -57,6 +114,9 @@ impl HeldClock {
                 self.reanchor();
             } else {
                 self.accepted = self.accepted.saturating_add(credit - previous_credit);
+                if credit != previous_credit {
+                    self.reserved = false;
+                }
             }
         }
         self.source_credit = Some((attachment, credit));
@@ -116,12 +176,53 @@ pub(crate) trait HeldService: Send + Sync + 'static {
     /// Nonblocking delivery bookkeeping. A refused delivery is kept by the
     /// bridge, and the service can still take its next credit.
     fn poll_delivery(&self);
+    fn has_presentation_reserve(&self) -> bool {
+        false
+    }
+}
+
+/// Unlike preparation and menu holds, a full ordered mailbox may itself
+/// be waiting for the logical audio clock to advance.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum DriverActivity {
+    #[default]
+    Stopped,
+    Running,
+    Held,
+    RunningHeld,
+    WaitingForPicture,
+}
+
+impl DriverActivity {
+    pub(crate) fn new(running: bool, held: bool) -> Self {
+        match (running, held) {
+            (false, false) => Self::Stopped,
+            (true, false) => Self::Running,
+            (false, true) => Self::Held,
+            (true, true) => Self::RunningHeld,
+        }
+    }
+
+    fn running(self) -> bool {
+        matches!(
+            self,
+            Self::Running | Self::RunningHeld | Self::WaitingForPicture
+        )
+    }
+
+    fn permits_credit(self, publication_pending: bool) -> bool {
+        match self {
+            Self::Stopped => false,
+            Self::Running | Self::WaitingForPicture => !publication_pending,
+            Self::Held | Self::RunningHeld => true,
+        }
+    }
 }
 
 #[derive(Default)]
 struct DriverControl {
-    held: bool,
-    running: bool,
+    activity: DriverActivity,
+    reset_clock: bool,
     publication_pending: bool,
     delivery_wait: Duration,
     revision: u64,
@@ -130,6 +231,48 @@ struct DriverControl {
 }
 
 type SharedControl = Arc<(Mutex<DriverControl>, Condvar)>;
+
+#[derive(Clone, Copy, Default)]
+struct DriverPoll {
+    activity: DriverActivity,
+    revision: u64,
+    publication_pending: bool,
+    delivery_wait: Duration,
+    reset_clock: bool,
+}
+
+impl DriverControl {
+    fn sample(&mut self) -> DriverPoll {
+        DriverPoll {
+            activity: self.activity,
+            revision: self.revision,
+            publication_pending: self.publication_pending,
+            delivery_wait: std::mem::take(&mut self.delivery_wait),
+            reset_clock: std::mem::take(&mut self.reset_clock),
+        }
+    }
+
+    fn change_activity(&mut self, activity: DriverActivity) -> bool {
+        if self.activity == activity {
+            return false;
+        }
+        self.activity = activity;
+        // The driver can be descheduled across both Pause and Play. Fence
+        // sampled work and remember the stop even if it never polls inactive.
+        if activity == DriverActivity::Stopped {
+            self.reset_clock = true;
+            self.delivery_wait = Duration::ZERO;
+        }
+        match self.revision.checked_add(1) {
+            Some(revision) => self.revision = revision,
+            None => {
+                self.error = Some(io::Error::other("music control revision counter overflow"));
+                self.shutdown = true;
+            }
+        }
+        true
+    }
+}
 
 /// Covers only a blocked predecessor receipt, never loading or a slow Run.
 /// Drop before the ordinary publisher releases its publication fence.
@@ -192,11 +335,10 @@ impl BgmHostDriver {
         set_held(&self.control, held);
     }
 
-    pub(crate) fn set_running(&self, running: bool) {
+    fn set_activity(&self, activity: DriverActivity) {
         let (mutex, changed) = self.control.as_ref();
         let mut control = mutex.lock().unwrap_or_else(|error| error.into_inner());
-        if control.running != running {
-            control.running = running;
+        if control.change_activity(activity) {
             changed.notify_one();
         }
     }
@@ -253,15 +395,8 @@ fn set_held(shared: &SharedControl, held: bool) {
     let mut control = mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if control.held != held {
-        control.held = held;
-        match control.revision.checked_add(1) {
-            Some(revision) => control.revision = revision,
-            None => {
-                control.error = Some(io::Error::other("music control revision counter overflow"));
-                control.shutdown = true;
-            }
-        }
+    let running = control.activity.running();
+    if control.change_activity(DriverActivity::new(running, held)) {
         changed.notify_one();
     }
 }
@@ -280,7 +415,7 @@ fn admit_held_credit(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if control.shutdown
-        || !(control.held || (control.running && !control.publication_pending))
+        || !control.activity.permits_credit(control.publication_pending)
         || control.revision != revision
     {
         return Ok(None);
@@ -293,27 +428,17 @@ fn admit_held_credit(
 fn run_driver(service: &dyn HeldService, shared: &SharedControl) {
     let mut clock = HeldClock::default();
     let mut previous = Instant::now();
-    let mut clock_running = false;
-    let mut previous_running = false;
-    let mut previous_revision = 0;
     let (mutex, changed) = shared.as_ref();
     loop {
-        let (held, running, publication_pending, current_revision, shutdown, delivery_wait) = {
+        let poll = {
             let mut control = mutex
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            (
-                control.held,
-                control.running,
-                control.publication_pending,
-                control.revision,
-                control.shutdown,
-                std::mem::take(&mut control.delivery_wait),
-            )
+            if control.shutdown {
+                break;
+            }
+            control.sample()
         };
-        if shutdown {
-            break;
-        }
         // Poll before logical work, without waiting for retention or endpoint
         // delivery. The bounded engine outbox retains unacknowledged batches.
         service.poll_delivery();
@@ -323,25 +448,10 @@ fn run_driver(service: &dyn HeldService, shared: &SharedControl) {
         let mut can_admit = false;
         let result = (|| -> io::Result<()> {
             let status = service.status()?;
-            let active = (running || held) && !status.clock_paused;
-            if !active || !clock_running || (!running && current_revision != previous_revision) {
-                clock.reanchor();
-            } else {
-                if running != previous_running {
-                    clock.hand_over();
-                }
-                clock.advance(elapsed);
-            }
-            clock_running = active;
-            previous_running = running;
-            previous_revision = current_revision;
-            clock.observe_source(status.attachment, status.accepted_credit);
-            clock.exclude_delivery_wait(delivery_wait);
-            can_admit = active && (held || !publication_pending) && !status.frozen;
+            can_admit = clock.poll(elapsed, poll, status, || service.has_presentation_reserve());
             if can_admit
                 && clock.due()
-                && admit_held_credit(service, shared, current_revision, status.ee_tick)?
-                    == Some(true)
+                && admit_held_credit(service, shared, poll.revision, status.ee_tick)? == Some(true)
             {
                 clock.accepted();
             }
@@ -352,7 +462,7 @@ fn run_driver(service: &dyn HeldService, shared: &SharedControl) {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             control.error = Some(error);
-            control.held = false;
+            control.activity = DriverActivity::Stopped;
             control.shutdown = true;
             break;
         }
@@ -367,7 +477,7 @@ fn run_driver(service: &dyn HeldService, shared: &SharedControl) {
         if control.shutdown {
             break;
         }
-        if control.revision == current_revision {
+        if control.revision == poll.revision {
             drop(changed.wait_timeout(control, wait));
         }
     }
@@ -488,8 +598,8 @@ impl NativeBgm {
         self.driver.set_held(held);
     }
 
-    pub(crate) fn set_running(&self, running: bool) {
-        self.driver.set_running(running);
+    pub(crate) fn set_activity(&self, activity: DriverActivity) {
+        self.driver.set_activity(activity);
     }
 
     pub(crate) fn preparation_hold(&self, enabled: bool) -> BgmPreparationHold {
@@ -837,6 +947,12 @@ impl BgmBridge {
 }
 
 impl HeldService for BgmBridge {
+    fn has_presentation_reserve(&self) -> bool {
+        self.audio
+            .as_ref()
+            .is_some_and(AudioControl::has_presentation_reserve)
+    }
+
     fn status(&self) -> io::Result<HeldServiceStatus> {
         let status = self.port.status()?;
         if let Some(failure) = status.failure {
@@ -847,11 +963,15 @@ impl HeldService for BgmBridge {
             attachment: status.session_generation,
             accepted_credit: status.cut.accepted_credit,
             frozen: status.frozen || status.in_flight || status.staged_run,
-            clock_paused: status.frozen
-                && !matches!(
-                    status.barrier,
-                    Some(BgmBarrierKind::Run | BgmBarrierKind::Checkpoint)
-                ),
+            clock_paused: self
+                .audio
+                .as_ref()
+                .is_some_and(AudioControl::bgm_delivery_paused)
+                || (status.frozen
+                    && !matches!(
+                        status.barrier,
+                        Some(BgmBarrierKind::Run | BgmBarrierKind::Checkpoint)
+                    )),
         })
     }
 
@@ -878,8 +998,7 @@ struct RetainedTitleSoundState {
     host_work: Option<lycoris_audio::playback_service::RetainedHostWork>,
     selected_clock_word: u32,
     paused: bool,
-    driver_running: bool,
-    driver_held: bool,
+    activity: DriverActivity,
     failure: Option<String>,
 }
 
@@ -908,7 +1027,7 @@ impl RetainedTitleSound {
             .retained_title = true;
         let cut = native.bridge.port.cut()?;
         native.bridge.port.resume(cut)?;
-        native.set_running(true);
+        native.set_activity(DriverActivity::Running);
         if let Some(audio) = &native.bridge.audio {
             audio.resume();
         }
@@ -917,8 +1036,7 @@ impl RetainedTitleSound {
             host_work,
             selected_clock_word,
             paused: false,
-            driver_running: true,
-            driver_held: false,
+            activity: DriverActivity::Running,
             failure: None,
         }))))
     }
@@ -996,8 +1114,7 @@ impl RetainedTitleSound {
         })();
         if let Err(error) = &result {
             if let Some(native) = &state.native {
-                native.set_running(false);
-                native.set_held(false);
+                native.set_activity(DriverActivity::Stopped);
             }
             state.failure = Some(error.to_string());
         }
@@ -1006,37 +1123,38 @@ impl RetainedTitleSound {
 
     /// Whether the Continuous/Held clock runs is separate from the source freeze.
     /// In particular, thawing for one debug Step must not start a running clock.
-    pub(crate) fn set_driver_activity(&self, running: bool, held: bool) -> io::Result<()> {
+    pub(crate) fn set_driver_activity(&self, activity: DriverActivity) -> io::Result<()> {
         let mut state = self
             .0
             .lock()
             .map_err(|_| io::Error::other("title sound lock poisoned"))?;
-        state.driver_running = running;
-        state.driver_held = held;
+        state.activity = activity;
         if let Some(error) = &state.failure {
             // The first fault already stopped native credits. A paused
             // worker may keep switching the clock off each pass.
-            return if running || held {
+            return if activity != DriverActivity::Stopped {
                 Err(io::Error::other(error.clone()))
             } else {
                 Ok(())
             };
         }
         let Some(native) = state.native.as_ref() else {
-            return if running || held {
+            return if activity != DriverActivity::Stopped {
                 Err(io::Error::other("title sound stopped"))
             } else {
                 Ok(())
             };
         };
         if let Some(error) = native.take_error() {
-            native.set_running(false);
-            native.set_held(false);
+            native.set_activity(DriverActivity::Stopped);
             state.failure = Some(error.to_string());
             return Err(error);
         }
-        native.set_running(running && !state.paused);
-        native.set_held(held && !state.paused);
+        native.set_activity(if state.paused {
+            DriverActivity::Stopped
+        } else {
+            activity
+        });
         Ok(())
     }
 
@@ -1056,14 +1174,12 @@ impl RetainedTitleSound {
             .as_ref()
             .ok_or_else(|| io::Error::other("title sound stopped"))?;
         if paused {
-            native.set_running(false);
-            native.set_held(false);
+            native.set_activity(DriverActivity::Stopped);
             native.bridge.port.freeze(BgmBarrierKind::Hold)?;
         } else {
             let cut = native.bridge.port.cut()?;
             native.bridge.port.resume(cut)?;
-            native.set_running(state.driver_running);
-            native.set_held(state.driver_held);
+            native.set_activity(state.activity);
         }
         state.paused = paused;
         Ok(())
@@ -1368,3 +1484,7 @@ mod tests {
 #[cfg(test)]
 #[path = "../tests/unit/bgm_bridge/retained_title_sound.rs"]
 mod retained_title_sound_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/bgm_bridge/presentation_pressure.rs"]
+mod presentation_pressure;

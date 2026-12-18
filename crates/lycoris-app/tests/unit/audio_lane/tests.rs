@@ -23,13 +23,14 @@ fn retained_title_reconnects_without_a_run_and_keeps_the_playback_generation() -
     )?;
     let audio = AudioControl {
         link,
+        clock: service.clock(),
         control: service.control(),
         tick_origin: 0,
     };
     let native = NativeBgm::attach(port.clone(), Some(sender), Some(audio.clone()))?;
     let bridge = native.bridge.clone();
     let owner = RetainedTitleSound::new(native, 0)?;
-    owner.set_driver_activity(false, false)?;
+    owner.set_driver_activity(crate::bgm_bridge::DriverActivity::Stopped)?;
     wait_service_control(
         audio.detach_bgm_delivery(1, bridge.consumer_cut()?)?,
         "test title detach",
@@ -192,6 +193,7 @@ fn committed_run_gets_its_predecessor_ack_without_waiting_for_device_playback() 
         AudioPlaybackService::start(ServiceConfig::default(), source, EndpointProbe::new(1))?;
     let audio = AudioControl {
         link,
+        clock: service.clock(),
         control: service.control(),
         tick_origin: 0,
     };
@@ -229,6 +231,13 @@ fn committed_run_gets_its_predecessor_ack_without_waiting_for_device_playback() 
             .map_err(io::Error::other)
     };
     rendered(6)?;
+    // The device is pinned with six complete blocks. The picture waiter
+    // must not generate a seventh while the next ordinary Run is blocked.
+    assert!(audio.has_presentation_reserve());
+    native.set_activity(crate::bgm_bridge::DriverActivity::WaitingForPicture);
+    std::thread::sleep(Duration::from_millis(60));
+    native.set_activity(crate::bgm_bridge::DriverActivity::Stopped);
+    assert_eq!(port.status()?.cut.service_serial, 6);
     let _hold = audio.host_work();
     // No SAC source here: each credit occupies one of eight slots. Fill the
     // consumer first, then make the ninth ACK a prerequisite for tick 7.

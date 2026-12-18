@@ -1090,6 +1090,7 @@ impl AudioLane {
     pub fn control_handle(&self) -> Option<AudioControl> {
         Some(AudioControl {
             link: self.link.clone()?,
+            clock: self.clock.clone()?,
             control: self.service.as_ref().map(AudioPlaybackService::control)?,
             tick_origin: self.tick_origin,
         })
@@ -1350,6 +1351,7 @@ impl Drop for AudioLane {
 #[derive(Clone, Debug)]
 pub struct AudioControl {
     link: PublicationLink,
+    clock: AudioClockHandle,
     control: lycoris_audio::playback_service::ServiceControl,
     tick_origin: u64,
 }
@@ -1473,6 +1475,14 @@ impl AudioControl {
 
     pub(crate) fn bgm_delivery_paused(&self) -> bool {
         self.control.is_paused()
+    }
+
+    /// The same margin the worker keeps during live host work: one callback
+    /// (at least one block) plus one block. Priming still needs source work.
+    pub(crate) fn has_presentation_reserve(&self) -> bool {
+        let reading = self.clock.reading();
+        reading.playing
+            && reading.lead_frames >= reading.uncertainty_frames.max(2 * BLOCK_FRAMES as u64)
     }
 
     pub(crate) fn waiting_for_predecessor(

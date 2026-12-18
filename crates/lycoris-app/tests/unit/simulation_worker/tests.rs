@@ -558,6 +558,76 @@ fn visual_preparation_never_executes_runs_or_changes_the_first_digest() -> std::
 }
 
 #[test]
+fn pause_and_play_during_skip_wait_for_the_restored_boundary() -> io::Result<()> {
+    use lycoris_audio::playback_service::{
+        AudioPlaybackService, ServiceConfig, SimulatedSink, session_publication_channel,
+    };
+    let (sender, source, link) = session_publication_channel(1);
+    let service = AudioPlaybackService::start(
+        ServiceConfig::default(),
+        source,
+        SimulatedSink::try_new(48_000, 48_000, 8192)?,
+    )?;
+    let lane = crate::audio_lane::AudioLane::from_test_service(service, sender, link);
+    let audio = lane.control_handle().unwrap();
+    let wait_paused = |paused| {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while audio.bgm_delivery_paused() != paused {
+            assert!(
+                Instant::now() < deadline,
+                "audio pause state did not become {paused}"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let mut worker = preparing_worker(4)?;
+    worker.awaiting_preparation = None;
+    worker.audio.control = Some(audio.clone());
+    for tick in [Tick(2365), Tick(6769)] {
+        worker.begin_event_skip();
+        wait_paused(true);
+        worker.apply(TransportCommand::Pause);
+        worker.apply(TransportCommand::Play);
+        assert!(worker.event_skipping);
+        worker.event_skipping = false;
+        worker.playing = false;
+        worker.event_skip_resume = true;
+        worker.awaiting_first_picture = Some((4, tick));
+        worker.apply(TransportCommand::Pause);
+        assert!(!worker.event_skip_resume);
+        worker.apply(TransportCommand::Play);
+        assert!(audio.bgm_delivery_paused());
+        worker.finish_first_picture(4, tick, Ok(()));
+        wait_paused(false);
+        assert!(worker.playing);
+        assert!(!worker.status.lock().unwrap().event_skip);
+    }
+
+    // A real pause must win if there was no later Play.
+    worker.awaiting_first_picture = Some((4, Tick(7000)));
+    worker.event_skip_resume = true;
+    worker.update(|status| status.event_skip = true);
+    worker.apply(TransportCommand::Pause);
+    wait_paused(true);
+    worker.finish_first_picture(4, Tick(7000), Ok(()));
+    assert!(!worker.playing && !worker.status.lock().unwrap().event_skip);
+
+    // When the movie owns the screen there is no first picture to release.
+    worker.restored = Some(RestoredBoundary {
+        tick: 7001,
+        saved_digest: Default::default(),
+    });
+    worker.update(|status| status.event_skip = true);
+    worker.apply(TransportCommand::Play);
+    assert!(!worker.playing && worker.event_skip_resume);
+    worker.restored = None;
+    worker.finish_restored_playback();
+    wait_paused(false);
+    assert!(worker.playing && !worker.status.lock().unwrap().event_skip);
+    Ok(())
+}
+
+#[test]
 fn first_picture_wait_preserves_tick_digest_and_rejects_stale_acknowledgements()
 -> std::io::Result<()> {
     let mut worker = preparing_worker(4)?;

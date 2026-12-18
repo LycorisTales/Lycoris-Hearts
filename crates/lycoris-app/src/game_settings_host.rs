@@ -1245,6 +1245,26 @@ impl Game {
         self.settings_return_probe = Some(Instant::now() + Duration::from_millis(250));
     }
 
+    /// Settings already pauses the world, so a system suspension won't
+    /// produce a second world-pause edge to stop the menu and caller music.
+    pub(super) fn sync_settings_audio_pause(&mut self, now: Instant) -> bool {
+        let pause_menu = self.suspended
+            || (self.state_io.paused()
+                && self.settings_finishing.is_none()
+                && self.settings_completion.is_none());
+        if self.settings_session.is_some() && self.settings_audio_paused != pause_menu {
+            if let Some(audio) = &self.settings_audio
+                && let Err(error) = audio.set_paused(pause_menu)
+                && let Some(session) = &mut self.settings_session
+            {
+                session.error = format!("Settings audio: {error}");
+            }
+            self.settings_audio_paused = pause_menu;
+            self.settings_audio_next_tick = now + Duration::from_nanos(16_666_667);
+        }
+        pause_menu
+    }
+
     pub(super) fn poll_settings(&mut self) {
         let now = Instant::now();
         let refreshed =
@@ -1291,19 +1311,7 @@ impl Game {
         }
         // The game beneath Settings is already paused. F6 and state dialogs
         // pause the menu itself, but a checked load needs its exit fade.
-        let pause_menu = self.state_io.paused()
-            && self.settings_finishing.is_none()
-            && self.settings_completion.is_none();
-        if self.settings_session.is_some() && self.settings_audio_paused != pause_menu {
-            if let Some(audio) = &self.settings_audio
-                && let Err(error) = audio.set_paused(pause_menu)
-                && let Some(session) = &mut self.settings_session
-            {
-                session.error = format!("Settings audio: {error}");
-            }
-            self.settings_audio_paused = pause_menu;
-            self.settings_audio_next_tick = now + Duration::from_nanos(16_666_667);
-        }
+        let pause_menu = self.sync_settings_audio_pause(now);
         if self.settings_session.is_some() && !pause_menu {
             self.refresh_settings_output_status();
             // A stall longer than a few ticks (switching the text font
@@ -2068,6 +2076,29 @@ mod tests {
         output.textures_delta.clear();
         assert!(!game.native_settings.close_ready());
         game.native_settings.acknowledge_painted();
+    }
+
+    #[test]
+    fn suspending_in_settings_pauses_the_menu_and_preserves_a_manual_pause() {
+        let mut game = isolated_game();
+        game.open_settings(SettingsCaller::Camp);
+        let start = Instant::now();
+        for i in 1..=3 {
+            let now = start + Duration::from_secs(i * 40);
+            game.suspended = true;
+            assert!(game.sync_settings_audio_pause(now));
+            assert!(game.settings_audio_paused && game.paused);
+            game.suspended = false;
+            let resume = now + Duration::from_secs(30);
+            assert!(!game.sync_settings_audio_pause(resume));
+            assert!(game.settings_audio_next_tick > resume);
+            assert!(!game.settings_audio_paused && game.paused);
+        }
+        game.keyboard_shortcuts(KeyCode::F6, "F6".into());
+        game.suspended = true;
+        game.sync_settings_audio_pause(Instant::now());
+        game.suspended = false;
+        assert!(game.sync_settings_audio_pause(Instant::now()));
     }
 
     #[test]

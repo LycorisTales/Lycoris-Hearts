@@ -16,7 +16,7 @@ mod title_reset;
 use crate::movie_view::MovieBridge;
 use crate::{
     audio_lane::AudioControl,
-    bgm_bridge::NativeBgm,
+    bgm_bridge::{DriverActivity, NativeBgm},
     lycostate::SessionSnapshot,
     metrics::{RunStageRow, SimulationCalibration, Stage, StageSamples},
     playback::{MailboxRefusal, PlayRequest, PlaybackPhase, PreparationFacts, SnapshotMailbox},
@@ -80,7 +80,7 @@ fn control_boundary_batch(field: bool, due: u64) -> u64 {
 /// held player input at accelerated speed. Retain the next sequential Run's
 /// deadline, without changing executed ticks or any engine state. Viewer
 /// playback keeps its existing wall-clock debt policy.
-fn paced_control_due(field: bool, clock: &mut FixedStepClock) -> u64 {
+pub(crate) fn paced_control_due(field: bool, clock: &mut FixedStepClock) -> u64 {
     if field && clock.due() > 1 {
         clock.active_nanos = clock
             .rate
@@ -1685,7 +1685,7 @@ impl Worker {
         self.step_budget = 0;
         self.resume_bgm_host()?;
         if let Some(owner) = self.audio.retained_title_sound.clone() {
-            owner.set_driver_activity(true, false)?;
+            owner.set_driver_activity(DriverActivity::Running)?;
             owner.set_paused(false)?;
             // The menu now owns continuous sound; release must not stop it.
             self.audio.retained_title_sound = None;
@@ -1715,28 +1715,30 @@ impl Worker {
         }
         // An Event Skip's Runs take their own music clock credits, as an
         // unpaced span's do; the host driver must not credit beside them.
-        let running = self.playing
-            && self.fast_forward_remaining() == 0
-            && !self.event_skipping
-            && !self.halted
-            && !self.bgm_frozen_for_host;
-        let held = !self.halted
-            && !menu_paused
+        let active = !self.halted
             && !self.bgm_frozen_for_host
             && !self.event_skipping
-            && (self.settings_pending()
-                || self.settings_music_retained
-                || self.awaiting_transition_picture.is_some()
-                || (self.mailbox.ordered()
-                    && !self
-                        .mailbox
-                        .has_capacity_in_epoch(self.epoch.load(Ordering::Acquire))));
+            && self.fast_forward_remaining() == 0;
+        let running = self.playing && active;
+        let host_hold = self.settings_pending()
+            || self.settings_music_retained
+            || self.awaiting_transition_picture.is_some();
+        let activity = if running
+            && !host_hold
+            && self.mailbox.ordered()
+            && !self
+                .mailbox
+                .has_capacity_in_epoch(self.epoch.load(Ordering::Acquire))
+        {
+            DriverActivity::WaitingForPicture
+        } else {
+            DriverActivity::new(running, active && !menu_paused && host_hold)
+        };
         if let Some(bgm) = &self.bgm {
-            bgm.set_running(running);
-            bgm.set_held(held);
+            bgm.set_activity(activity);
         }
         if let Some(owner) = &self.audio.retained_title_sound {
-            owner.set_driver_activity(running, held)?;
+            owner.set_driver_activity(activity)?;
         }
         Ok(())
     }
@@ -1747,8 +1749,7 @@ impl Worker {
         }
         self.mute_motor_publication();
         if let Some(bgm) = &self.bgm {
-            bgm.set_running(false);
-            bgm.set_held(false);
+            bgm.set_activity(DriverActivity::Stopped);
         }
         if let Some(session) = &mut self.session {
             session.freeze_bgm_for_host()?;
@@ -1934,6 +1935,8 @@ impl Worker {
     /// committing sound, until its bounded delivery overflows.
     fn resume_audio_if_ready(&self) {
         if self.playing
+            && !self.halted
+            && !self.event_skipping
             && self.awaiting_preparation.is_none()
             && !self.settings_pending()
             && self.awaiting_first_picture.is_none()
@@ -2517,10 +2520,9 @@ impl Worker {
         // before its normal publication, capture, or status work can be delayed.
         // The caller's Run takes the music back from the Camp Config hold.
         self.settings_music_retained = false;
-        let native_preparation = self
-            .bgm
-            .as_ref()
-            .map(|bgm| bgm.preparation_hold(!self.halted && !self.bgm_frozen_for_host));
+        let native_preparation = self.bgm.as_ref().map(|bgm| {
+            bgm.preparation_hold(!unpaced_run && !self.halted && !self.bgm_frozen_for_host)
+        });
         let Some(session) = self.session.as_mut() else {
             return false;
         };
@@ -2583,6 +2585,10 @@ impl Worker {
         let (outcome, timings) = match run {
             Ok(pair) => pair,
             Err(error) => {
+                // There is no ordinary batch to publish on this path.
+                if let Some(bgm) = &self.bgm {
+                    bgm.finish_publication();
+                }
                 self.committed_motor = None;
                 self.committed_motor_unpaced = false;
                 let parsed_clip_cache = session.parsed_clip_cache_stats();
@@ -3365,6 +3371,13 @@ impl Worker {
                     self.start();
                 }
                 if self.session.is_some() {
+                    if self.restored.is_some() && self.status.lock().is_ok_and(|s| s.event_skip) {
+                        // Pause may have cancelled automatic Play while the
+                        // skipped scene was reloading. Honor an explicit Play
+                        // at its first picture, after audio reconstruction.
+                        self.event_skip_resume = true;
+                        return true;
+                    }
                     if self
                         .bgm
                         .as_ref()
@@ -3808,10 +3821,9 @@ impl Worker {
     fn run_event_skip_batch(&mut self) {
         let mut done = false;
         for _ in 0..FAST_FORWARD_BATCH_RUNS {
-            let hold = self
-                .bgm
-                .as_ref()
-                .map(|bgm| bgm.preparation_hold(!self.halted && !self.bgm_frozen_for_host));
+            // The skip already disabled the host driver. Reopening a
+            // preparation hold here would grant extra credits on slow Runs
+            // while the physical endpoint is paused.
             let Some(session) = self.session.as_mut() else {
                 done = true;
                 break;
@@ -3830,9 +3842,6 @@ impl Worker {
                 if let Err(error) = session.run_once() {
                     self.note(format!("event skip closing Run failed: {error}"));
                 }
-                if let Some(bgm) = &self.bgm {
-                    bgm.finish_publication();
-                }
                 done = true;
                 break;
             }
@@ -3840,13 +3849,9 @@ impl Worker {
             // held to ask for the skip would answer its button checks.
             session.replace_pad_state(scheduled_pad(&self.scripted_pad, session.tick().0 + 1));
             let run = session.run_once();
-            drop(hold);
             match run {
                 Ok((outcome, _)) => {
                     self.event_skip_runs += 1;
-                    if let Some(bgm) = &self.bgm {
-                        bgm.finish_publication();
-                    }
                     if outcome.finished {
                         done = true;
                         break;
@@ -4118,11 +4123,16 @@ impl Worker {
                 "restored tick {} picture was refused: {error:?}",
                 target.0
             ));
+        } else if movie_active {
+            // A movie owns presentation. No first-picture ACK will arrive.
+            self.finish_restored_playback();
         }
     }
 
     fn fail_restore(&mut self, message: String) {
         self.playing = false;
+        self.event_skip_resume = false;
+        self.update(|status| status.event_skip = false);
         self.restore_snapshot = None;
         self.restored = None;
         self.note(format!("state restore failed: {message}"));
@@ -4184,7 +4194,7 @@ impl Worker {
     fn release(&mut self) {
         self.retire_motor_commit();
         if let Some(owner) = &self.audio.retained_title_sound
-            && let Err(error) = owner.set_driver_activity(false, false)
+            && let Err(error) = owner.set_driver_activity(DriverActivity::Stopped)
         {
             self.note(format!("title sound stop failed: {error}"));
         }
@@ -4282,8 +4292,7 @@ impl Worker {
         self.step_budget = 0;
         self.freeze_for_capture.store(false, Ordering::Release);
         if let Some(bgm) = &self.bgm {
-            bgm.set_running(false);
-            bgm.set_held(false);
+            bgm.set_activity(DriverActivity::Stopped);
         }
         if let Some(audio) = self.audio.control.as_ref() {
             audio.pause();
@@ -4291,7 +4300,7 @@ impl Worker {
         let result = (|| -> Result<SessionSnapshot, String> {
             if let Some(owner) = &self.audio.retained_title_sound {
                 owner
-                    .set_driver_activity(false, false)
+                    .set_driver_activity(DriverActivity::Stopped)
                     .map_err(|error| error.to_string())?;
                 owner.set_paused(true).map_err(|error| error.to_string())?;
             }
@@ -4421,21 +4430,29 @@ impl Worker {
         if let Err(message) = result {
             self.playing = false;
             self.event_skip_resume = false;
+            self.update(|status| status.event_skip = false);
             self.release();
             self.note(format!("first picture preparation failed: {message}"));
             self.set_phase(PlaybackPhase::Failed { message });
-        } else if self.restored.is_none() && std::mem::take(&mut self.event_skip_resume) {
-            // The skip's end state is on screen: play on from it.
-            if let Err(error) = self.resume_bgm_host() {
-                self.apply_bgm_source_fault(error);
-            } else {
-                self.playing = true;
-                self.resume_audio_if_ready();
-                self.set_phase(PlaybackPhase::Playing);
-                self.update(|status| status.event_skip = false);
-            }
+        } else if self.restored.is_none() {
+            self.finish_restored_playback();
         }
         self.refresh_motor_publication();
+    }
+
+    fn finish_restored_playback(&mut self) {
+        self.update(|status| status.event_skip = false);
+        if std::mem::take(&mut self.event_skip_resume) && !self.halted {
+            if let Err(error) = self.resume_bgm_host() {
+                self.apply_bgm_source_fault(error);
+                return;
+            }
+            self.playing = true;
+            self.set_phase(PlaybackPhase::Playing);
+        }
+        // Pause cancels auto-play. A subsequent explicit Play may already
+        // have arrived while waiting for the picture and deferred audio.
+        self.resume_audio_if_ready();
     }
 
     /// Let the held session carry on: the host painted the tick, or the hold

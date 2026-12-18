@@ -8,17 +8,16 @@ fn disabling_retained_sound_after_a_terminal_fault_or_stop_is_idempotent() -> io
             host_work: None,
             selected_clock_word: 0,
             paused: true,
-            driver_running: false,
-            driver_held: false,
+            activity: DriverActivity::Stopped,
             failure: failure.clone(),
         })));
         for _ in 0..3 {
-            owner.set_driver_activity(false, false)?;
+            owner.set_driver_activity(DriverActivity::Stopped)?;
         }
         assert_eq!(owner.0.lock().unwrap().failure, failure);
-        assert!(owner.set_driver_activity(true, false).is_err());
-        assert!(owner.set_driver_activity(false, true).is_err());
-        owner.set_driver_activity(false, false)?;
+        assert!(owner.set_driver_activity(DriverActivity::Running).is_err());
+        assert!(owner.set_driver_activity(DriverActivity::Held).is_err());
+        owner.set_driver_activity(DriverActivity::Stopped)?;
         assert_eq!(owner.0.lock().unwrap().failure, failure);
     }
     Ok(())
