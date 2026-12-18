@@ -778,7 +778,7 @@ struct Game {
     verification_frame_diagnostic: Option<Instant>,
     settings_pad: Vec<(u64, u16, [u8; 4])>,
     settings_captures: Vec<frame_surface::WindowCaptureRequest>,
-    settings_scripted_held: u16,
+    settings_scripted_held: settings_host::ControllerNavigation,
     /// The left stick while the speaker room is up (x right, y down).
     settings_stick: [f32; 2],
     /// Speaker Settings fades the BGM out and back: the Music bus scale.
@@ -933,7 +933,7 @@ struct Game {
     smoke_frames: Option<u64>,
     editor_events: Vec<egui::Event>,
     editor_keyboard: menu_input::KeyboardNavigation,
-    editor_held: u16,
+    editor_held: settings_host::ControllerNavigation,
     editor_repeat: settings_host::NavigationRepeat,
     smoke_cycles: Option<u64>,
     completed_cycles: u64,
@@ -1165,7 +1165,7 @@ impl Game {
             settings_stick: [0.0; 2],
             settings_music_duck: 1.0,
             settings_captures,
-            settings_scripted_held: 0,
+            settings_scripted_held: settings_host::ControllerNavigation::default(),
             settings_audio_devices: Vec::new(),
             settings_audio_status: None,
             settings_output_status: None,
@@ -1296,7 +1296,7 @@ impl Game {
             blocked_held: 0,
             editor_events: Vec::new(),
             editor_keyboard: menu_input::KeyboardNavigation::default(),
-            editor_held: 0,
+            editor_held: settings_host::ControllerNavigation::default(),
             editor_repeat: Default::default(),
             persist_boot_source: args.smoke_frames.is_none() && args.smoke_cycles.is_none(),
             mods_enabled,
@@ -1579,7 +1579,7 @@ impl Game {
         self.settings_session = None;
         self.settings_return_probe = None;
         self.settings_return_verified = false;
-        self.settings_scripted_held = 0;
+        self.settings_scripted_held.reset();
         self.controls_editor = ControlsEditor::new();
         if let Some(mut audio) = self.settings_audio.take() {
             audio.finish();
@@ -3638,12 +3638,8 @@ impl Game {
                     held |= 64;
                 }
             }
-            settings_host::append_navigation_events(
-                &mut self.editor_events,
-                self.settings_scripted_held,
-                held,
-            );
-            self.settings_scripted_held = held;
+            self.settings_scripted_held
+                .update(&mut self.editor_events, held);
         }
         input.events.append(&mut self.editor_events);
         // `touch_controls_visible`, by field: the window is borrowed here.
@@ -5443,17 +5439,12 @@ impl Game {
                         [input.sticks[0], input.sticks[1]],
                     );
                 }
-                settings_host::append_navigation_events(
-                    &mut self.editor_events,
-                    self.editor_held,
-                    held,
-                );
+                self.editor_held.update(&mut self.editor_events, held);
                 self.editor_repeat
                     .run(&mut self.editor_events, held, Instant::now());
-                self.editor_held = held;
                 self.settings_stick = stick;
             } else {
-                self.editor_held = 0;
+                self.editor_held.clear(&mut self.editor_events);
                 self.editor_repeat = Default::default();
                 self.settings_stick = [0.0; 2];
             }

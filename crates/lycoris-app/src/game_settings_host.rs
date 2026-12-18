@@ -36,33 +36,72 @@ const MUSIC_DUCK_STEP: f32 = 1.0 / 30.0;
 /// The most 60 Hz menu ticks one frame catches up; a longer stall is dropped.
 const SETTINGS_CATCH_UP_TICKS: u32 = 4;
 
-pub(super) fn append_navigation_events(events: &mut Vec<egui::Event>, previous: u16, held: u16) {
-    for (bit, key) in [
-        (16, egui::Key::ArrowUp),
-        (64, egui::Key::ArrowDown),
-        (128, egui::Key::ArrowLeft),
-        (32, egui::Key::ArrowRight),
-        (lycoris_engine::pad::confirm_button(), egui::Key::Enter),
-        (lycoris_engine::pad::cancel_button(), egui::Key::Escape),
-        (1024, egui::Key::PageUp),
-        (2048, egui::Key::PageDown),
-        // L2 and R2: a list longer than its window pages, as the Camp's do.
-        (256, egui::Key::Home),
-        (512, egui::Key::End),
-        // Triangle: Speaker Settings opens and plays Flau's voice with it.
-        (4096, egui::Key::Tab),
-        // Select: Speaker Settings puts the speakers back.
-        (1, egui::Key::Backspace),
-    ] {
-        if (previous ^ held) & bit != 0 {
-            events.push(egui::Event::Key {
-                key,
-                physical_key: None,
-                pressed: held & bit != 0,
-                repeat: false,
-                modifiers: Default::default(),
-            });
+/// Tracks which `egui::Key` each held PS2 controller bit was pressed as, so
+/// swapping the Confirm/Cancel layout while a button is held still releases
+/// the original `egui::Key` (matching [`super::menu_input::KeyboardNavigation`]).
+#[derive(Default)]
+pub(super) struct ControllerNavigation {
+    held: Vec<(u16, egui::Key)>,
+}
+
+impl ControllerNavigation {
+    fn key_event(key: egui::Key, pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Default::default(),
         }
+    }
+
+    pub(super) fn update(&mut self, events: &mut Vec<egui::Event>, held: u16) {
+        let mut released = Vec::new();
+        self.held.retain(|&(bit, key)| {
+            if held & bit == 0 {
+                released.push(key);
+                false
+            } else {
+                true
+            }
+        });
+        for key in released {
+            if !self.held.iter().any(|&(_, active)| active == key) {
+                events.push(Self::key_event(key, false));
+            }
+        }
+        for (bit, key) in [
+            (16, egui::Key::ArrowUp),
+            (64, egui::Key::ArrowDown),
+            (128, egui::Key::ArrowLeft),
+            (32, egui::Key::ArrowRight),
+            (lycoris_engine::pad::confirm_button(), egui::Key::Enter),
+            (lycoris_engine::pad::cancel_button(), egui::Key::Escape),
+            (1024, egui::Key::PageUp),
+            (2048, egui::Key::PageDown),
+            // L2 and R2: a list longer than its window pages, as the Camp's do.
+            (256, egui::Key::Home),
+            (512, egui::Key::End),
+            // Triangle: Speaker Settings opens and plays Flau's voice with it.
+            (4096, egui::Key::Tab),
+            // Select: Speaker Settings puts the speakers back.
+            (1, egui::Key::Backspace),
+        ] {
+            if held & bit != 0 && !self.held.iter().any(|&(active_bit, _)| active_bit == bit) {
+                if !self.held.iter().any(|&(_, active_key)| active_key == key) {
+                    events.push(Self::key_event(key, true));
+                }
+                self.held.push((bit, key));
+            }
+        }
+    }
+
+    pub(super) fn clear(&mut self, events: &mut Vec<egui::Event>) {
+        self.update(events, 0);
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.held.clear();
     }
 }
 
@@ -664,14 +703,9 @@ impl Game {
         self.settings_close_intent = CloseIntent::End;
         self.editor_events.clear();
         self.editor_keyboard.clear(&mut self.editor_events);
-        append_navigation_events(
-            &mut self.editor_events,
-            self.editor_held | self.settings_scripted_held,
-            0,
-        );
-        self.editor_held = 0;
+        self.editor_held.clear(&mut self.editor_events);
         self.editor_repeat = Default::default();
-        self.settings_scripted_held = 0;
+        self.settings_scripted_held.clear(&mut self.editor_events);
         self.input_release_gate.enter_settings();
         self.keyboard = 0;
         self.pad = Ps2PadState::default();
@@ -1175,13 +1209,8 @@ impl Game {
         self.keyboard = 0;
         self.editor_events.clear();
         self.editor_keyboard.clear(&mut self.editor_events);
-        append_navigation_events(
-            &mut self.editor_events,
-            self.editor_held | self.settings_scripted_held,
-            0,
-        );
-        self.editor_held = 0;
-        self.settings_scripted_held = 0;
+        self.editor_held.clear(&mut self.editor_events);
+        self.settings_scripted_held.clear(&mut self.editor_events);
         self.input_release_gate.block();
         self.pad = Ps2PadState::default();
         self.pad_delivery = PadDelivery::default();
@@ -2135,7 +2164,7 @@ mod tests {
         let (held, _) = game.native_settings.controller_navigation(0, stick);
         assert_eq!(held, DOWN);
         let start = Instant::now();
-        append_navigation_events(&mut game.editor_events, 0, held);
+        game.editor_held.update(&mut game.editor_events, held);
         game.editor_repeat.run(&mut game.editor_events, held, start);
         paint_settings(&mut game);
         assert!(
@@ -2178,8 +2207,7 @@ mod tests {
                     Some(held),
                 );
             } else {
-                append_navigation_events(&mut game.editor_events, 0, 16384);
-                game.editor_held = 16384;
+                game.editor_held.update(&mut game.editor_events, 16384);
             }
             deliver_navigation(&mut game);
             assert!(game.ctx.input(|input| input.key_down(egui::Key::Enter)));
@@ -2215,7 +2243,7 @@ mod tests {
                     Some(16384),
                 );
             } else {
-                append_navigation_events(&mut game.editor_events, 0, 16384);
+                game.editor_held.update(&mut game.editor_events, 16384);
             }
             deliver_navigation(&mut game);
             assert!(game.ctx.input(|input| input.key_pressed(egui::Key::Enter)));
@@ -2361,5 +2389,59 @@ mod tests {
         game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::Back));
         complete_close_after_surface_paint(&mut game);
         assert!(game.settings_session.is_none());
+    }
+
+    #[test]
+    fn swapping_confirm_button_and_backing_out_keeps_left_stick_navigation() {
+        use lycoris_engine::pad::{CIRCLE, CROSS, DOWN};
+        for (build, initial_confirm) in [
+            (Some(lycoris_core::GameBuild::Japan), CIRCLE),
+            (Some(lycoris_core::GameBuild::Usa), CROSS),
+        ] {
+            let mut game = isolated_game();
+            game.normal_save_build = build;
+            game.sync_confirm_buttons();
+            game.open_settings(SettingsCaller::Application);
+            game.controls_editor = ControlsEditor::new();
+            game.native_settings.advance_ui(15.0);
+            paint_settings(&mut game);
+            paint_settings(&mut game);
+
+            // Press the current confirm button and swap the layout before release.
+            game.editor_held
+                .update(&mut game.editor_events, initial_confirm);
+            deliver_navigation(&mut game);
+            assert!(game.ctx.input(|input| input.key_down(egui::Key::Enter)));
+
+            game.settings.confirm_swapped = true;
+            game.sync_confirm_buttons();
+
+            // Holding the same physical button across the swap must not trigger Escape,
+            // and releasing it must release Enter cleanly.
+            game.editor_held
+                .update(&mut game.editor_events, initial_confirm);
+            deliver_navigation(&mut game);
+            assert!(!game.ctx.input(|input| input.key_down(egui::Key::Escape)));
+            game.editor_held.update(&mut game.editor_events, 0);
+            deliver_navigation(&mut game);
+            assert!(!game.ctx.input(|input| input.key_down(egui::Key::Enter)));
+
+            // Backing out disarms input until all keys are up; releasing the new
+            // cancel button (the old confirm button) must re-arm left-stick navigation.
+            game.native_settings.open();
+            game.native_settings.advance_ui(15.0);
+            paint_settings(&mut game);
+            game.editor_held
+                .update(&mut game.editor_events, initial_confirm);
+            deliver_navigation(&mut game);
+            assert!(game.ctx.input(|input| input.key_down(egui::Key::Escape)));
+            game.editor_held.update(&mut game.editor_events, 0);
+            paint_settings(&mut game);
+            paint_settings(&mut game);
+
+            let (held, _) = game.native_settings.controller_navigation(0, [0.0, 1.0]);
+            assert_eq!(held, DOWN, "left stick locked out for {build:?}");
+        }
+        lycoris_engine::pad::set_confirm_layout(false, false);
     }
 }
