@@ -36,6 +36,10 @@ struct Shared {
     slots: Box<[Slot]>,
     head: AtomicUsize,
     tail: AtomicUsize,
+    // A paused device may still have one render in flight. Only the reader
+    // or a paused re-prime may advance tail, never both.
+    reading: AtomicBool,
+    passed_ends: AtomicUsize,
     generation: AtomicU64,
     /// Ring index of the first slot the producer wrote for `first_generation`.
     /// Every earlier slot belongs to an older generation, so the consumer can
@@ -50,8 +54,8 @@ struct Shared {
 
 /// The producer, its finished generation, and the generation it last opened.
 pub struct Producer(Arc<Shared>, Option<Generation>, Option<Generation>);
-/// The consumer, its completed generation, and the end markers it has passed.
-pub struct Consumer(Arc<Shared>, Option<Generation>, usize);
+/// The consumer and its completed generation.
+pub struct Consumer(Arc<Shared>, Option<Generation>);
 pub struct Control(Arc<Shared>);
 
 pub(crate) struct GenerationObserver(Arc<Shared>);
@@ -78,6 +82,8 @@ pub fn channel(capacity: usize) -> Result<(Producer, Consumer, Control), Error> 
         slots,
         head: AtomicUsize::new(0),
         tail: AtomicUsize::new(0),
+        reading: AtomicBool::new(false),
+        passed_ends: AtomicUsize::new(0),
         generation: AtomicU64::new(1),
         first_head: AtomicUsize::new(0),
         first_generation: AtomicU64::new(0),
@@ -86,7 +92,7 @@ pub fn channel(capacity: usize) -> Result<(Producer, Consumer, Control), Error> 
     });
     Ok((
         Producer(Arc::clone(&shared), None, None),
-        Consumer(Arc::clone(&shared), None, 0),
+        Consumer(Arc::clone(&shared), None),
         Control(shared),
     ))
 }
@@ -110,6 +116,37 @@ impl Control {
 }
 
 impl Producer {
+    /// Only for a paused stream. The exclusive producer borrow prevents a
+    /// concurrent enqueue. If a callback is finishing, leave both cursors
+    /// and the generation untouched and let the worker retry off callback.
+    pub(crate) fn try_reprime(
+        &mut self,
+        control: &mut Control,
+    ) -> Result<Option<Generation>, Error> {
+        let shared = &self.0;
+        if !Arc::ptr_eq(shared, &control.0) {
+            return Err(Error::StaleGeneration);
+        }
+        if shared
+            .reading
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            return Ok(None);
+        }
+        let result = control.invalidate();
+        if result.is_ok() {
+            shared
+                .tail
+                .store(shared.head.load(Ordering::Relaxed), Ordering::Release);
+            shared
+                .passed_ends
+                .store(shared.ends.load(Ordering::Relaxed), Ordering::Relaxed);
+        }
+        shared.reading.store(false, Ordering::Release);
+        result.map(Some)
+    }
+
     /// Frames this producer could enqueue right now.
     ///
     /// A lower bound: the consumer only ever frees more. It lets a converting
@@ -221,7 +258,33 @@ pub struct RenderReport {
     pub completion_silence_frames: usize,
 }
 
+/// One non-blocking claim covers every scratch chunk of a device callback.
+pub(crate) struct RenderGuard<'a> {
+    consumer: &'a mut Consumer,
+}
+
+impl Drop for RenderGuard<'_> {
+    fn drop(&mut self) {
+        self.consumer.0.reading.store(false, Ordering::Release);
+    }
+}
+
+impl RenderGuard<'_> {
+    pub(crate) fn render(&mut self, output: &mut [StereoFrame]) -> RenderReport {
+        let generation = Generation(self.consumer.0.generation.load(Ordering::Acquire));
+        self.consumer.render_generation(output, generation)
+    }
+}
+
 impl Consumer {
+    pub(crate) fn try_render(&mut self) -> Option<RenderGuard<'_>> {
+        self.0
+            .reading
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .ok()?;
+        Some(RenderGuard { consumer: self })
+    }
+
     pub(crate) fn generation_observer(&self) -> GenerationObserver {
         GenerationObserver(Arc::clone(&self.0))
     }
@@ -232,8 +295,18 @@ impl Consumer {
     /// A queued end marker immediately beyond a full output buffer is consumed
     /// on the next nonempty render. Post-completion silence is not an underrun.
     pub fn render(&mut self, output: &mut [StereoFrame]) -> RenderReport {
-        let generation = Generation(self.0.generation.load(Ordering::Acquire));
-        self.render_generation(output, generation)
+        if let Some(mut guard) = self.try_render() {
+            return guard.render(output);
+        }
+        output.fill([0; 2]);
+        RenderReport {
+            generation: Generation(self.0.generation.load(Ordering::Acquire)),
+            rendered_frames: 0,
+            discarded_frames: 0,
+            missing_frames: output.len(),
+            completed: false,
+            completion_silence_frames: 0,
+        }
     }
 
     fn render_generation(
@@ -244,6 +317,7 @@ impl Consumer {
         let shared = &self.0;
         let head = shared.head.load(Ordering::Acquire);
         let mut tail = shared.tail.load(Ordering::Relaxed);
+        let mut passed_ends = shared.passed_ends.load(Ordering::Relaxed);
         let mut report = RenderReport {
             generation,
             rendered_frames: 0,
@@ -263,7 +337,7 @@ impl Consumer {
             }
             if slot_generation == generation.0 {
                 if slot.end.load(Ordering::Relaxed) {
-                    self.2 = self.2.wrapping_add(1);
+                    passed_ends = passed_ends.wrapping_add(1);
                     self.1 = Some(generation);
                     report.completed = true;
                     tail = tail.wrapping_add(1);
@@ -283,8 +357,9 @@ impl Consumer {
                     let skip = first.wrapping_sub(tail);
                     if skip != 0 && skip <= head.wrapping_sub(tail) {
                         let ends = shared.first_ends.load(Ordering::Relaxed);
-                        report.discarded_frames += skip.saturating_sub(ends.wrapping_sub(self.2));
-                        self.2 = ends;
+                        report.discarded_frames +=
+                            skip.saturating_sub(ends.wrapping_sub(passed_ends));
+                        passed_ends = ends;
                         tail = first;
                         continue;
                     }
@@ -294,13 +369,14 @@ impl Consumer {
                 }
                 stale_slots += 1;
                 if slot.end.load(Ordering::Relaxed) {
-                    self.2 = self.2.wrapping_add(1);
+                    passed_ends = passed_ends.wrapping_add(1);
                 } else {
                     report.discarded_frames += 1;
                 }
             }
             tail = tail.wrapping_add(1);
         }
+        shared.passed_ends.store(passed_ends, Ordering::Relaxed);
         shared.tail.store(tail, Ordering::Release);
         output[report.rendered_frames..].fill([0; 2]);
         report.missing_frames -= report.rendered_frames;

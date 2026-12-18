@@ -1551,6 +1551,15 @@ impl BlockSink for MediaEventSink {
             return Err(io::Error::other("event media route is stale"));
         };
         let next_generation = route.generation.saturating_add(1);
+        eprintln!(
+            "event audio re-prime: route={:?} token={} generation={}->{} sample={} retained_frames={}",
+            core.selected,
+            self.token,
+            route.generation,
+            next_generation,
+            timeline_sample,
+            core.event_pcm.len()
+        );
         let gap = if core.selected == (MediaSelector::Event { token: self.token }) {
             core.sink_mut()?.reprime_at(timeline_sample)?
         } else {

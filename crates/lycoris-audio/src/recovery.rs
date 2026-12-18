@@ -481,7 +481,18 @@ impl DeviceSession {
         let live = self.live.as_mut().ok_or(SessionError::NoDevice)?;
         let needed = usize::try_from(self.converter.output_frames_for(block.len())?)
             .map_err(|_| io::Error::other("converted block is unrepresentable"))?;
-        if needed > live.producer.available() {
+        let available = live.producer.available();
+        if needed > available {
+            if self.device_frames_submitted == 0 {
+                eprintln!(
+                    "audio prime refused: session={} transport={} rate={} input={} needed={needed} available={available} capacity={}",
+                    self.generation,
+                    live.generation.value(),
+                    self.device_rate,
+                    block.len(),
+                    self.config.queue_frames,
+                );
+            }
             // Backpressure. Nothing converted, nothing enqueued, no position
             // moved: the caller keeps its PCM exactly as the transport intends.
             return Ok(SubmitReport::default());
@@ -623,13 +634,36 @@ impl DeviceSession {
         }
         let started = Instant::now();
         let generation_before = self.generation;
-        let consumed_timeline = self.consumed_timeline_sample();
         let live = self.live.as_mut().expect("checked above");
         live.device.pause()?;
         live.watch = OutputWatch::default();
+        // A paused callback cannot retire stale PCM. Reclaim it before we
+        // require the first new block to fit, even on consecutive restores.
+        let waiting = Instant::now();
+        let next = loop {
+            if let Some(next) = live
+                .producer
+                .try_reprime(&mut live.control)
+                .map_err(transport_error)?
+            {
+                break next;
+            }
+            if waiting.elapsed() >= Duration::from_millis(100) {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "audio callback still active during paused re-prime",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
         let consumed = live.device.stats.generation_rendered(live.generation);
         let device_frames_discarded = self.device_frames_submitted.saturating_sub(consumed);
-        live.generation = live.control.invalidate().map_err(transport_error)?;
+        live.device
+            .stats
+            .discarded_frames
+            .fetch_add(device_frames_discarded, Ordering::Relaxed);
+        live.generation = next;
+        let consumed_timeline = self.timeline_position(consumed);
         self.converter.reset();
         self.generation += 1;
         self.origin = timeline_sample;

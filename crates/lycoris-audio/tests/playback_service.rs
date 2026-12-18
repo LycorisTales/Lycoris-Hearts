@@ -1377,6 +1377,65 @@ fn a_retried_primary_block_delivers_its_current_secondary_mix_exactly_once() -> 
 // --- 9. snapshot restores ------------------------------------------------------
 
 #[test]
+fn consecutive_event_skips_keep_the_native_audio_worker_receiving() -> io::Result<()> {
+    use lycoris_audio::bgm_output::BgmConsumerCut;
+    let (sender, source, link) = session_publication_channel(1);
+    let (sink, pcm, _) = controlled_bgm_sink();
+    let service = AudioPlaybackService::start(fast_config(800), source, sink)?;
+    let control = service.control();
+    for (index, saved) in [2365, 6769].into_iter().enumerate() {
+        control.pause()?;
+        let generation = link.next_generation();
+        assert!(link.begin_snapshot_generation(generation, saved));
+        let cut = BgmConsumerCut {
+            ee_tick: saved,
+            service_serial: saved,
+            span_serial: saved,
+        };
+        control
+            .restore_snapshot(saved, generation, Some((9, cut)))?
+            .recv_timeout(Duration::from_secs(3))
+            .map_err(io::Error::other)??;
+        // The controlled endpoint never drains the previous generation.
+        for tick in saved + 1..=saved + 6 {
+            sender.publish(&native_transport_publication(
+                generation,
+                startup_sound_transport_batch(tick, tick)?,
+            ))?;
+        }
+        control.resume()?;
+        wait_for("restored event PCM", || {
+            locked(&pcm).is_ok_and(|rows| rows.len() == (index + 1) * 6)
+        })?;
+    }
+    service.stop()?;
+    let report = service.join()?;
+    assert_eq!(report.diagnostics.snapshot_restores, 2);
+    assert_eq!(report.final_bgm_consumer.unwrap().cut.service_serial, 6775);
+    Ok(())
+}
+
+#[test]
+fn a_queue_smaller_than_one_block_still_fails_startup() -> io::Result<()> {
+    let source =
+        RecordedRequestSource::new(vec![TickAudioRequests::empty(0, 1)], ENGINE_TICK_RATE, 1)
+            .free_running();
+    let sink = SimulatedSink::try_new(48_000, 48_000, 512)?;
+    let service = AudioPlaybackService::start(fast_config(800), source, sink)?;
+    let error = service
+        .join()
+        .err()
+        .ok_or_else(|| other("undersized queue accepted"))?;
+    assert!(
+        error
+            .to_string()
+            .contains("audio queue cannot hold one timeline block"),
+        "{error}"
+    );
+    Ok(())
+}
+
+#[test]
 fn restored_native_output_starts_at_the_next_published_picture() -> io::Result<()> {
     use lycoris_audio::bgm_output::BgmConsumerCut;
     let (sender, source, link) = session_publication_channel(1);

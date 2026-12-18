@@ -487,6 +487,61 @@ fn cancelled_movie_preparation_preserves_the_running_event_queue()
 }
 
 #[test]
+#[ignore = "opens a real 48 kHz audio device with muted PCM"]
+fn two_paused_event_skips_after_movie_handoff_prime_the_real_ring() -> io::Result<()> {
+    let device = DeviceSession::open(SessionConfig {
+        requested_device_rate: Some(48_000),
+        queue_frames: MEDIA_QUEUE_FRAMES,
+        block_frames: MAX_MEDIA_BLOCK_FRAMES,
+        mute: true,
+        ..Default::default()
+    })?;
+    let output = MediaOutput::with_sink(device, MediaOutputConfig::default());
+    let client = output.client();
+    let (mut event, _) = client.event_sink(MediaOutputConfig::default(), 1)?;
+    let pcm = [[0; 2]; 800];
+    assert!(event.submit(1, &pcm)?.accepted());
+    client.claim_movie_with_config(7, MediaOutputConfig::default())?;
+    assert_eq!(
+        client.submit_movie(&movie_frames_block(
+            7,
+            0,
+            800,
+            0,
+            MovieAudioCodec::Pcm,
+            false
+        ))?,
+        MovieSubmit::Accepted { frames: 800 }
+    );
+    event.pause()?;
+    assert!(client.release_movie(7)?);
+    for tick in [2365, 6769] {
+        let generation = event.generation();
+        // One block already queued. Leave only 768 physical slots free.
+        for _ in 1..40 {
+            assert!(event.submit(generation, &pcm)?.accepted());
+        }
+        assert_eq!(event.cursor() - event.consumed_timeline_sample(), 32_000);
+        event.reprime_at(tick * 800)?;
+        event.pause()?;
+        assert_eq!(event.generation(), generation + 1);
+        assert_eq!(event.cursor(), tick * 800);
+        assert_eq!(event.consumed_timeline_sample(), event.cursor());
+        assert!(event.submit(generation + 1, &pcm)?.accepted());
+    }
+    event.start()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while event.consumed_timeline_sample() == 6769 * 800 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "restored output never advanced"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    event.pause()
+}
+
+#[test]
 fn event_movie_event_switch_refuses_stale_blocks_and_restores_the_event()
 -> Result<(), Box<dyn std::error::Error>> {
     let facts = Arc::new(FakeFacts::default());

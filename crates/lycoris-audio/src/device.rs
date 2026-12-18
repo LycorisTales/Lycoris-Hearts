@@ -1007,10 +1007,16 @@ fn fill_with_completion<T: DeviceSample>(
         stats.errors.fetch_add(1, Ordering::Relaxed);
         return;
     }
+    // Never wait on the audio thread. A callback racing the paused reset
+    // must not take any samples from the stream being primed.
+    let Some(mut reader) = consumer.try_render() else {
+        output.fill_with(|| T::from_pcm(0));
+        return;
+    };
     let mut scratch: [StereoFrame; 256] = [[0; 2]; 256];
     for (index, chunk) in output.chunks_mut(256 * channels).enumerate() {
         let frames = chunk.len() / channels;
-        let report = consumer.render(&mut scratch[..frames]);
+        let report = reader.render(&mut scratch[..frames]);
         if report.completed {
             completed(report.generation, index * 256 + report.rendered_frames);
         }
