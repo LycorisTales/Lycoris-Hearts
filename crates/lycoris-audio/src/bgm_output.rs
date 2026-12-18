@@ -261,12 +261,13 @@ impl NativeBgmConsumer {
         batch: &BgmCommittedBatch,
         frames: usize,
     ) -> bool {
+        let incoming_spans = batch.output.len() + usize::from(batch.sound_output.is_some());
         if self.overrun.is_some()
             || batch.session_generation != self.attachment
             || batch.service_serial <= self.cut.service_serial
             || self.staged.contains_key(&batch.service_serial)
             || !self.render_ready(frames)
-            || batch.output.len() > MAX_BGM_DELIVERY_SPANS
+            || incoming_spans > MAX_BGM_DELIVERY_SPANS
         {
             return false;
         }
@@ -275,11 +276,7 @@ impl NativeBgmConsumer {
             return false;
         }
         self.staged.len() >= MAX_BGM_DELIVERY_SPANS
-            || self.queue.len()
-                + self.sound.spans()
-                + self.staged_spans
-                + batch.output.len()
-                + usize::from(batch.sound_output.is_some())
+            || self.queue.len() + self.sound.spans() + self.staged_spans + incoming_spans
                 > MAX_BGM_DELIVERY_SPANS
             || self.retained_pcm_bytes + self.sound.bytes() + self.staged_pcm_bytes + bytes
                 > MAX_BGM_DELIVERY_PCM_BYTES

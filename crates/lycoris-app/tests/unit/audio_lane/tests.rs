@@ -164,6 +164,98 @@ impl BlockSink for EndpointProbe {
 }
 
 #[test]
+fn committed_run_gets_its_predecessor_ack_without_waiting_for_device_playback() -> io::Result<()> {
+    use crate::bgm_bridge::NativeBgm;
+    use lycoris_audio::native_sound::NativeSoundDriver;
+    use lycoris_engine::bgm_control::QualifiedBgmInit;
+    use lycoris_engine::bgm_service::{BgmService, BgmServicePort};
+    use lycoris_engine::native_sound::{NativeSoundProfile, RoomParameters};
+    use std::{sync::Arc, time::Duration};
+
+    let profile = NativeSoundProfile {
+        rooms: [RoomParameters {
+            mode: 5,
+            depth: 0x1fff,
+            delay: 0,
+            feedback: 0,
+            distance_curve: [1, 126, 5000, -31072],
+        }; 8],
+    };
+    let port = Arc::new(BgmService::new_with_sound(
+        QualifiedBgmInit::usa_small_ring(false),
+        Arc::new(NativeSoundDriver::new(profile, [false; RECORDING_LANES])?),
+    )?);
+    port.resume(port.cut()?)?;
+    assert!(port.rebind_delivery(1)?.is_some());
+    let (sender, source, link) = session_publication_channel(1);
+    let service =
+        AudioPlaybackService::start(ServiceConfig::default(), source, EndpointProbe::new(1))?;
+    let audio = AudioControl {
+        link,
+        control: service.control(),
+        tick_origin: 0,
+    };
+    let native = NativeBgm::attach(port.clone(), Some(sender.clone()), Some(audio.clone()))?;
+    // Keep the driver's wall clock off. Issue the exact credits ourselves,
+    // and let the real bridge handle asynchronous delivery and ACKs.
+    let publish = || -> io::Result<()> {
+        let preparation = native.preparation_hold(false);
+        let mut run = lycoris_engine::world::audio::AudioPublication {
+            sync: 1.0,
+            ..Default::default()
+        };
+        let committed = lycoris_engine::session::PlaybackSession::commit_retained_title_sound(
+            port.as_ref(),
+            &mut run,
+            Vec::new(),
+            Vec::new(),
+            0,
+        )?;
+        drop(preparation);
+        native.flush_prior(committed.batch.service_serial)?;
+        sender.publish(&run)?;
+        port.resume(committed.frozen.cut)?;
+        native.finish_publication();
+        Ok(())
+    };
+    for _ in 0..6 {
+        publish()?;
+    }
+    let rendered = |tick| -> io::Result<()> {
+        audio
+            .control
+            .effects_complete_after(tick)?
+            .recv_timeout(Duration::from_secs(3))
+            .map_err(io::Error::other)
+    };
+    rendered(6)?;
+    let _hold = audio.host_work();
+    // No SAC source here: each credit occupies one of eight slots. Fill the
+    // consumer first, then make the ninth ACK a prerequisite for tick 7.
+    for _ in 0..8 {
+        assert!(port.held_credit(6)?.is_some());
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while port.status()?.last_acknowledged_service_serial < 14 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "initial credits not retained"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(port.held_credit(6)?.is_some());
+    publish()?;
+    rendered(7)?;
+    assert_eq!(port.status()?.last_acknowledged_service_serial, 15);
+    assert_eq!(audio.host_audio_progress().frames, 800);
+    assert_eq!(audio.link.stats().consumed, 7);
+    assert!(audio.bgm_delivery_overrun().is_none());
+    service.stop()?;
+    service.join()?;
+    Ok(())
+}
+
+#[test]
 fn dual_lane_resume_restarts_both_streams_without_retiming_pcm() -> io::Result<()> {
     let mut sink = TrackSink::new(
         EndpointProbe::new(10),

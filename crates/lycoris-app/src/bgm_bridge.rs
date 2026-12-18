@@ -62,6 +62,16 @@ impl HeldClock {
         self.source_credit = Some((attachment, credit));
     }
 
+    /// Waiting for an older delivery after a Run has committed is not
+    /// additional source work. Replaying that wait as new credits can keep
+    /// the next Run blocked forever. Only remove unpaid time: short waits
+    /// must never accumulate a surplus of paid credits that starves a hold.
+    fn exclude_delivery_wait(&mut self, waited: Duration) {
+        let paid = (u128::from(self.accepted) * NANOS_PER_SECOND).div_ceil(IOP_HZ);
+        let unpaid = self.elapsed_nanos.saturating_sub(paid);
+        self.elapsed_nanos -= unpaid.min(waited.as_nanos());
+    }
+
     pub(crate) fn until_next(&self) -> Duration {
         let ordinal = u128::from(self.accepted).saturating_add(1);
         let deadline = ordinal.saturating_mul(NANOS_PER_SECOND).div_ceil(IOP_HZ);
@@ -113,12 +123,33 @@ struct DriverControl {
     held: bool,
     running: bool,
     publication_pending: bool,
+    delivery_wait: Duration,
     revision: u64,
     shutdown: bool,
     error: Option<io::Error>,
 }
 
 type SharedControl = Arc<(Mutex<DriverControl>, Condvar)>;
+
+/// Covers only a blocked predecessor receipt, never loading or a slow Run.
+/// Drop before the ordinary publisher releases its publication fence.
+struct PublicationWait<'a> {
+    driver: &'a BgmHostDriver,
+    _waiting: lycoris_audio::playback_service::PredecessorWait<'a>,
+    started: Instant,
+}
+
+impl Drop for PublicationWait<'_> {
+    fn drop(&mut self) {
+        let mut control = self
+            .driver
+            .control
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        control.delivery_wait = control.delivery_wait.saturating_add(self.started.elapsed());
+    }
+}
 
 /// While preparation holds the EE, the driver may grant IOP credits until Run
 /// returns. Closing this hold waits for a credit already being granted, and
@@ -267,8 +298,8 @@ fn run_driver(service: &dyn HeldService, shared: &SharedControl) {
     let mut previous_revision = 0;
     let (mutex, changed) = shared.as_ref();
     loop {
-        let (held, running, publication_pending, current_revision, shutdown) = {
-            let control = mutex
+        let (held, running, publication_pending, current_revision, shutdown, delivery_wait) = {
+            let mut control = mutex
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             (
@@ -277,6 +308,7 @@ fn run_driver(service: &dyn HeldService, shared: &SharedControl) {
                 control.publication_pending,
                 control.revision,
                 control.shutdown,
+                std::mem::take(&mut control.delivery_wait),
             )
         };
         if shutdown {
@@ -304,6 +336,7 @@ fn run_driver(service: &dyn HeldService, shared: &SharedControl) {
             previous_running = running;
             previous_revision = current_revision;
             clock.observe_source(status.attachment, status.accepted_credit);
+            clock.exclude_delivery_wait(delivery_wait);
             can_admit = active && (held || !publication_pending) && !status.frozen;
             if can_admit
                 && clock.due()
@@ -467,6 +500,10 @@ impl NativeBgm {
         self.driver.finish_publication();
     }
 
+    pub(crate) fn flush_prior(&self, normal_serial: u64) -> io::Result<()> {
+        self.bridge.flush_prior(normal_serial, &self.driver)
+    }
+
     pub(crate) fn take_error(&self) -> Option<io::Error> {
         self.driver.take_error()
     }
@@ -558,9 +595,10 @@ impl BgmBridge {
 
     /// Drain older held batches before the next ordinary batch is sent. This
     /// waits only for atomic retention and never for physical sample delivery.
-    pub(crate) fn flush_prior(&self, normal_serial: u64) -> io::Result<()> {
+    fn flush_prior(&self, normal_serial: u64, driver: &BgmHostDriver) -> io::Result<()> {
         let started = Instant::now();
         let mut waited = DeliveryWait::new(started, false);
+        let mut blocked = None;
         loop {
             self.pump_delivery()?;
             let status = self.port.status()?;
@@ -580,6 +618,15 @@ impl BgmBridge {
                 return Ok(());
             }
             drop(delivery);
+            if (pending_before || queued_before)
+                && let Some(audio) = &self.audio
+            {
+                blocked.get_or_insert_with(|| PublicationWait {
+                    driver,
+                    _waiting: audio.waiting_for_predecessor(),
+                    started: Instant::now(),
+                });
+            }
             let consumer_paused = self
                 .audio
                 .as_ref()
@@ -933,7 +980,7 @@ impl RetainedTitleSound {
             drop(preparation);
             let committed = committed?;
             if let Some(sender) = &native.bridge.sender {
-                if let Err(error) = native.bridge.flush_prior(committed.batch.service_serial) {
+                if let Err(error) = native.flush_prior(committed.batch.service_serial) {
                     if error.kind() != io::ErrorKind::WouldBlock {
                         return Err(error);
                     }
@@ -1131,6 +1178,54 @@ mod tests {
         clock.advance(Duration::from_millis(20));
         clock.observe_source(5, 21);
         assert!(!clock.due(), "the new BeforeRun pays its own deadline");
+    }
+
+    #[test]
+    fn predecessor_receipt_time_does_not_create_the_next_credit_burst() {
+        let mut clock = HeldClock::default();
+        clock.observe_source(3, 2459);
+        // The mailbox held tick 2437 for three service deadlines.
+        clock.advance(Duration::from_millis(50));
+        for _ in 0..3 {
+            assert!(clock.due());
+            clock.accepted();
+        }
+        // Tick 2438 committed, then waited 73.4 ms for receipt 2462.
+        // The driver polls during that wait but cannot issue a credit.
+        clock.advance(Duration::from_micros(73_400));
+        clock.observe_source(3, 2463);
+        assert!(clock.due());
+        clock.exclude_delivery_wait(Duration::from_micros(73_400));
+        assert!(!clock.due());
+
+        // Two seconds of normal Runs at 60 Hz. Short receipt waits cannot
+        // build up credit surplus and starve the next genuine loading hold.
+        for i in 1..=120 {
+            clock.advance(Duration::from_nanos(16_666_667));
+            clock.observe_source(3, 2463 + i);
+            clock.exclude_delivery_wait(Duration::from_millis(1));
+            assert!(!clock.due());
+        }
+        clock.advance(Duration::from_nanos(16_666_667));
+        assert!(clock.due());
+        clock.accepted();
+        assert!(!clock.due());
+    }
+
+    #[test]
+    fn delivery_wait_preserves_debt_from_the_run_itself() {
+        let mut clock = HeldClock::default();
+        clock.observe_source(4, 700);
+        clock.advance(Duration::from_millis(50));
+        clock.observe_source(4, 701);
+        clock.advance(Duration::from_millis(87));
+        clock.exclude_delivery_wait(Duration::from_millis(87));
+        // Only the two deadlines from the 50 ms transaction remain.
+        for _ in 0..2 {
+            assert!(clock.due());
+            clock.accepted();
+        }
+        assert!(!clock.due());
     }
 
     #[test]

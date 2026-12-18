@@ -275,6 +275,21 @@ pub(crate) fn sound_batch(
 }
 
 #[test]
+fn eight_music_spans_plus_sound_cannot_fit_even_after_rendering() -> io::Result<()> {
+    let mut consumer = NativeBgmConsumer::new(1, 48_000)?;
+    consumer.apply(&sound_batch(1, 1, 1, [1, -1], None))?;
+    let mut incoming = sound_batch(1, 2, 2, [2, -2], None);
+    incoming.output = (1..=8).map(|n| span(1, 2, 2, n, 100)).collect();
+    assert!(consumer.render_ready(800));
+    assert!(!consumer.admission_waits_for_render(&incoming, 800));
+    assert_eq!(
+        consumer.apply(&incoming)?.disposition,
+        BgmDeliveryDisposition::DeliveryOverrun
+    );
+    Ok(())
+}
+
+#[test]
 fn music_preserves_empty_credits_across_lookahead_and_partial_reads() -> io::Result<()> {
     let mut consumer = NativeBgmConsumer::new(1, 48_000)?;
     let mut expected = Vec::new();

@@ -2120,6 +2120,7 @@ struct HostAudioState {
     // 0: no hold, 1: explicit preparation, 2: live Run/presentation work.
     mode: AtomicU8,
     retained_realtime: AtomicU64,
+    waiting_publishers: AtomicU64,
     frames: AtomicU64,
     music_frames: AtomicU64,
     music_energy: AtomicU64,
@@ -2281,6 +2282,17 @@ impl Drop for RetainedHostWork {
     }
 }
 
+/// An already committed Run cannot be sent until the preceding fixed
+/// deliveries are acknowledged. This neither grants a credit nor resumes audio.
+#[must_use]
+pub struct PredecessorWait<'a>(&'a AtomicU64);
+
+impl Drop for PredecessorWait<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
 /// A cloneable handle on the worker's control channel.
 ///
 /// The thread that restores a snapshot is not always the thread that owns the
@@ -2297,6 +2309,11 @@ pub struct ServiceControl {
 }
 
 impl ServiceControl {
+    pub fn waiting_for_predecessor(&self) -> PredecessorWait<'_> {
+        self.host.waiting_publishers.fetch_add(1, Ordering::AcqRel);
+        PredecessorWait(&self.host.waiting_publishers)
+    }
+
     /// Actual worker acknowledgment, independent of a queued Pause command.
     /// A producer uses this only to suspend physical delivery reply timeouts.
     pub fn is_paused(&self) -> bool {
@@ -3260,6 +3277,9 @@ where
     let mut pending: Option<usize> = None;
     let mut pending_bgm_delivery: Option<BgmServiceDelivery> = None;
     let mut pending_tick_batch: Option<TickAudioRequests> = None;
+    // The same one-Run lookahead, after its tick controls have been scheduled.
+    // Do not fetch another Run until its ordered PCM has been accepted.
+    let mut deferred_pcm: Option<BgmCommittedBatch> = None;
     let mut next_producer_serial = 0u64;
     let mut last_tick_state = None;
     let mut ticks: Vec<TickRecord> = Vec::new();
@@ -3326,6 +3346,7 @@ where
                 }) => {
                     let result = timeline.detach_bgm_delivery(attachment, cut);
                     if result.is_ok() {
+                        deferred_pcm = None;
                         bgm_attachment = Some(attachment);
                         *shared
                             .bgm_overrun
@@ -3351,6 +3372,7 @@ where
                         timeline.rebind_bgm_delivery(attachment, cut, iop_frame)
                     };
                     if result.is_ok() {
+                        deferred_pcm = None;
                         bgm_attachment = Some(attachment);
                         bgm_overrun_since = None;
                         *shared
@@ -3435,6 +3457,7 @@ where
                     shared.host.mode.store(0, Ordering::Release);
                     // The restored sound service's next batch continues its cut.
                     bgm_attachment = native_bgm.map(|(attachment, _)| attachment);
+                    deferred_pcm = None;
                     bgm_overrun_since = None;
                     *shared
                         .bgm_overrun
@@ -3538,10 +3561,26 @@ where
         }
         shared.counters.state.store(state.code(), Ordering::Release);
 
+        // The last render may have made room. Preserve service order ahead
+        // of both channels without submitting this Run's requests twice.
+        if let Some(batch) = &deferred_pcm
+            && !timeline.bgm_admission_waits_for_render(batch)
+        {
+            apply_committed_bgm(
+                &mut timeline,
+                batch,
+                &mut bgm_attachment,
+                shared,
+                &mut notes,
+            )?;
+            deferred_pcm = None;
+        }
+
         // Fixed-EE source batches use an independent bounded lane. Poll it
         // even while paused.
         // One fixed delivery per pass lets the ordinary batch it waits for
         // arrive before later deliveries fill the bounded reorder reservation.
+        let mut draining_predecessor = false;
         if let Some(delivery) = pending_bgm_delivery
             .take()
             .or_else(|| source.next_bgm_service())
@@ -3550,16 +3589,25 @@ where
             // Runs on the other channel. Keep the first such credit in its
             // transport reservation. Otherwise later sound blocks can fill
             // all eight slots before the missing Run can make any renderable.
+            let next_credit =
+                if delivery.batch.sound_output.is_some() && timeline.native_sound_delivery() {
+                    timeline
+                        .bgm_consumer_probe()
+                        .filter(|consumer| {
+                            consumer.overrun.is_none()
+                                && consumer.attachment == delivery.batch.session_generation
+                        })
+                        .and_then(|consumer| consumer.cut.service_serial.checked_add(1))
+                } else {
+                    None
+                };
             let waiting_for_run = !source_finished
-                && delivery.batch.sound_output.is_some()
-                && timeline.native_sound_delivery()
-                && timeline.bgm_consumer_probe().is_some_and(|consumer| {
-                    consumer.overrun.is_none()
-                        && consumer.attachment == delivery.batch.session_generation
-                        && delivery.batch.service_serial
-                            > consumer.cut.service_serial.saturating_add(1)
-                });
+                && next_credit.is_some_and(|next| delivery.batch.service_serial > next);
             if waiting_for_run || timeline.bgm_admission_waits_for_render(&delivery.batch) {
+                // Only free space for the next in-order credit. A fixed
+                // delivery waiting on a missing Run must never drive a hold.
+                draining_predecessor = next_credit == Some(delivery.batch.service_serial)
+                    && shared.host.waiting_publishers.load(Ordering::Acquire) != 0;
                 pending_bgm_delivery = Some(delivery);
             } else {
                 let result = apply_committed_bgm(
@@ -3666,10 +3714,10 @@ where
         );
 
         // --- requests ------------------------------------------------------
-        if !source_finished {
+        if !source_finished && deferred_pcm.is_none() {
             let ceiling = timeline.clock().tick() + config.lead_blocks.max(1) as u64;
             let mut ran_out = false;
-            let mut staged: Vec<TickAudioRequests> = Vec::new();
+            let mut staged = Vec::new();
             let native_hungry = !matches!(state, ServiceState::Paused)
                 && timeline.native_bgm_delivery()
                 && !timeline.native_bgm_ready_for_render();
@@ -3719,11 +3767,28 @@ where
                     pending_tick_batch = Some(batch);
                     break;
                 }
+                let mut defer_pcm = false;
                 if let BgmDispatch::NativeCommitted(committed) = &batch.bgm_dispatch
                     && timeline.bgm_admission_waits_for_render(committed)
                 {
-                    pending_tick_batch = Some(batch);
-                    break;
+                    // A renderable older sound block can serve the due Run.
+                    // Keeping its controls behind PCM capacity would force a
+                    // hold, which freezes the clock that admits more pictures.
+                    // Never advance for a missing credit or a future Run.
+                    defer_pcm = timeline.native_sound_delivery()
+                        && committed.sound_output.is_some()
+                        && committed.ee_tick == batch.tick
+                        && (batch.tick == timeline.clock().tick()
+                            || (published_through.is_none()
+                                && timeline.clock().tick().checked_add(1) == Some(batch.tick)))
+                        && timeline.bgm_consumer_probe().is_some_and(|consumer| {
+                            consumer.cut.service_serial.checked_add(1)
+                                == Some(committed.service_serial)
+                        });
+                    if !defer_pcm {
+                        pending_tick_batch = Some(batch);
+                        break;
+                    }
                 }
                 if published_through.is_none()
                     && let BgmDispatch::NativeCommitted(native) = &batch.bgm_dispatch
@@ -3745,7 +3810,7 @@ where
                 published_through =
                     Some(published_through.map_or(batch.tick, |through| through.max(batch.tick)));
                 let native = matches!(&batch.bgm_dispatch, BgmDispatch::NativeCommitted(_));
-                staged.push(batch);
+                staged.push((batch, defer_pcm));
                 if native {
                     // Sound-driver PCM has its own bounded ready queue. Render its
                     // kept frames between batches; ordinary lookahead
@@ -3760,7 +3825,7 @@ where
             if ran_out && source.finished() {
                 source_finished = true;
             }
-            for batch in staged {
+            for (batch, defer_pcm) in staged {
                 match &batch.bgm_dispatch {
                     BgmDispatch::LegacyRequests if timeline.native_bgm_delivery() => {
                         return Err(io::Error::new(
@@ -3769,6 +3834,7 @@ where
                         ));
                     }
                     BgmDispatch::LegacyRequests => {}
+                    BgmDispatch::NativeCommitted(_) if defer_pcm => {}
                     BgmDispatch::NativeCommitted(committed) => {
                         apply_committed_bgm(
                             &mut timeline,
@@ -3808,6 +3874,9 @@ where
                         producer,
                         &mut se_output_probe,
                     );
+                }
+                if defer_pcm && let BgmDispatch::NativeCommitted(committed) = batch.bgm_dispatch {
+                    deferred_pcm = Some(committed);
                 }
             }
         }
@@ -3908,9 +3977,13 @@ where
             // Every block still requires complete credited PCM below; this
             // neither grants an IOP credit nor advances the published EE tick.
             // The first ordinary publication ends this automatic startup hold.
-            // Later holds require the explicit host-work flag.
             let source_startup_hold =
                 published_through.is_none() && timeline.native_sound_delivery();
+            // A split music block can need more slots than one render freed.
+            // Drain only until the due Run's PCM or its predecessor fits.
+            // Waiting for another Run here can deadlock the publisher.
+            let draining_for_run = (deferred_pcm.is_some() || draining_predecessor)
+                && published_through.is_none_or(|through| through < tick);
             // At EOF, drain only the already credited final PCM without
             // creating another ordinary tick. A tick that was never published
             // is handled as incomplete sound output below.
@@ -3919,6 +3992,7 @@ where
                 && published_through.is_none_or(|through| through < tick);
             let host_hold = source_startup_hold
                 || source_terminal_hold
+                || draining_for_run
                 || ((started_device || timeline.native_sound_delivery())
                     && host_hold_mode != 0
                     && published_through.is_none_or(|through| through < tick));
@@ -3968,7 +4042,9 @@ where
             let lead = sink
                 .cursor()
                 .saturating_sub(sink.consumed_timeline_sample());
-            let bound = if started_device && host_hold {
+            // Finishing admission belongs to the ordinary lead budget. Don't
+            // wait for several callbacks to run the queue down to a live hold.
+            let bound = if started_device && host_hold && !draining_for_run {
                 // Held PCM advances sound while picture time is stopped.
                 // Explicit preparation and automatic source startup keep the
                 // prime reserve for bursty delivery. An explicit live
@@ -4180,6 +4256,16 @@ where
                 sink.cursor()
                     .saturating_sub(sink.consumed_timeline_sample()),
             );
+            // Recheck both channels before spending another native block on
+            // a hold. Progress skips the idle sleep at the end of this pass.
+            if timeline.native_sound_delivery()
+                && (deferred_pcm.is_some()
+                    || draining_predecessor
+                    || pending_tick_batch.is_some()
+                    || published_through == Some(tick))
+            {
+                break;
+            }
         }
 
         let source_rendered = source_finished

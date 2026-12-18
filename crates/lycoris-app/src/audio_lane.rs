@@ -1475,6 +1475,12 @@ impl AudioControl {
         self.control.is_paused()
     }
 
+    pub(crate) fn waiting_for_predecessor(
+        &self,
+    ) -> lycoris_audio::playback_service::PredecessorWait<'_> {
+        self.control.waiting_for_predecessor()
+    }
+
     pub(crate) fn detach_bgm_delivery(
         &self,
         bgm_attachment: u64,

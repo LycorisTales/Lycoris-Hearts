@@ -2921,7 +2921,7 @@ impl Worker {
         if self.audio.sender.is_some()
             && let BgmDispatch::NativeCommitted(batch) = &outcome.audio.bgm_dispatch
             && let Some(bgm) = &self.bgm
-            && let Err(error) = bgm.bridge.flush_prior(batch.service_serial)
+            && let Err(error) = bgm.flush_prior(batch.service_serial)
         {
             audio_refused = Some(format!("earlier music flush failed: {error}"));
         }
