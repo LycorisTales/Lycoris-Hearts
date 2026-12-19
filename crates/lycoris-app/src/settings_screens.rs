@@ -1210,10 +1210,7 @@ pub(crate) fn option_window(
                     row.disabled(Some(missing))
                 });
             }
-            // One row for the other source: Locate Other ISO until a valid
-            // one is attached (both languages available), Clear Other Source
-            // from then on. A source that was refused
-            // leaves the Locate row, whose help says why.
+            // Only a pending or failed check replaces the normal ISO help.
             if both && app.audio.alternate_voice_source.is_some() {
                 rows.push(OptionRow::keyed_command(
                     "voice_language.clear",
@@ -1224,9 +1221,20 @@ pub(crate) fn option_window(
                     "voice_language.locate_iso",
                     RowAction::Picker(NativeSettingsPicker::AlternateAudioIso),
                 );
-                if let Some(status) = context.audio_language_status {
-                    row.comment = ScreenText::plain(status);
-                }
+                row.comment = match (context.audio_language_status, context.active_audio_language) {
+                    (Some(status), _) => ScreenText::plain(status),
+                    (_, Some(active)) => {
+                        let other = words::text(match active {
+                            AudioLanguage::English => "voice_language.japanese",
+                            AudioLanguage::Japanese => "voice_language.english",
+                        });
+                        ScreenText::Plain(words::fill(
+                            "voice_language.locate_iso_help",
+                            &[("language", &other)],
+                        ))
+                    }
+                    (_, None) => words::screen("voice_language.game_required"),
+                };
                 rows.push(row);
             }
             use crate::audio_language::VoiceMix;

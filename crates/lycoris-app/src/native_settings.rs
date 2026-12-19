@@ -55,6 +55,7 @@ pub(crate) enum NativeSettingsAction {
 /// Availability comes from the host. An unavailable choice never claims a working effect.
 pub(crate) struct NativeSettingsContext<'a> {
     pub paused: bool,
+    pub touch_back: bool,
     pub art: Option<egui::TextureId>,
     /// How far the art's page extends the menu's own frame, across and down
     /// (1 unless Fit to window shows more than the frame): the art is
@@ -90,6 +91,7 @@ impl Default for NativeSettingsContext<'_> {
         Self {
             art: None,
             paused: false,
+            touch_back: crate::touch_overlay::TOUCH_CONTROLS,
             art_extent: [1.0; 2],
             source: None,
             upscaled_disk: None,
@@ -211,6 +213,47 @@ const FLAU_DEADZONE: f32 = 0.25;
 const FLAU_NEAREST: f32 = 60.0;
 const FLAU_FARTHEST: f32 = 430.0;
 
+/// A continuous setting repeats on the same 60 Hz clock as the menu, after
+/// 13 ticks and then every four, matching the controller's list navigation.
+struct HeldStep {
+    row: usize,
+    left: bool,
+    /// A touch or mouse press must stay over the same half of the value.
+    pointer: Option<egui::Rect>,
+    remaining: f32,
+}
+
+impl HeldStep {
+    // Apply the first step on press. A click on release must not add another.
+    fn pressed(response: &egui::Response) -> bool {
+        (response.is_pointer_button_down_on() || response.clicked())
+            && response.ctx.input(|input| input.pointer.primary_pressed())
+    }
+
+    fn new(row: usize, left: bool, pointer: Option<egui::Rect>) -> Self {
+        Self {
+            row,
+            left,
+            pointer,
+            remaining: 13.0,
+        }
+    }
+
+    fn held(&self, input: &egui::InputState) -> bool {
+        if let Some(half) = self.pointer {
+            input.pointer.primary_down()
+                && input
+                    .pointer
+                    .interact_pos()
+                    .is_some_and(|point| half.contains(point))
+        } else {
+            let left = input.key_down(egui::Key::ArrowLeft);
+            let right = input.key_down(egui::Key::ArrowRight);
+            left != right && left == self.left
+        }
+    }
+}
+
 /// Focus and page navigation are independent from the immutable committed snapshot.
 pub(crate) struct NativeSettings {
     artwork: Option<SettingsArtwork>,
@@ -219,6 +262,7 @@ pub(crate) struct NativeSettings {
     root: PageFocus,
     nested: Vec<PageFocus>,
     input_armed: bool,
+    held_step: Option<HeldStep>,
     modal_focus: usize,
     modal_kind: Option<u8>,
     reset: Option<ResetTarget>,
@@ -267,6 +311,7 @@ impl NativeSettings {
             root: PageFocus::root(),
             nested: Vec::new(),
             input_armed: false,
+            held_step: None,
             modal_focus: 0,
             modal_kind: None,
             reset: None,
@@ -296,6 +341,7 @@ impl NativeSettings {
         self.nested.clear();
         self.root = PageFocus::root();
         self.input_armed = false;
+        self.held_step = None;
         self.reset = None;
         self.modal_kind = None;
         self.swap_ticks = 0.0;
@@ -1257,11 +1303,20 @@ struct MenuInput {
 }
 impl MenuInput {
     fn read(ui: &egui::Ui, armed: bool) -> Self {
+        // Keyboard auto-repeat varies by OS and must not also toggle switches.
+        let fresh = |input: &egui::InputState, key| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key { key: pressed, pressed: true, repeat: false, .. } if *pressed == key
+                )
+            })
+        };
         ui.input(|input| Self {
             up: armed && input.key_pressed(egui::Key::ArrowUp),
             down: armed && input.key_pressed(egui::Key::ArrowDown),
-            left: armed && input.key_pressed(egui::Key::ArrowLeft),
-            right: armed && input.key_pressed(egui::Key::ArrowRight),
+            left: armed && fresh(input, egui::Key::ArrowLeft),
+            right: armed && fresh(input, egui::Key::ArrowRight),
             confirm: armed
                 && (input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space)),
             back: input.key_pressed(egui::Key::Escape)
@@ -1270,17 +1325,7 @@ impl MenuInput {
             select: armed && input.key_pressed(egui::Key::Backspace),
             page_up: armed && input.key_pressed(egui::Key::Home),
             page_down: armed && input.key_pressed(egui::Key::End),
-            page_fresh: input.events.iter().any(|event| {
-                matches!(
-                    event,
-                    egui::Event::Key {
-                        key: egui::Key::Home | egui::Key::End,
-                        pressed: true,
-                        repeat: false,
-                        ..
-                    }
-                )
-            }),
+            page_fresh: fresh(input, egui::Key::Home) || fresh(input, egui::Key::End),
         })
     }
 }
@@ -1563,25 +1608,15 @@ impl NativeSettings {
         }
         was_armed
     }
-    /// Paint Back where the top page's End stands and report a tap on it.
-    /// End there comes from the native renderer: its place goes through the
-    /// same 16:9 squeeze as the rows, and its glyphs are larger than this
-    /// painter's at the rows' size, so position and size are matched to
-    /// End's ink.
+    /// Keep Back and its tap padding in the margin left of the help text.
     fn touch_back(&mut self, ui: &mut egui::Ui, map: MenuMap) -> bool {
         let label = words::text("menu.back");
-        let squeeze = if self.wide {
-            lycoris_render::view::DisplayMode::SixteenNine.overlay_horizontal_scale()
-        } else {
-            1.0
-        };
-        let at = [
-            320.0 + (screens::END_AT[0] - 320.0) * squeeze,
-            screens::END_AT[1] - 11.0,
-        ];
-        let painted = self.paint(ui, map, at, &label, 46.0, 130.0, 245);
-        // A finger-sized target around the word.
-        let target = painted.expand2(egui::vec2(map.width(16.0), map.height(12.0)));
+        let x = 32.0;
+        let padding = 16.0;
+        let width = screens::COMMENT_AT[0] - x - padding - 8.0;
+        let at = [x, screens::END_AT[1] - 11.0];
+        let painted = self.paint(ui, map, at, &label, 46.0, width, 245);
+        let target = painted.expand2(egui::vec2(map.width(padding), map.height(12.0)));
         ui.interact(target, ui.id().with("touch back"), egui::Sense::click())
             .clicked()
     }
@@ -1698,6 +1733,9 @@ impl NativeSettings {
         } else {
             None
         };
+        if !armed || kind.is_some() {
+            self.held_step = None;
+        }
         if kind != self.modal_kind {
             self.modal_kind = kind;
             self.modal_focus = match kind {
@@ -1731,9 +1769,8 @@ impl NativeSettings {
             return actions;
         }
         // A touch screen has neither Escape nor a right-click, and the
-        // on-screen pad hides in Settings: deeper pages show Back where the
-        // top page shows End, in the same ink, and a tap on it goes back.
-        if crate::touch_overlay::TOUCH_CONTROLS
+        // on-screen pad hides in Settings. Deeper pages have their own Back.
+        if context.touch_back
             && !context.paused
             && !self.nested.is_empty()
             && self.closing_fade.is_none()
@@ -1746,6 +1783,7 @@ impl NativeSettings {
             sound(&mut actions, crate::settings_audio::MenuSound::Cancel);
         }
         if input.back {
+            self.held_step = None;
             self.leave(session, devices, context, &mut actions);
         }
         if self.current().page.native() {
@@ -1800,6 +1838,36 @@ impl NativeSettings {
         ui.ctx().request_repaint();
         actions
     }
+    fn repeat_step(&mut self, ui: &egui::Ui, input: &mut MenuInput, eligible: bool) {
+        let previous = self.held_step.take();
+        let Focus::Row(row) = self.current().focus else {
+            return;
+        };
+        if !eligible
+            || input.back
+            || input.confirm
+            || input.up
+            || input.down
+            || input.page_up
+            || input.page_down
+        {
+            return;
+        }
+        if input.left != input.right {
+            self.held_step = Some(HeldStep::new(row, input.left, None));
+        } else if let Some(mut step) = previous
+            && step.row == row
+            && ui.input(|state| step.held(state))
+        {
+            if step.remaining <= 0.0 {
+                input.left = step.left;
+                input.right = !step.left;
+                step.remaining = 4.0;
+            }
+            self.held_step = Some(step);
+        }
+    }
+
     /// The top menu, a category or an option window.
     #[allow(clippy::too_many_arguments)]
     fn native_page(
@@ -1828,6 +1896,25 @@ impl NativeSettings {
             self.current_mut().focus = Focus::Row(count.saturating_sub(1));
         }
         let blocked = controls.blocks_close();
+        let repeatable = |index: usize| {
+            matches!(
+                page,
+                Page::Option(
+                    OptionId::Volume
+                        | OptionId::Speakers
+                        | OptionId::HapticStrength
+                        | OptionId::StickDeadzone
+                )
+            ) || (page == Page::Option(OptionId::TouchControls) && index < 2)
+        };
+        let mut input = input;
+        let eligible = armed
+            && !blocked
+            && (!self.room_shown() || self.room_held)
+            && focused_index(self.current()).is_some_and(|row| {
+                repeatable(row) && view.rows.get(row).is_some_and(|r| r.step && r.enabled)
+            });
+        self.repeat_step(ui, &mut input, eligible);
         if page == Page::Option(OptionId::Speakers) && self.room_places().is_some() {
             if !blocked {
                 self.room_page(
@@ -1876,9 +1963,9 @@ impl NativeSettings {
                 activation = Some((Some(index), if input.left { -1 } else { 1 }, false));
             }
         }
-        // Mouse: hover moves the cursor, a click confirms; a step row's
-        // value halves step down and up. 16:9 squeezes the windows' x.
-        let squeeze = if session.draft.game.aspect_ratio.wide_display() {
+        // Only the artwork renderer squeezes the window in 16:9. The startup
+        // menu paints its text directly at the unsqueezed canvas coordinates.
+        let squeeze = if self.artwork.is_some() && session.draft.game.aspect_ratio.wide_display() {
             lycoris_render::view::DisplayMode::SixteenNine.overlay_horizontal_scale()
         } else {
             1.0
@@ -1955,7 +2042,13 @@ impl NativeSettings {
             if armed && !blocked && mouse_moved && response.hovered() {
                 self.current_mut().focus = Focus::Row(index);
             }
-            if !(armed && !blocked && response.clicked()) || activation.is_some() {
+            let continuous = row.step && row.enabled && repeatable(index);
+            let clicked = if continuous {
+                HeldStep::pressed(&response)
+            } else {
+                response.clicked()
+            };
+            if !(armed && !blocked && clicked) || activation.is_some() {
                 continue;
             }
             self.current_mut().focus = Focus::Row(index);
@@ -1968,6 +2061,17 @@ impl NativeSettings {
                 let value_at = value_offset(&focus.page);
                 if x >= wide(row_x + value_at - 8.0) {
                     let middle = wide(row_x + value_at + 45.0);
+                    if continuous {
+                        let left = wide(row_x + value_at - 8.0);
+                        let right = wide(600.0 + shift);
+                        let (start, end) = if x < middle {
+                            (left, middle)
+                        } else {
+                            (middle, right)
+                        };
+                        let half = map.rect(start, top + 2.0, end - start, pitch);
+                        self.held_step = Some(HeldStep::new(index, x < middle, Some(half)));
+                    }
                     activation = Some((Some(index), if x < middle { -1 } else { 1 }, false));
                 }
             } else {
@@ -2526,6 +2630,15 @@ impl NativeSettings {
                 self.current_mut().focus = Focus::Row(count.saturating_sub(1));
             }
         }
+        let mut input = input;
+        let calibration = focused_index(self.current())
+            .and_then(|index| rows.get(index))
+            .is_some_and(|row| row.enabled && matches!(row.action, RowAction::Calibration(_)));
+        self.repeat_step(
+            ui,
+            &mut input,
+            armed && !controls.blocks_close() && calibration,
+        );
         if !controls.blocks_close() && !input.back {
             if input.up || input.down {
                 self.move_focus(if input.up { -1 } else { 1 }, count);
@@ -2772,17 +2885,22 @@ impl NativeSettings {
                         let x = (x - map.rect.left()) * 640.0 / map.rect.width();
                         let arrow_bounds =
                             self.paint(ui, map, [x, top + 1.0], label, 26.0, 15.0, 255);
-                        if armed
-                            && !controls.blocks_close()
-                            && ui
-                                .interact(
-                                    arrow_bounds.expand(map.height(3.0)),
-                                    ui.id().with(("settings-adjust", index, direction)),
-                                    egui::Sense::click(),
-                                )
-                                .clicked()
-                        {
-                            activation = Some((index, direction, false));
+                        if armed && !controls.blocks_close() {
+                            let target = arrow_bounds.expand(map.height(3.0));
+                            let response = ui.interact(
+                                target,
+                                ui.id().with(("settings-adjust", index, direction)),
+                                egui::Sense::click(),
+                            );
+                            if matches!(row.action, RowAction::Calibration(_)) {
+                                if HeldStep::pressed(&response) {
+                                    self.held_step =
+                                        Some(HeldStep::new(index, direction < 0, Some(target)));
+                                    activation = Some((index, direction, false));
+                                }
+                            } else if response.clicked() {
+                                activation = Some((index, direction, false));
+                            }
                         }
                     }
                 }
@@ -3885,6 +4003,7 @@ mod tests {
         session: SettingsSession,
         controls: ControlsEditor,
         paused: bool,
+        touch_back: bool,
     }
     impl UiHarness {
         fn new() -> Self {
@@ -3896,6 +4015,7 @@ mod tests {
                 session: session(),
                 controls: ControlsEditor::new(),
                 paused: false,
+                touch_back: false,
             };
             harness.settle();
             harness
@@ -3923,6 +4043,7 @@ mod tests {
                             &[],
                             NativeSettingsContext {
                                 paused: self.paused,
+                                touch_back: self.touch_back,
                                 ..Default::default()
                             },
                         );
@@ -4007,6 +4128,161 @@ mod tests {
             self.settle();
         }
     }
+    fn horizontal(left: bool, pressed: bool, repeat: bool) -> egui::Event {
+        egui::Event::Key {
+            key: if left {
+                egui::Key::ArrowLeft
+            } else {
+                egui::Key::ArrowRight
+            },
+            physical_key: None,
+            pressed,
+            repeat,
+            modifiers: Default::default(),
+        }
+    }
+
+    #[test]
+    fn volume_hold_uses_menu_ticks_and_stops_on_release_or_focus_change() {
+        let mut h = UiHarness::new();
+        h.session.draft.app.audio.volume = 1.0;
+        h.session.draft.app.audio.voice_volume = 0.5;
+        h.open_option(OptionId::Volume);
+        let volume = [SettingId::AudioVolume];
+        assert_eq!(
+            edits(&h.frame(vec![horizontal(true, true, false)]).0),
+            volume
+        );
+        assert_eq!(h.session.draft.app.audio.volume, 0.9);
+        h.menu.advance_ui(12.0);
+        assert!(edits(&h.frame(vec![horizontal(true, true, true)]).0).is_empty());
+        h.menu.advance_ui(1.0);
+        assert_eq!(edits(&h.frame(vec![]).0), volume);
+        assert_eq!(h.session.draft.app.audio.volume, 0.8);
+        h.menu.advance_ui(3.0);
+        assert!(edits(&h.frame(vec![]).0).is_empty());
+        h.menu.advance_ui(1.0);
+        assert_eq!(edits(&h.frame(vec![]).0), volume);
+        assert_eq!(h.session.draft.app.audio.volume, 0.7);
+        h.menu.advance_ui(4.0);
+        h.key(egui::Key::ArrowDown);
+        h.menu.advance_ui(20.0);
+        h.frame(vec![]);
+        assert_eq!(h.session.draft.app.audio.voice_volume, 0.5);
+        h.frame(vec![horizontal(true, false, false)]);
+        h.frame(vec![horizontal(false, true, false)]);
+        h.menu.advance_ui(13.0);
+        h.frame(vec![horizontal(false, false, false)]);
+        assert_eq!(h.session.draft.app.audio.voice_volume, 0.6);
+    }
+
+    #[test]
+    fn touch_back_keeps_its_tap_area_left_of_event_skip_help() {
+        use crate::game_settings::AspectRatio;
+
+        for aspect in [AspectRatio::Standard4x3, AspectRatio::Wide16x9] {
+            let mut h = UiHarness::new();
+            h.touch_back = true;
+            h.session.draft.game.aspect_ratio = aspect;
+            h.session.draft.game.event_skip = true;
+            let label = words::text("menu.back");
+            assert!(h.label_bounds(&label).is_none());
+            h.open_option(OptionId::EventSkip);
+            let back = h.label_bounds(&label).unwrap();
+            let page = h.menu.page_rect.unwrap();
+            let map = MenuMap {
+                rect: page,
+                startup: true,
+            };
+            let help_x = map.point(screens::COMMENT_AT[0], 0.0).x;
+            assert!(page.contains_rect(back));
+            assert!(back.right() + map.width(16.0) < help_x);
+            // A tap on the long fourth line must no longer dismiss Settings.
+            h.click(
+                egui::pos2(help_x + map.width(20.0), back.center().y),
+                egui::PointerButton::Primary,
+            );
+            assert_eq!(h.menu.current().page, Page::Option(OptionId::EventSkip));
+            h.click(back.center(), egui::PointerButton::Primary);
+            assert_eq!(h.menu.current().page, Page::Top);
+        }
+    }
+
+    #[test]
+    fn holding_a_direction_repeats_calibration_until_paused() {
+        let mut h = UiHarness::new();
+        let game = &mut h.session.draft.game;
+        game.selected_device = Some("test".into());
+        game.profiles = vec![crate::game_settings::ControllerProfile::unmapped(
+            "test".into(),
+        )];
+        h.menu.push_page(Page::Calibration);
+        h.settle();
+        let read = |h: &UiHarness| {
+            h.session
+                .draft
+                .game
+                .selected_profile()
+                .unwrap()
+                .stick_deadzone
+        };
+        let initial = read(&h);
+        h.frame(vec![horizontal(false, true, false)]);
+        h.menu.advance_ui(13.0);
+        h.frame(vec![]);
+        let adjusted = read(&h);
+        assert!((adjusted - initial - 0.10).abs() < 0.0001);
+        h.paused = true;
+        h.frame(vec![]);
+        h.paused = false;
+        h.menu.advance_ui(20.0);
+        h.frame(vec![]);
+        assert_eq!(read(&h), adjusted);
+    }
+
+    #[test]
+    fn holding_a_value_half_repeats_until_the_pointer_leaves_it() {
+        let mut h = UiHarness::new();
+        h.session.draft.app.audio.volume = 0.5;
+        h.open_option(OptionId::Volume);
+        let pos = h.label_bounds("< 50% >").unwrap().left_center() + egui::vec2(4.0, 0.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        h.frame(vec![egui::Event::PointerMoved(pos), button(true)]);
+        assert_eq!(h.session.draft.app.audio.volume, 0.4);
+        h.menu.advance_ui(13.0);
+        h.frame(vec![]);
+        assert_eq!(h.session.draft.app.audio.volume, 0.3);
+        h.menu.advance_ui(4.0);
+        h.frame(vec![egui::Event::PointerMoved(egui::pos2(1.0, 1.0))]);
+        h.frame(vec![button(false)]);
+        assert_eq!(h.session.draft.app.audio.volume, 0.3);
+    }
+
+    #[test]
+    fn a_held_direction_repeats_for_touch_size_but_not_for_a_switch() {
+        let mut h = UiHarness::new();
+        h.session.draft.game.touch.size = 100;
+        h.open_option(OptionId::TouchControls);
+        h.key(egui::Key::ArrowDown);
+        h.frame(vec![horizontal(false, true, false)]);
+        h.menu.advance_ui(13.0);
+        h.frame(vec![]);
+        assert_eq!(h.session.draft.game.touch.size, 120);
+        h.frame(vec![horizontal(false, false, false)]);
+        h.key(egui::Key::ArrowDown);
+        let before = h.session.draft.game.touch.haptics;
+        h.frame(vec![horizontal(true, true, false)]);
+        assert_ne!(h.session.draft.game.touch.haptics, before);
+        h.menu.advance_ui(13.0);
+        h.frame(vec![horizontal(true, true, true)]);
+        assert_ne!(h.session.draft.game.touch.haptics, before);
+    }
+
     #[test]
     fn version_sits_below_end_only_on_the_main_settings_page() {
         use crate::game_settings::AspectRatio;
@@ -4470,6 +4746,9 @@ impl NativeSettings {
             return;
         }
         self.swap_ticks = (self.swap_ticks + sync).min(3.0);
+        if let Some(step) = &mut self.held_step {
+            step.remaining -= sync;
+        }
         // Selection markers: other markers fade out at 3 alpha per frame; the
         // stored value's fades in once they are clear.
         let target = self.marker_target;

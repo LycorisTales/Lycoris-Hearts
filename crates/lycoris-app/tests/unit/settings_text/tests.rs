@@ -60,6 +60,7 @@ fn every_settings_text_key_is_in_the_file_and_used() {
         include_str!("../../../src/settings_screens.rs"),
         include_str!("../../../src/native_settings.rs"),
         include_str!("../../../src/settings_draw.rs"),
+        include_str!("../../../src/game_settings_host.rs"),
     ] {
         for literal in literals(source) {
             if !literal.contains(' ')

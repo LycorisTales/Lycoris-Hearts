@@ -681,11 +681,11 @@ impl Game {
                 service.set_effective_primary_language(effective_choice);
             }
             self.playback_settings.audio.primary_language = effective_choice;
-            self.settings_audio_status = Some(format!(
-                "Restored session plays {} with its recorded voice timing. Configured {} applies to the next fresh game session.",
+            eprintln!(
+                "settings.audio-language restored={} configured={}",
                 effective.label(),
                 configured.label()
-            ));
+            );
         }
         let restoring = RestoringState {
             tick: snapshot.tick,

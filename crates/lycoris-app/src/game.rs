@@ -1824,20 +1824,6 @@ impl Game {
             .audio
             .primary_language
             .unwrap_or(resolution.active);
-        self.settings_audio_status = Some(format!(
-            "Configured: {}. Playing: {}. {}",
-            requested.label(),
-            resolution.active.label(),
-            if self
-                .settings_alternate_audio
-                .as_ref()
-                .is_some_and(|source| source.coverage.complete())
-            {
-                "Both supplied audio sources are verified; game text stays unchanged."
-            } else {
-                "Supply the other-language game to enable its audio."
-            },
-        ));
         eprintln!(
             "settings.source-normalized build={build:?} font={:?} configured={} effective={} alternate={} owned={:?}",
             self.playback_settings.message_font.mode,
@@ -2149,7 +2135,6 @@ impl Game {
                 );
                 request.dual_voice_wait =
                     self.playback_settings.audio.wait_all_voices && request.recording.is_some();
-                self.settings_audio_status = Some(language.status.clone());
                 self.active_voice_language = Some(language.active);
                 self.playback_settings.audio.primary_language = Some(language.effective);
                 if let Some(service) = &mut self.settings_service {
@@ -3304,6 +3289,7 @@ impl Game {
         let mut playtest_context = self.playtest_boundary_context();
         playtest_context.presented_frame = Some(self.frames.saturating_add(1));
         let upscaled_disk = self.upscaled_disk_use();
+        let active_audio_language = self.loaded_voice_language();
         let Some(state) = &mut self.window else {
             return Ok(());
         };
@@ -3591,11 +3577,6 @@ impl Game {
         } else {
             None
         };
-        // The loaded game's own voices (an UNDUB disc speaks Japanese).
-        let active_audio_language = self.normal_save_build.and_then(|build| {
-            self.active_voice_language
-                .or(crate::audio_language::AudioLanguage::from_build(build))
-        });
         let mut settings_actions = Vec::new();
         let mut choose = None;
         let mut library_play = None;
@@ -3927,6 +3908,7 @@ impl Game {
                             &self.devices, crate::native_settings::NativeSettingsContext {
                                 art: settings_texture,
                                 paused: self.state_io.paused(),
+                                touch_back: crate::touch_overlay::TOUCH_CONTROLS,
                                 art_extent: [
                                     menu_frame[0] as f32 / menu_canvas[0] as f32,
                                     menu_frame[1] as f32 / menu_canvas[1] as f32,
@@ -6299,15 +6281,17 @@ impl Game {
         {
             return false;
         }
-        let in_game = session.caller() != crate::settings_service::SettingsCaller::Startup;
+        use crate::settings_service::SettingsCaller;
+        let in_game = session.caller() != SettingsCaller::Startup;
+        let can_load = in_game
+            && self.settings_audio_validation.is_none()
+            && self.settings_picture_refresh.is_none();
         match action {
             ApplicationAction::Fullscreen => true,
             ApplicationAction::Pause => in_game || self.state_io.paused(),
-            ApplicationAction::SaveState | ApplicationAction::LoadState => {
-                in_game
-                    && self.settings_audio_validation.is_none()
-                    && self.settings_picture_refresh.is_none()
-            }
+            ApplicationAction::LoadState => can_load,
+            // New Game has already stopped the title and has no field to capture yet.
+            ApplicationAction::SaveState => can_load && session.caller() != SettingsCaller::NewGame,
             _ => false,
         }
     }

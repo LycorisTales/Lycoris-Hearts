@@ -258,7 +258,6 @@ impl<'a> HostEffects<'a> {
                     && language.plan.row_uses_other(*row))
                 .count(),
         );
-        self.game.settings_audio_status = Some(language.status);
         self.game.settings_alternate_audio = language.alternate;
         Ok(())
     }
@@ -299,32 +298,24 @@ impl<'a> HostEffects<'a> {
         if let Some(result) = self.test_step(HostEffectStep::Font, target) {
             return result;
         }
-        if self.game.runtime.is_none() {
+        // New Game Settings still draws the loaded game's text after the
+        // title runtime has stopped. Only the overlay channel needs a runtime.
+        let Some(path) = self.game.source.as_deref() else {
             return Ok(());
-        }
+        };
         let assets = match self.font.take() {
-            Some((request, assets)) if font_equal(&request, &target.app.message_font) => {
-                Some(assets)
-            }
-            _ => self
-                .game
-                .source
-                .as_deref()
-                .map(|path| {
-                    crate::live_message::OverlayAssets::load_with_font(
-                        path,
-                        &target.app.message_font,
-                    )
-                    .map(Arc::new)
-                })
-                .transpose()?,
+            Some((request, assets)) if font_equal(&request, &target.app.message_font) => assets,
+            _ => Arc::new(crate::live_message::OverlayAssets::load_with_font(
+                path,
+                &target.app.message_font,
+            )?),
         };
         let channel = self
             .game
             .runtime
             .as_ref()
             .map(|runtime| runtime.overlay_channel());
-        self.game.presenter.set_overlay(assets, channel);
+        self.game.presenter.set_overlay(Some(assets), channel);
         Ok(())
     }
 
@@ -729,7 +720,6 @@ impl Game {
         } else {
             self.settings_alternate_audio = None;
             self.settings_audio_status = None;
-            self.refresh_settings_language_status();
         }
         if let Some(source) = self.source.as_deref() {
             self.settings_audio = if let Some(audio) = title_audio {
@@ -866,10 +856,9 @@ impl Game {
             // draft or hold the user inside the menu.
             if let Some(session) = &mut self.settings_session {
                 session.set_blocking_operation(None);
-                session.error =
-                    "Audio source check cancelled. The source preference is unchanged.".into();
+                session.error = "ISO check cancelled.".into();
             }
-            self.refresh_settings_language_status();
+            self.settings_audio_status = None;
             self.ui_redraw_pending = true;
             return;
         }
@@ -939,10 +928,6 @@ impl Game {
             self.settings_service = Some(service);
             return;
         };
-        let language_edited = matches!(
-            action,
-            A::Edited(SettingId::AudioLanguage | SettingId::AlternateAudioSource)
-        );
         let known = service.effective_is_known;
         let mut close = None;
         let operation = match action {
@@ -1064,9 +1049,6 @@ impl Game {
         }
         self.settings_service = Some(service);
         self.settings_session = Some(session);
-        if language_edited {
-            self.refresh_settings_language_status();
-        }
         if let Some(outcome) = completed {
             self.finish_settings(outcome);
         }
@@ -1663,61 +1645,10 @@ impl Game {
         }
     }
 
-    fn refresh_settings_language_status(&mut self) {
-        let Some(active) = self.loaded_voice_language() else {
-            return;
-        };
-        let effective = self
-            .playback_settings
-            .audio
-            .primary_language
-            .unwrap_or(active);
-        let configured = self
-            .settings_session
-            .as_ref()
-            .and_then(|session| session.draft.app.audio.primary_language)
-            .unwrap_or(active);
-        let mut status = format!(
-            "Configured: {}. Playing: {}.",
-            configured.label(),
-            effective.label()
-        );
-        if configured != effective {
-            status.push_str(" Changes apply at the next game session.");
-        }
-        if let Some(source) = &self.settings_alternate_audio {
-            if source.coverage.complete() {
-                status.push_str(
-                    " Both supplied audio sources are verified; game text stays unchanged.",
-                );
-            } else {
-                status.push_str(&format!(
-                    " Alternate audio is unavailable: {}.",
-                    source.coverage.unresolved.join("; ")
-                ));
-            }
-        } else {
-            status.push_str(" Supply the other-language game to enable its audio.");
-        }
-        // A mix keeps the loaded game's movies.
-        let policy =
-            if self.playback_settings.audio.voice_mix == crate::audio_language::VoiceMix::Whole {
-                crate::audio_language::PrimaryMoviePolicy::for_languages(active, effective)
-            } else {
-                crate::audio_language::PrimaryMoviePolicy::ActiveSource
-            };
-        if let Some(notice) = policy.notice() {
-            status.push(' ');
-            status.push_str(notice);
-        }
-        self.settings_audio_status = Some(status);
-    }
-
     fn begin_audio_source_validation(&mut self, path: PathBuf, edit: Option<SettingId>) {
         let Some(active) = self.source.clone() else {
             if let Some(session) = &mut self.settings_session {
-                session.error =
-                    "Select the main game before adding its other-language audio source.".into();
+                session.error = crate::settings_text::text("voice_language.game_required");
             }
             return;
         };
@@ -1739,8 +1670,7 @@ impl Game {
             }
             return;
         }
-        self.settings_audio_status =
-            Some("Validating the other-language game's metadata and audio assets…".into());
+        self.settings_audio_status = Some(crate::settings_text::text("voice_language.checking"));
         self.settings_alternate_audio = None;
         self.settings_audio_validation = Some(AudioSourceValidation {
             active,
@@ -1751,7 +1681,7 @@ impl Game {
         if edit.is_some()
             && let Some(session) = &mut self.settings_session
         {
-            session.set_blocking_operation(Some("Validating the supplied audio source…".into()));
+            session.set_blocking_operation(self.settings_audio_status.clone());
         }
     }
 
@@ -1773,6 +1703,7 @@ impl Game {
         if self.source.as_ref() != Some(&job.active) {
             return;
         }
+        let active = self.loaded_voice_language();
         let Some(session) = &mut self.settings_session else {
             return;
         };
@@ -1782,61 +1713,41 @@ impl Game {
         match result {
             Ok(source) => {
                 let complete = source.coverage.complete();
-                let status = if complete {
-                    format!(
-                        "{} audio source verified. Language changes apply at the next session; game text stays unchanged.",
-                        source.language.label()
-                    )
-                } else {
-                    format!(
-                        "{} source identified; audio switching is unavailable: {}",
-                        source.language.label(),
-                        source.coverage.unresolved.join("; ")
-                    )
-                };
                 eprintln!(
-                    "settings.audio-source language={} complete={} dialogue={} battle={} file={}",
+                    "settings.audio-source language={} complete={} dialogue={} battle={} file={} unresolved={:?}",
                     source.language.label(),
                     complete,
                     source.coverage.dialogue_aliases,
                     source.coverage.battle_voice_aliases,
-                    source.coverage.file_sound_aliases
+                    source.coverage.file_sound_aliases,
+                    source.coverage.unresolved
                 );
                 self.settings_alternate_audio = Some(source);
-                self.settings_audio_status = Some(status);
+                self.settings_audio_status =
+                    (!complete).then(|| crate::settings_text::text("voice_language.incomplete"));
                 if job.edit == Some(SettingId::AlternateAudioSource) {
                     session.draft.app.audio.alternate_voice_source = Some(job.path);
                 }
                 if let Some(id) = job.edit {
                     self.handle_settings_action(NativeSettingsAction::Edited(id));
                 }
-                self.refresh_settings_language_status();
             }
             Err(error) => {
-                let playing = self
-                    .playback_settings
-                    .audio
-                    .primary_language
-                    .or_else(|| {
-                        self.normal_save_build.and_then(|build| {
-                            self.active_voice_language
-                                .or(crate::audio_language::AudioLanguage::from_build(build))
-                        })
-                    })
-                    .map_or("the current game's audio", |language| language.label());
-                let configured = session
-                    .draft
-                    .app
-                    .audio
-                    .primary_language
-                    .map_or("Active game", |language| language.label());
-                let status = format!(
-                    "Configured: {configured}. Playing: {playing}. Locate the other-language game; the saved choice is retained. {error}"
+                eprintln!(
+                    "settings.audio-source rejected {}: {error}",
+                    job.path.display()
                 );
-                self.settings_audio_status = Some(status.clone());
-                if job.edit.is_some() {
-                    session.error = status;
-                }
+                use crate::audio_language::AudioLanguage;
+                let key = match (error.kind(), active) {
+                    (io::ErrorKind::InvalidInput, Some(AudioLanguage::English)) => {
+                        "voice_language.japanese_missing"
+                    }
+                    (io::ErrorKind::InvalidInput, Some(AudioLanguage::Japanese)) => {
+                        "voice_language.english_missing"
+                    }
+                    _ => "voice_language.invalid",
+                };
+                self.settings_audio_status = Some(crate::settings_text::text(key));
             }
         }
         self.ui_redraw_pending = true;
@@ -2282,6 +2193,44 @@ mod tests {
     }
 
     #[test]
+    fn new_game_font_preview_refreshes_without_a_title_runtime() {
+        use lycoris_render::font_glyphs::{MessageFont, resolve_cut};
+
+        let Some(source) = std::env::var_os("LYCORIS_USA_ISO") else {
+            eprintln!("skipped: supply LYCORIS_USA_ISO to test the New Game font preview");
+            return;
+        };
+        let Some(font) = std::env::var_os("LYCORIS_TEST_TEKTON_FONT")
+            .map(PathBuf::from)
+            .or_else(|| resolve_cut(None).map(|(_, path)| path))
+        else {
+            eprintln!("skipped: no installed or explicitly supplied Tekton font");
+            return;
+        };
+
+        let mut game = isolated_game();
+        game.source = Some(source.into());
+        let service = game.settings_service.as_ref().unwrap();
+        let mut session = service.begin_session(SettingsCaller::NewGame);
+        session.draft.app.message_font.path = Some(font);
+        game.settings_session = Some(session);
+        assert!(game.runtime.is_none());
+        for mode in [MessageFont::TektonPro, MessageFont::GameGlyphs] {
+            let session = game.settings_session.as_mut().unwrap();
+            session.draft.app.message_font.mode = mode;
+            game.handle_settings_action(NativeSettingsAction::Edited(SettingId::MessageFont));
+            let session = game.settings_session.as_ref().unwrap();
+            assert!(session.error.is_empty(), "{}", session.error);
+            let overlay = game.presenter.overlay_assets().unwrap();
+            assert_eq!(overlay.message_font, mode);
+            assert_eq!(
+                overlay.glyph_raster().is_some(),
+                mode == MessageFont::TektonPro
+            );
+        }
+    }
+
+    #[test]
     fn failed_end_keeps_new_game_settings_open_and_preserves_preferences() {
         let mut game = isolated_game();
         game.open_settings(SettingsCaller::NewGame);
@@ -2386,6 +2335,70 @@ mod tests {
         let audio = game.media.client().effective_config().unwrap();
         assert!(audio.mute);
         assert_eq!(audio.volume, audio_lane::volume_scale(0.25));
+    }
+
+    #[test]
+    fn voice_iso_row_uses_its_help_until_a_check_needs_attention() {
+        use crate::native_settings::NativeSettingsContext;
+        use crate::settings_screens::{OptionId, option_window};
+        use crate::settings_text::text;
+
+        let mut game = isolated_game();
+        game.normal_save_build = Some(lycoris_core::GameBuild::Usa);
+        game.open_settings(SettingsCaller::NewGame);
+        let iso_row = |game: &Game| {
+            let context = NativeSettingsContext {
+                active_audio_language: game.loaded_voice_language(),
+                english_voice_available: true,
+                audio_language_status: game.settings_audio_status.as_deref(),
+                ..Default::default()
+            };
+            let session = game.settings_session.as_ref().unwrap();
+            let menu = option_window(OptionId::VoiceLanguage, session, &[], &context);
+            menu.rows.into_iter().last().unwrap()
+        };
+        for (loaded, missing) in [
+            (crate::audio_language::AudioLanguage::Japanese, "English"),
+            (crate::audio_language::AudioLanguage::English, "Japanese"),
+        ] {
+            game.active_voice_language = Some(loaded);
+            assert_eq!(
+                iso_row(&game).comment.english(),
+                crate::settings_text::fill(
+                    "voice_language.locate_iso_help",
+                    &[("language", missing)]
+                )
+            );
+        }
+        let active = PathBuf::from("active.iso");
+        game.source = Some(active.clone());
+        let (send, reply) = std::sync::mpsc::channel();
+        game.settings_audio_validation = Some(AudioSourceValidation {
+            active,
+            path: PathBuf::from("also-english.iso"),
+            edit: Some(SettingId::AlternateAudioSource),
+            reply,
+        });
+        send.send(Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "same language",
+        )))
+        .unwrap();
+        game.poll_audio_source_validation();
+        assert_eq!(
+            iso_row(&game).comment.english(),
+            text("voice_language.japanese_missing")
+        );
+        assert!(
+            game.settings_session
+                .as_ref()
+                .unwrap()
+                .draft
+                .app
+                .audio
+                .alternate_voice_source
+                .is_none()
+        );
     }
 
     #[test]

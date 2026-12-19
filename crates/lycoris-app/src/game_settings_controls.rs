@@ -720,8 +720,8 @@ impl ControlsEditor {
         profile.stick_deadzone = stick;
         profile.trigger_deadzone = trigger;
         profile.direction_threshold = direction;
-        settings.binding_revision = settings.binding_revision.wrapping_add(1);
-        self.require_release();
+        // Keep the adjusting direction held through each numeric step.
+        // Rebinding a control still requires a release.
         true
     }
     pub(crate) fn simple_rows(

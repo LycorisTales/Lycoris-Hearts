@@ -13,6 +13,45 @@ fn shutdown_game() -> Game {
 }
 
 #[test]
+fn new_game_settings_can_pause_and_load_but_have_no_state_to_save() {
+    use crate::settings_service::SettingsCaller;
+
+    let mut game = shutdown_game();
+    game.endpoint = Some(TitleEndpoint::NewGame);
+    game.open_settings(SettingsCaller::NewGame);
+    game.input_context = InputContext::Menus;
+    assert!(game.runtime.is_none());
+    assert!(game.shortcut_allowed(ApplicationAction::Pause));
+    assert!(game.shortcut_allowed(ApplicationAction::LoadState));
+    assert!(!game.shortcut_allowed(ApplicationAction::SaveState));
+    game.keyboard_shortcuts(KeyCode::F5, "F5".into());
+    assert!(!game.state_io.busy());
+    assert!(game.state_io.message.is_none());
+
+    game.keyboard_shortcuts(KeyCode::F6, "F6".into());
+    game.poll_settings();
+    assert!(game.state_io.paused() && game.settings_audio_paused);
+    assert!(game.shortcut_allowed(ApplicationAction::LoadState));
+
+    // A failed load must leave the paused menu in place.
+    let (send, read) = mpsc::channel();
+    game.state_io.read = Some(read);
+    game.state_io.was_paused = true;
+    game.state_io.busy = true;
+    send.send(Err("invalid state".into())).unwrap();
+    game.poll_state_io();
+    assert!(!game.state_io.busy());
+    assert!(game.state_io.paused());
+    assert_eq!(
+        game.settings_session.as_ref().unwrap().caller(),
+        SettingsCaller::NewGame
+    );
+    game.keyboard_shortcuts(KeyCode::F6, "F6".into());
+    game.poll_settings();
+    assert!(!game.state_io.paused() && !game.settings_audio_paused);
+}
+
+#[test]
 fn shutdown_collects_a_manual_write_and_only_runs_once() {
     let mut game = shutdown_game();
     let (tx, rx) = mpsc::sync_channel(0);
