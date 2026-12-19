@@ -1,0 +1,466 @@
+# Japanese Settings wording. The loaded game's own packets (@N) are shared
+# with settings_text.toml. A mod's override takes precedence in both languages.
+
+[menu]
+title = "設定画面"
+back = "戻る"
+display = "画面"
+controls = "操作"
+game = "ゲーム"
+developer = "その他"
+
+[aspect_ratio]
+title = "画面比率"
+fit = "ウィンドウに合わせる"
+fit_help = "他の画面比率で遊ぶ場合はこちらを選択してください。"
+
+[keep_events]
+title = "イベントの画面比率を固定"
+on = "オン"
+on_help = "イベント中の画面比率を４：３か１６：９に保ちます。"
+off = "オフ"
+off_help = "イベントも選択した画面比率で表示します。"
+
+[movie_aspect]
+title = "ムービーの画面比率"
+"4:3" = "４：３"
+"4:3_help" = "ムービーを元の画面比率（４：３）で再生します。"
+"16:9" = "１６：９"
+"16:9_help" = "ムービーを１６：９で再生します。"
+
+[display_mode]
+title = "表示モード"
+windowed = "ウィンドウ"
+windowed_help = "ウィンドウで表示します。"
+borderless = "ボーダーレス全画面"
+borderless_help = "枠のないウィンドウで画面全体に表示します。"
+fullscreen = "全画面"
+fullscreen_help = "排他モードで全画面表示します。"
+
+[resolution]
+title = "解像度スケール"
+720p = "１倍"
+720p_help = "標準の解像度で表示します。"
+1080p = "１．５倍"
+1080p_help = "標準の１．５倍の解像度で表示します。"
+1440p = "２倍"
+1440p_help = "標準の２倍の解像度で表示します。"
+4k = "３倍"
+4k_help = "標準の３倍の解像度で表示します。"
+
+[anti_aliasing]
+title = "アンチエイリアス"
+off = "オフ"
+off_help = "アンチエイリアスをオフにします。"
+fxaa = "FXAA"
+fxaa_help = "FXAAを有効にします。"
+msaa2 = "MSAA 2x"
+msaa2_help = "２倍のMSAAを有効にします。"
+msaa4 = "MSAA 4x"
+msaa4_help = "４倍のMSAAを有効にします。"
+msaa8 = "MSAA 8x"
+msaa8_help = "８倍のMSAAを有効にします。"
+
+[texture_quality]
+title = "テクスチャ品質"
+original = "オリジナル"
+original_help = "バイリニア補間を使います。"
+sharp = "シャープ"
+sharp_help = "最近傍補間を使います。"
+mipmapped = "ミップマップ"
+mipmapped_help = "ミップマップとバイリニア補間を使います。"
+anisotropic4 = "異方性４倍"
+anisotropic4_help = "ミップマップと４倍の異方性フィルタリングを使います。"
+anisotropic16 = "異方性１６倍"
+anisotropic16_help = "ミップマップと１６倍の異方性フィルタリングを使います。"
+
+[upscaled_textures]
+title = "高解像度テクスチャ"
+on = "オン"
+on_help = "テクスチャと文字をくっきり表示します。"
+on_unprepared_help = "テクスチャと文字をくっきり表示します。このゲームではまだ準備が必要です。"
+off = "オフ"
+off_help = "元のテクスチャと文字を使います。"
+rebuild = "再生成"
+rebuild_help = "高解像度テクスチャを再生成します。"
+remove = "削除"
+remove_help = "高解像度テクスチャを削除します。"
+unavailable_help = "先にゲームを読み込んでください。"
+
+[upscaled_restart]
+title = "ゲームの再起動"
+restart = "はい"
+restart_help = "再起動して高解像度テクスチャの変更を反映します。未保存の内容は失われます。"
+prepare_help = "再起動してテクスチャを作成します。約{size}GBの空きが必要です。未保存の内容は失われます。"
+rebuild_help = "再起動してテクスチャを再生成します。約{size}GBの空きが必要です。未保存の内容は失われます。"
+keep = "いいえ"
+keep_help = "変更を取り消します。"
+
+[upscaled_remove]
+title = "高解像度テクスチャの削除"
+remove_help = "高解像度テクスチャを削除し、{size}GBの空き容量を確保します。"
+restart_help = "再起動後に削除し、{size}GBの空き容量を確保します。未保存の内容は失われます。"
+keep_help = "高解像度テクスチャを残します。"
+
+[depth_of_field]
+title = "被写界深度"
+on = "オン"
+on_help = "被写界深度によるぼかしをオンにします。"
+off = "オフ"
+off_help = "被写界深度によるぼかしをオフにします。"
+
+[black_bars]
+title = "イベントの黒帯"
+show = "オン"
+show_help = "イベント中、画面の上下に黒帯を表示します。"
+hide = "オフ"
+hide_help = "イベント中、画面の上下に黒帯を表示しません。"
+
+[sound_mode]
+title = "サウンドモード"
+speakers = "サラウンド"
+speakers_help = "（試験機能）サラウンドスピーカーを使う場合はこちら。△でスピーカーを設定します。"
+
+[speakers]
+front_left = "左前方"
+front_left_value = "左に{degrees}度"
+front_left_help = "左前方のスピーカーの角度を調整します。"
+front_right = "右前方"
+front_right_value = "右に{degrees}度"
+front_right_help = "右前方のスピーカーの角度を調整します。"
+rear_left = "左後方"
+rear_left_value = "左に{degrees}度"
+rear_left_help = "左後方のスピーカーの角度を調整します。"
+rear_right = "右後方"
+rear_right_value = "右に{degrees}度"
+rear_right_help = "右後方のスピーカーの角度を調整します。"
+default = "初期位置に戻す"
+default_help = "スピーカーの角度を初期設定に戻します。"
+
+[volume]
+title = "音量"
+master = "全体"
+master_help = "全体の音量を調整します。"
+voices = "ボイス"
+voices_help = "ボイスの音量を調整します。"
+bgm = "BGM"
+bgm_help = "BGMの音量を調整します。"
+effects = "効果音"
+effects_help = "効果音の音量を調整します。"
+
+[mute]
+title = "ミュート"
+on = "オン"
+on_help = "音を消します。"
+off = "オフ"
+off_help = "音を出します。"
+
+[output_device]
+title = "音声出力先"
+default = "システム標準"
+default_help = "システム標準の出力先を使います。"
+status_help = "{status}"
+device_help = "この機器から音を出します。"
+missing_help = "この機器は接続されていません。"
+
+[voice_mode]
+title = "ボイスモード"
+
+[voice_language]
+title = "音声言語"
+english = "英語"
+english_help = "英語の音声で再生します。"
+english_missing = "英語の音声が入ったゲームのISOを読み込んでください。"
+japanese = "日本語"
+japanese_help = "日本語の音声で再生します。"
+japanese_missing = "日本語の音声が入ったゲームのISOを読み込んでください。"
+mixed = "混合"
+mixed_help = "英語を基本に、一部のキャラクターは日本語で話します。"
+mixed_inverse = "混合（逆）"
+mixed_inverse_help = "日本語を基本に、一部のキャラクターは英語で話します。"
+custom = "個別設定"
+custom_help = "キャラクターごとに音声言語を選べます。"
+both_missing = "英語と日本語の両方の音声が必要です。"
+locate_iso = "２枚目のISOを読み込む"
+locate_iso_help = "{language}の音声が入ったゲームのISOを選んでください。"
+game_required = "先にゲームを読み込んでください。"
+clear = "２枚目のISOを解除"
+clear_help = "このゲームの音声だけを使います。"
+checking = "ゲームのISOを確認中…"
+incomplete = "このISOには必要な音声ファイルがそろっていません。"
+invalid = "ゲームのISOを読み込めませんでした。"
+
+[voice_custom]
+title = "ボイスの個別設定"
+all_english = "全員を英語に"
+all_english_help = "全員の音声を英語にします。"
+all_japanese = "全員を日本語に"
+all_japanese_help = "全員の音声を日本語にします。"
+humans_english = "人間を英語に"
+humans_english_help = "人間の音声を全て英語にします。"
+humans_japanese = "人間を日本語に"
+humans_japanese_help = "人間の音声を全て日本語にします。"
+nonhumans_english = "人間以外を英語に"
+nonhumans_english_help = "人間以外の音声を全て英語にします。"
+nonhumans_japanese = "人間以外を日本語に"
+nonhumans_japanese_help = "人間以外の音声を全て日本語にします。"
+english = "英語"
+japanese = "日本語"
+row_help = ""
+
+[voice_shortcut]
+title = "音声を変更しますか？"
+apply = "はい"
+apply_help = "現在の設定を上書きします。"
+keep = "いいえ"
+keep_help = "現在の設定をそのまま使います。"
+
+[vibration]
+rumble = "通常振動"
+rumble_help = "コントローラーの標準的な振動を使います。"
+haptics = "HDハプティクス"
+haptics_help = "DualSenseのHDハプティクスを使います。"
+no_motor_help = "振動をオンにします。選択中のコントローラーは振動に対応していません。"
+unavailable_help = "振動は使用できません。"
+
+[haptic_strength]
+title = "振動の強さ"
+strength = "強さ"
+strength_help = "振動の強さを調整します。"
+
+[touch_controls]
+title = "タッチ操作"
+opacity = "ボタンの濃さ"
+opacity_help = "画面に表示するボタンの濃さを調整します。"
+size = "サイズ"
+size_help = "タッチ操作用のボタンの大きさを調整します。"
+haptics = "タッチ時の振動"
+haptics_help = "タッチすると軽く振動します。"
+left_handed = "左右反転"
+left_handed_help = "ボタンの配置を左右反転します。"
+names = "ボタン名"
+names_help = "ボタンの下にそれぞれの名前を表示します。"
+
+[controller]
+title = "コントローラー"
+none = "コントローラーなし"
+none_help = "キーボードとマウスを使います。"
+device_help = "このコントローラーを使います。"
+saved = "保存したコントローラー"
+saved_help = "保存したコントローラーが接続されていません。"
+
+[background_input]
+title = "バックグラウンド入力"
+on = "オン"
+on_help = "他のウィンドウを操作中もコントローラーの入力を受け付けます。"
+off = "オフ"
+off_help = "ゲームのウィンドウが選択されている時だけコントローラーの入力を受け付けます。"
+
+[confirm_button]
+title = "決定ボタン"
+default = "標準"
+swap = "入れ替え"
+cross = "×で決定します。"
+circle = "○で決定します。"
+
+[button_mapping]
+title = "ボタン割り当て"
+control_column = "操作"
+controller_column = "コントローラー"
+keyboard_column = "キーボード"
+restore = "初期設定に戻す"
+restore_value = "決定"
+restore_help = "ボタンの割り当てを初期設定に戻します。"
+
+[stick_deadzone]
+title = "スティックの遊び"
+deadzone = "遊び"
+deadzone_help = "アナログスティックを倒しても反応しない範囲を調整します。"
+no_controller_help = "先にコントローラーを選んでください。"
+
+[battle_camera]
+unavailable_help = "戦闘カメラの設定は変更できません。"
+
+[event_skip]
+on_help = "□の長押しでイベントをスキップ。\n□＋△の長押しで一連のイベントを\nまとめてスキップします。"
+off_help = "イベントスキップをオフにします。"
+
+[text_font]
+title = "文字フォント"
+original = "オリジナル"
+original_help = "ゲーム本来のフォントを使います。"
+smooth = "高品質"
+smooth_help = "文字をよりきれいに表示します。"
+unavailable_help = "英語版でのみ使用できます。"
+missing_help = "Tekton Pro Boldをインストールしてください。"
+missing_ios_help = "「ファイル」でTekton ProのフォントをLycoris TalesのFontsフォルダにコピーしてください。"
+
+[save_place_names]
+title = "セーブ時の地名表示"
+save_point = "標準"
+save_point_help = "セーブポイントの名前を表示します。"
+location = "地名"
+location_help = "セーブしたマップの名前を表示します。"
+
+[data_feed]
+title = "データ配信"
+off = "オフ"
+off_help = "進行データを配信しません。"
+this_device = "この端末"
+this_device_help = "{address}で進行データを配信します。"
+local_network = "ローカルネットワーク"
+no_port_help = "空きポートがありません。他に起動中のゲームが使用している可能性があります。"
+
+[mods]
+title = "MOD"
+folder = "MODフォルダを開く"
+folder_ios = "MODフォルダ"
+folder_ios_help = "ファイルアプリ ＞ Lycoris Tales ＞ mods"
+no_folder_help = "MODフォルダを使用できません。"
+on = "オン"
+off = "オフ"
+unreadable = "読み込めません：{error}"
+not_applied = "反映されていません：{reason}"
+none = "MODが見つかりません"
+
+[change_game]
+title = "ゲームを閉じる"
+change = "はい"
+change_help = "現在のゲームを閉じます。未保存の内容は失われます。"
+keep = "いいえ"
+keep_help = "現在のゲームを続けます。"
+
+[mods_restart]
+title = "ゲームの再起動"
+restart = "はい"
+restart_help = "再起動してMODの変更を反映します。未保存の内容は失われます。"
+keep = "いいえ"
+keep_help = "MODの変更を取り消します。"
+
+[restore_defaults]
+title = "初期設定に戻す"
+restore = "はい"
+restore_help = "全ての設定を初期設定に戻します。"
+keep = "いいえ"
+keep_help = "現在の設定をそのまま使います。"
+
+[restore]
+controls_title = "操作を初期設定に戻しますか？"
+controls_body = "操作方法を標準に戻します。"
+confirm = "初期設定に戻す"
+keep = "現在の設定を残す"
+
+[capture]
+title = "{control}の割り当て"
+controller_body = "コントローラーを操作してください。Escで取り消します。"
+keyboard_body = "キーボードのキーを押してください。Escで取り消します。"
+cancel = "入力を取り消す"
+restore_mode = "このモードを初期設定に戻す"
+
+[conflict]
+title = "割り当ての重複"
+body = "{binding}は{controls}に割り当てられています。"
+replace = "重複する割り当てを置き換える"
+keep = "現在の割り当てを残す"
+
+[developer]
+recording = "録音設定"
+advanced_controls = "操作の詳細設定"
+font_details = "フォント詳細"
+
+# Fixed text from dialogs and controls outside the menu tables.
+[labels]
+
+# display confirm
+"Keep this display?" = "この表示設定を残しますか？"
+"Reverts in {seconds} seconds." = "あと{seconds}秒で元に戻ります。"
+"Keep Display" = "このまま使う"
+"Revert Display" = "元に戻す"
+
+# save confirm
+"Save changes?" = "変更を保存しますか？"
+"Unsaved changes." = "保存していない変更があります。"
+"Save Changes" = "変更を保存"
+"Discard Changes" = "変更を破棄"
+"Keep Editing" = "編集を続ける"
+
+# device status
+"Configured: {configured}. Active output: {description}." = "設定：{configured}\n現在の出力先：{description}"
+"System default" = "システム標準"
+"Not opened yet" = "まだ出力を開始していません"
+
+# touch values
+"Touch controls" = "タッチ操作"
+"On" = "オン"
+"Off" = "オフ"
+
+# mapping info
+"Selected controller disconnected" = "選択したコントローラーの接続が切れました。"
+"Keyboard profile - no controller" = "キーボード設定（コントローラーなし）"
+"Unassigned" = "未設定"
+"Page {page_number} / {pages}" = "{page_number}／{pages}ページ"
+
+# binding targets
+"D-pad Up" = "方向キー上"
+"D-pad Down" = "方向キー下"
+"D-pad Left" = "方向キー左"
+"D-pad Right" = "方向キー右"
+"Triangle" = "△"
+"Circle" = "○"
+"Cross" = "×"
+"Square" = "□"
+"Start" = "スタート"
+"Select" = "セレクト"
+"Left Stick Horizontal" = "左スティック 左右"
+"Left Stick Vertical" = "左スティック 上下"
+"Left Stick Up" = "左スティック 上"
+"Left Stick Down" = "左スティック 下"
+"Left Stick Left" = "左スティック 左"
+"Left Stick Right" = "左スティック 右"
+"Right Stick Horizontal" = "右スティック 左右"
+"Right Stick Vertical" = "右スティック 上下"
+"Right Stick Up" = "右スティック 上"
+"Right Stick Down" = "右スティック 下"
+"Right Stick Left" = "右スティック 左"
+"Right Stick Right" = "右スティック 右"
+
+# binding values
+"Left Shift" = "左Shift"
+"Right Shift" = "右Shift"
+"Left Ctrl" = "左Ctrl"
+"Right Ctrl" = "右Ctrl"
+"Left Alt" = "左Alt"
+"Right Alt" = "右Alt"
+"Button {i}" = "ボタン{i}"
+"Trigger {i}" = "トリガー{i}"
+"Hat {index} up" = "ハット{index} 上"
+"Hat {index} right" = "ハット{index} 右"
+"Hat {index} down" = "ハット{index} 下"
+"Hat {index} left" = "ハット{index} 左"
+"Axis {index}" = "軸{index}"
+"Axis {index} (inverted)" = "軸{index}（反転）"
+"Axis {index} +" = "軸{index} ＋"
+"Axis {index} −" = "軸{index} －"
+"{negative} / {positive} (digital)" = "{negative}／{positive}（デジタル）"
+" (inverted)" = "（反転）"
+"Left Stick - Up" = "左スティック 上"
+"Left Stick - Down" = "左スティック 下"
+"Left Stick - Left" = "左スティック 左"
+"Left Stick - Right" = "左スティック 右"
+"Right Stick - Up" = "右スティック 上"
+"Right Stick - Down" = "右スティック 下"
+"Right Stick - Left" = "右スティック 左"
+"Right Stick - Right" = "右スティック 右"
+
+# notices
+"ISO check cancelled." = "ISOの確認を取り消しました。"
+"Finish or cancel the current input or file selection first." = "先に入力やファイルの選択を完了するか、取り消してください。"
+"Choose Save Changes, Discard Changes, or Keep Editing before ending settings." = "設定を終了する前に「変更を保存」「変更を破棄」「編集を続ける」のいずれかを選んでください。"
+"Keep or revert the display change before closing settings." = "設定を閉じる前に、表示設定をこのまま使うか元に戻すか選んでください。"
+"Keep or revert the display change first." = "先に表示設定をこのまま使うか元に戻すか選んでください。"
+"Controller disconnected. Reconnect it or choose another device; Escape cancels." = "接続が切れました。再接続するか他の機器を選んでください。Escで取り消します。"
+"The mods folder could not be opened: {error}" = "MODフォルダを開けませんでした：{error}"
+"The mod changes could not be saved: {error}" = "MODの変更を保存できませんでした：{error}"
+"The upscaled textures could not be removed: {error}" = "高解像度テクスチャを削除できませんでした：{error}"
+"Applies next session." = "次回のプレイから反映されます。"
+"Unavailable." = "使用できません。"

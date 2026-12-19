@@ -4,6 +4,7 @@
 use crate::{
     live_message::{MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_TOKENS},
     save_load_surface::SaveLoadSurface,
+    settings_japanese::JapaneseGlyphs,
     settings_screens::{
         COMMENT_LINES, COMMENT_PITCH, FrameWindow, MenuLayout, OPTION_ROWS, ScreenText,
         SettingsFrame, WindowKind,
@@ -37,7 +38,7 @@ const OPTION_WINDOW: usize = 0x1B8;
 const CONFIG_TEXTURE_SLOT: u16 = 19;
 const CONFIG_TEXTURE_MEMBER: usize = 42;
 /// The config windows' message data number.
-const CONFIG_MESSAGES: u16 = 9;
+pub(crate) const CONFIG_MESSAGES: u16 = 9;
 const TEXT_KEY: u64 = 0xC53B_0000_0000_0000;
 /// Object 8's 512-wide comment box at scale 0.7, less the brush margin.
 const COMMENT_WIDTH: i32 = 440;
@@ -53,6 +54,8 @@ pub(crate) struct SettingsArtwork {
     images: Vec<OverlayImage>,
     text_images: Vec<OverlayImage>,
     font: Font,
+    japanese: Option<std::sync::Arc<JapaneseGlyphs>>,
+    japanese_packets: BTreeMap<u16, String>,
     messages: BTreeMap<u16, MessageAsset>,
     layout: MenuLayout,
     text: Option<BitmapText>,
@@ -165,6 +168,26 @@ impl SettingsArtwork {
         let room = SpeakerRoom::open(source)
             .map_err(|error| eprintln!("Speaker Settings room unavailable: {error}"))
             .ok();
+        let font = Font::load(source, build, &FontLimits::default())?;
+        let japanese = if build == GameBuild::Japan {
+            JapaneseGlyphs::load(source, &font)
+                .map(std::sync::Arc::new)
+                .map_err(|error| eprintln!("Japanese Settings glyphs unavailable: {error}"))
+                .ok()
+        } else {
+            None
+        };
+        let mut japanese_packets = BTreeMap::new();
+        if let Some(jp) = &japanese {
+            let style = crate::item_window_draw::camp_text_style([1.0, 1.0]);
+            for (&index, asset) in &messages {
+                if let Ok(packet) = MessagePacket::parse(0, &asset.packet, style, MAX_TOKENS)
+                    && let Some(text) = jp.packet_text(&packet)
+                {
+                    japanese_packets.insert(index, text);
+                }
+            }
+        }
         Ok(Self {
             background,
             cursor,
@@ -173,7 +196,9 @@ impl SettingsArtwork {
             texture,
             images: Vec::new(),
             text_images: Vec::new(),
-            font: Font::load(source, build, &FontLimits::default())?,
+            font,
+            japanese,
+            japanese_packets,
             messages,
             layout,
             text: None,
@@ -223,6 +248,7 @@ impl SettingsArtwork {
             return;
         }
         let font = self.font.clone();
+        let japanese = self.japanese.clone();
         let glyphs = self.glyphs.clone();
         self.text_build = std::thread::Builder::new()
             .name("lycoris-settings-text".into())
@@ -230,19 +256,33 @@ impl SettingsArtwork {
                 let raster = glyphs
                     .as_deref()
                     .and_then(crate::live_message::OverlayAssets::glyph_raster);
-                BitmapText::build(&font, raster.as_ref())
+                BitmapText::build(&font, raster.as_ref(), japanese.as_deref())
             })
             .ok();
     }
     pub(crate) fn layout(&self) -> &MenuLayout {
         &self.layout
     }
-    /// The Japanese source's font has only full-width Latin glyphs, which
-    /// space the built-in English words a cell apart. With such a font the
-    /// windows leave those words out and the host draws them with its own
-    /// font at the same places (`NativeSettings::paint_host_words`); the
-    /// disc's own packets are drawn here as ever.
-    pub(crate) fn host_latin(&self) -> bool {
+    pub(crate) fn japanese(&self) -> bool {
+        self.japanese.is_some()
+    }
+    /// Use the same atlas and filtering for original Japanese packets and
+    /// translated labels. Leave unsupported packets in the artwork pass.
+    pub(crate) fn window_text(&self, text: &ScreenText) -> ScreenText {
+        let decoded = match text {
+            ScreenText::Packet(index) => self.japanese_packets.get(index).cloned(),
+            ScreenText::Name { character, .. } if self.names(*character) => self
+                .japanese
+                .as_ref()
+                .zip(self.roster.as_ref())
+                .and_then(|(jp, roster)| jp.name(&roster.words(*character))),
+            _ => None,
+        };
+        decoded
+            .map(ScreenText::Plain)
+            .unwrap_or_else(|| text.clone())
+    }
+    pub(crate) fn host_words(&self) -> bool {
         self.font.fixed_pitch()
     }
     /// Whether the disc's roster names this character, so a
@@ -419,7 +459,10 @@ impl SettingsArtwork {
             crate::camp_dynamic_draw::widen_plane_items(&mut items[start..], mode);
         }
         if frame.show_version
-            && let Some(window) = frame.windows.last().filter(|w| w.end && w.alpha > 0)
+            && let Some(window) = frame
+                .windows
+                .last()
+                .filter(|w| w.end.is_some() && w.alpha > 0)
         {
             // Use End's typeface, colour and fade. Anchor the smaller line
             // at the lower left of the 640x480 plane after widescreen scaling.
@@ -634,11 +677,11 @@ impl SettingsArtwork {
             if let Some(comment) = window.comment.as_ref().filter(|_| room.is_none()) {
                 self.text(&plate, 7, comment, fade(128), [0, 0], true, items, sequence)?;
             }
-        } else if window.end {
+        } else if let Some(end) = &window.end {
             self.text(
                 &plate,
                 self.layout.top_rows.len() + 1,
-                &crate::settings_text::screen("menu.end"),
+                end,
                 fade(128),
                 [0, 0],
                 false,
@@ -705,7 +748,7 @@ impl SettingsArtwork {
                 .unwrap_or_default();
             return self.words(plate, index, words, alpha, anchor, items, sequence);
         }
-        if self.host_latin() {
+        if self.host_words() {
             return Ok(());
         }
         let words = plain_words(&self.font, text.english());
@@ -797,17 +840,16 @@ impl SettingsArtwork {
             .and_then(crate::live_message::OverlayAssets::glyph_raster);
         // Pad glyphs keep their own colours; the rest take the object's.
         let mut laid = laid;
-        let pad = |word: u16| (PAD_GLYPH_FIRST..PAD_GLYPH_FIRST + PAD_GLYPH_COUNT).contains(&word);
         let message_colour = if laid
             .lines
             .iter()
-            .any(|line| line.glyphs.iter().any(|glyph| pad(glyph.word)))
+            .any(|line| line.glyphs.iter().any(|glyph| is_pad_word(glyph.word)))
             && let Some(object) = crate::item_window_draw::primitives(pose)
                 .get(index)
                 .map(|primitive| primitive.colour)
         {
             for glyph in laid.lines.iter_mut().flat_map(|line| &mut line.glyphs) {
-                glyph.colour = if pad(glyph.word) {
+                glyph.colour = if is_pad_word(glyph.word) {
                     NEUTRAL_COLOUR
                 } else {
                     object
@@ -846,9 +888,9 @@ impl SettingsArtwork {
                     let raster = glyphs
                         .as_deref()
                         .and_then(crate::live_message::OverlayAssets::glyph_raster);
-                    BitmapText::build(font, raster.as_ref())
+                    BitmapText::build(font, raster.as_ref(), self.japanese.as_deref())
                 });
-            BitmapText::upload(ctx, image)
+            BitmapText::upload(ctx, image, self.japanese.is_some())
         })
     }
     /// Draw the pad glyph `word` in a cell `height` tall at `position`, in its
@@ -1126,22 +1168,29 @@ fn plain_words(font: &Font, text: &str) -> Vec<u16> {
         .filter_map(|ch| match ch {
             ' ' => Some(1),
             ch if ch.is_ascii_graphic() => source_word(font, ch as u8),
-            // The pad buttons as the font's button glyphs, else the plain
-            // symbols in its own SJIS row (low byte first, as the scroll
-            // triangles are looked up).
-            '\u{25CB}' => pad_word(font, 0).or_else(|| font.glyph_for_shift_jis(0x9B81)),
-            '\u{00D7}' => pad_word(font, 1).or_else(|| font.glyph_for_shift_jis(0x7E81)),
-            '\u{25A1}' => pad_word(font, 2).or_else(|| font.glyph_for_shift_jis(0xA081)),
-            '\u{25B3}' => pad_word(font, 3).or_else(|| font.glyph_for_shift_jis(0xA281)),
-            _ => None,
+            _ => pad_word(font, ch),
         })
         .collect()
 }
 
-/// The pad glyph `index` from [`PAD_GLYPH_FIRST`], when the font holds it.
-fn pad_word(font: &Font, index: u16) -> Option<u16> {
+fn is_pad_word(word: u16) -> bool {
+    (PAD_GLYPH_FIRST..PAD_GLYPH_FIRST + PAD_GLYPH_COUNT).contains(&word)
+}
+
+/// Both Settings renderers use the font's controller art when available.
+/// The corresponding Shift-JIS symbols are the fallback on a partial font.
+fn pad_word(font: &Font, ch: char) -> Option<u16> {
+    let (index, symbol) = match ch {
+        '○' => (0, 0x9B81),
+        '×' => (1, 0x7E81),
+        '□' => (2, 0xA081),
+        '△' => (3, 0xA281),
+        _ => return None,
+    };
     let word = PAD_GLYPH_FIRST + index;
-    font.glyph_tile(word, 1).map(|_| word)
+    font.glyph_tile(word, 1)
+        .map(|_| word)
+        .or_else(|| font.glyph_for_shift_jis(symbol))
 }
 
 fn emit(
@@ -1240,15 +1289,26 @@ fn emit_primitive(
 }
 
 struct BitmapGlyph {
+    pad: bool,
     uv: egui::Rect,
     advance: f32,
     size: [f32; 2],
     offset: [f32; 2],
     ink: egui::Rect,
 }
+impl BitmapGlyph {
+    fn tint(&self, colour: egui::Color32) -> egui::Color32 {
+        if self.pad {
+            egui::Color32::from_white_alpha(colour.a())
+        } else {
+            colour
+        }
+    }
+}
 pub(crate) struct BitmapText {
     texture: egui::TextureHandle,
     glyphs: BTreeMap<char, BitmapGlyph>,
+    japanese: bool,
 }
 /// A text atlas before upload.
 struct BitmapTextImage {
@@ -1258,7 +1318,7 @@ struct BitmapTextImage {
     glyphs: BTreeMap<char, BitmapGlyph>,
 }
 impl BitmapText {
-    fn upload(ctx: &egui::Context, image: BitmapTextImage) -> Self {
+    fn upload(ctx: &egui::Context, image: BitmapTextImage, japanese: bool) -> Self {
         let texture = ctx.load_texture(
             image.name,
             egui::ColorImage::new(image.size, image.pixels),
@@ -1267,11 +1327,13 @@ impl BitmapText {
         Self {
             texture,
             glyphs: image.glyphs,
+            japanese,
         }
     }
     fn build(
         font: &Font,
         raster: Option<&crate::live_message::GlyphRaster<'_>>,
+        jp: Option<&JapaneseGlyphs>,
     ) -> BitmapTextImage {
         // Smooth: the Tekton cells the game's own text uses, in the camp
         // text colours. A font that cannot supply them leaves the disc's.
@@ -1287,7 +1349,24 @@ impl BitmapText {
                 Err(error) => eprintln!("settings.text-font: sharp text unavailable: {error}"),
             }
         }
-        let mut pixels = vec![egui::Color32::TRANSPARENT; 512 * 192];
+        let mut cells: Vec<_> = (b'!'..=b'~')
+            .filter_map(|byte| {
+                let ch = char::from(byte);
+                jp.and_then(|glyphs| glyphs.word(ch))
+                    .or_else(|| source_word(font, byte))
+                    .map(|word| (ch, word))
+            })
+            .collect();
+        if let Some(jp) = jp {
+            cells.extend(
+                jp.chars()
+                    .filter(|(ch, _)| !ch.is_ascii())
+                    .map(|(ch, word)| (ch, pad_word(font, ch).unwrap_or(word))),
+            );
+        }
+        let columns = if jp.is_some() { 32 } else { 16 };
+        let (width, height) = (columns * 32, cells.len().div_ceil(columns).max(1) * 32);
+        let mut pixels = vec![egui::Color32::TRANSPARENT; width * height];
         let mut glyphs = BTreeMap::new();
         // The Japanese Latin tiles are square, with taller ink and no
         // spacing table. Keep their source shapes while fitting the same
@@ -1304,30 +1383,34 @@ impl BitmapText {
         } else {
             (1.0, 0.5, 0.0)
         };
-        for (index, byte) in (b'!'..=b'~').enumerate() {
-            let Some(word) = source_word(font, byte) else {
-                continue;
+        for (index, (ch, word)) in cells.into_iter().enumerate() {
+            let image = match jp {
+                Some(jp) => jp.glyph_image(font, word),
+                None => bitmap_glyph(font, word),
             };
-            let Some(slot) = font.resolve(word, 1) else {
-                continue;
-            };
-            let Some(rgba) = bitmap_glyph(font, word) else {
+            let Some(rgba) = image else {
                 continue;
             };
             let Some(ink) = ink_bounds(&rgba.pixels) else {
                 continue;
             };
-            let left = index % 16 * 32;
-            let top = index / 16 * 32;
+            let left = index % columns * 32;
+            let top = index / columns * 32;
             for y in 0..32 {
                 for x in 0..32 {
                     let pixel = rgba.pixels[y * 32 + x];
-                    pixels[(top + y) * 512 + left + x] = egui::Color32::from_rgba_unmultiplied(
+                    pixels[(top + y) * width + left + x] = egui::Color32::from_rgba_unmultiplied(
                         pixel[0], pixel[1], pixel[2], pixel[3],
                     );
                 }
             }
-            let (bounds, advance, size, offset) = if japanese {
+            let pad = is_pad_word(word);
+            let (bounds, advance, size, offset) = if pad {
+                ([0, 0, 32, 32], 1.0, [1.0, 1.0], [0.0, 0.0])
+            } else if japanese && !ch.is_ascii() {
+                // Preserve the bearings of narrow marks and small kana.
+                ([0, 0, 32, 32], 28.0 / 32.0, [1.0, 1.0], [0.0, 0.0])
+            } else if japanese {
                 let width = (ink[2] - ink[0]) as f32;
                 let height = (ink[3] - ink[1]) as f32;
                 (
@@ -1337,6 +1420,9 @@ impl BitmapText {
                     [0.0, baseline + ink[1] as f32 / 32.0 * tile_height],
                 )
             } else {
+                let Some(slot) = font.resolve(word, 1) else {
+                    continue;
+                };
                 let advance = font
                     .spacing_byte(slot.page, slot.half, slot.index)
                     .map(|n| f32::from(n) / 32.0)
@@ -1349,16 +1435,17 @@ impl BitmapText {
                 )
             };
             glyphs.insert(
-                char::from(byte),
+                ch,
                 BitmapGlyph {
+                    pad,
                     uv: egui::Rect::from_min_max(
                         egui::pos2(
-                            (left + bounds[0]) as f32 / 512.0,
-                            (top + bounds[1]) as f32 / 192.0,
+                            (left + bounds[0]) as f32 / width as f32,
+                            (top + bounds[1]) as f32 / height as f32,
                         ),
                         egui::pos2(
-                            (left + bounds[2]) as f32 / 512.0,
-                            (top + bounds[3]) as f32 / 192.0,
+                            (left + bounds[2]) as f32 / width as f32,
+                            (top + bounds[3]) as f32 / height as f32,
                         ),
                     ),
                     advance,
@@ -1382,8 +1469,8 @@ impl BitmapText {
             );
         }
         BitmapTextImage {
-            name: "native-settings-source-latin",
-            size: [512, 192],
+            name: "native-settings-source",
+            size: [width, height],
             pixels,
             glyphs,
         }
@@ -1525,6 +1612,7 @@ impl BitmapText {
             glyphs.insert(
                 char::from(byte),
                 BitmapGlyph {
+                    pad: false,
                     uv: egui::Rect::from_min_max(
                         egui::pos2(left as f32 / width as f32, top as f32 / height as f32),
                         egui::pos2(
@@ -1559,6 +1647,19 @@ impl BitmapText {
         text.chars()
             .all(|ch| ch == ' ' || self.glyphs.contains_key(&ch))
     }
+    // Fit translated headings to their original column. Keep a minimum
+    // legible size for arbitrary names, then use the usual ellipsis.
+    fn fit_height(&self, text: &str, height: f32, width: f32) -> f32 {
+        if !self.japanese {
+            return height;
+        }
+        let length = self.width(text, height);
+        if length > width && length > 0.0 {
+            height * (width / length).max(0.62)
+        } else {
+            height
+        }
+    }
     pub(crate) fn width(&self, text: &str, height: f32) -> f32 {
         text.chars()
             .map(|ch| {
@@ -1573,7 +1674,7 @@ impl BitmapText {
             .sum()
     }
     fn truncate(&self, text: &str, height: f32, max_width: f32) -> String {
-        if self.width(text, height) <= max_width {
+        if self.width(text, height) <= max_width + 0.01 {
             return text.into();
         }
         let suffix = "...";
@@ -1599,6 +1700,7 @@ impl BitmapText {
         if !self.supported(text) {
             return fallback_measure(painter, text, height, max_width);
         }
+        let height = self.fit_height(text, height, max_width);
         let mut bounds = egui::Rect::NOTHING;
         let mut x = 0.0;
         for ch in self.truncate(text, height, max_width).chars() {
@@ -1636,6 +1738,7 @@ impl BitmapText {
         let bounds = self
             .measure(painter, text, height, max_width)
             .translate(position.to_vec2());
+        let height = self.fit_height(text, height, max_width);
         let text = self.truncate(text, height, max_width);
         let mut x = position.x;
         for ch in text.chars() {
@@ -1654,12 +1757,43 @@ impl BitmapText {
                         egui::vec2(height * glyph.size[0], height * glyph.size[1]),
                     ),
                     glyph.uv,
-                    colour,
+                    glyph.tint(colour),
                 );
                 x += glyph.advance * height;
             }
         }
         bounds
+    }
+    /// Break Japanese at character boundaries, keeping closing marks with
+    /// the preceding character and short Latin words and numbers together.
+    fn japanese_lines<'a>(&self, text: &'a str, height: f32, width: f32) -> Vec<&'a str> {
+        let mut lines = Vec::new();
+        for paragraph in text.split('\n') {
+            let mut rest = paragraph.trim();
+            while !rest.is_empty() {
+                let mut used = 0.0;
+                let mut end = rest.len();
+                let mut boundary = 0;
+                let mut prev = ' ';
+                for (i, ch) in rest.char_indices() {
+                    if !("、。！？）」』・ー：".contains(ch)
+                        || "（「『".contains(prev)
+                        || prev.is_ascii_alphanumeric() && ch.is_ascii_alphanumeric())
+                    {
+                        boundary = i;
+                    }
+                    used += self.width(&rest[i..i + ch.len_utf8()], height);
+                    if i != 0 && used > width {
+                        end = if boundary != 0 { boundary } else { i };
+                        break;
+                    }
+                    prev = ch;
+                }
+                lines.push(rest[..end].trim_end());
+                rest = rest[end..].trim_start();
+            }
+        }
+        lines
     }
     pub(crate) fn lines(
         &self,
@@ -1675,6 +1809,25 @@ impl BitmapText {
             fallback_lines(
                 painter, position, text, height, max_width, max_lines, colour, false,
             );
+            return;
+        }
+        if !text.is_ascii() {
+            let mut size = height;
+            let mut lines = self.japanese_lines(text, size, max_width);
+            while lines.len() > max_lines && size > height * 0.8 {
+                size *= 0.95;
+                lines = self.japanese_lines(text, size, max_width);
+            }
+            for (index, line) in lines.into_iter().take(max_lines).enumerate() {
+                self.paint(
+                    painter,
+                    position + egui::vec2(0.0, index as f32 * height),
+                    line,
+                    size,
+                    max_width,
+                    colour,
+                );
+            }
             return;
         }
         let words = text.split_whitespace().collect::<Vec<_>>();
@@ -1946,6 +2099,77 @@ fn readable_host_text(ctx: &egui::Context, font: &egui::FontId, text: &str) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn japanese_disc_covers_the_settings_catalogue() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../game_iso/game-japan.iso");
+        if !path.is_file() {
+            return;
+        }
+        let art = SettingsArtwork::open(&path).unwrap();
+        assert!(art.japanese());
+        assert_eq!(art.japanese_packets.len(), 34);
+        assert_eq!(
+            art.window_text(&ScreenText::Packet(26)),
+            ScreenText::plain("ボイス＋テキスト")
+        );
+        let image = BitmapText::build(&art.font, None, art.japanese.as_deref());
+        // A plain geometric symbol also passes character coverage. Check the
+        // actual pixels and the tint used for a partially faded help line.
+        let ink = egui::Color32::from_rgba_unmultiplied(59, 43, 33, 105);
+        for (index, ch) in ['○', '×', '□', '△'].into_iter().enumerate() {
+            let glyph = &image.glyphs[&ch];
+            assert_eq!(
+                glyph.tint(ink),
+                egui::Color32::from_white_alpha(105),
+                "{ch}"
+            );
+            let expected = bitmap_glyph(&art.font, PAD_GLYPH_FIRST + index as u16).unwrap();
+            let [width, height] = image.size;
+            let left = (glyph.uv.min.x * width as f32).round() as usize;
+            let top = (glyph.uv.min.y * height as f32).round() as usize;
+            for (i, &[r, g, b, a]) in expected.pixels.iter().enumerate() {
+                assert_eq!(
+                    image.pixels[(top + i / 32) * width + left + i % 32],
+                    egui::Color32::from_rgba_unmultiplied(r, g, b, a),
+                    "{ch} pixel {i}"
+                );
+            }
+        }
+        assert_eq!(image.glyphs[&'＋'].tint(ink), ink);
+        let atlas = BitmapText::upload(&egui::Context::default(), image, true);
+        assert!(atlas.supported(&crate::JAPANESE_VERSION_LABEL));
+        assert_eq!(
+            crate::JAPANESE_VERSION_LABEL
+                .strip_prefix(crate::JAPANESE_TITLE)
+                .unwrap(),
+            crate::VERSION_LABEL.strip_prefix(crate::TITLE).unwrap()
+        );
+        for text in art.japanese_packets.values() {
+            assert!(text.lines().all(|line| atlas.supported(line)), "{text}");
+        }
+        let doc = include_str!("settings_text_ja.toml")
+            .parse::<toml_edit::DocumentMut>()
+            .unwrap();
+        for (section, table) in doc.iter() {
+            for (key, entry) in table.as_table().unwrap().iter() {
+                let mut text = entry.as_str().unwrap().to_owned();
+                while let Some(start) = text.find('{') {
+                    let end = text[start..].find('}').unwrap() + start;
+                    text.replace_range(start..=end, "123");
+                }
+                for ch in text.chars().filter(|ch| !ch.is_whitespace()) {
+                    assert!(atlas.glyphs.contains_key(&ch), "{section}.{key}: {ch}");
+                }
+                if key.ends_with("_help") {
+                    let lines = atlas.japanese_lines(&text, 24.0, 440.0);
+                    assert!(lines.len() <= COMMENT_LINES, "{section}.{key}: {lines:?}");
+                    assert!(lines.iter().all(|line| atlas.width(line, 24.0) <= 440.0));
+                }
+            }
+        }
+    }
+
     #[test]
     fn external_names_keep_supported_text_and_distinguish_missing_glyphs() {
         let ctx = egui::Context::default();

@@ -1,5 +1,5 @@
-//! Settings wording, kept in `settings_text.toml` so it can be edited in one
-//! place. The file is compiled in: a `[section]` per window, then
+//! Settings wording in `settings_text.toml` and `settings_text_ja.toml`.
+//! Each file is compiled in: a `[section]` per window, then
 //! `key = "text"`; the code names a key as `section.key`. `"@N"` names
 //! message data 9 packet N, the game's own wording.
 //!
@@ -8,11 +8,34 @@
 //! and a key it gives wins over the compiled-in text.
 use crate::settings_screens::ScreenText;
 use std::{
+    cell::Cell,
     collections::HashMap,
     sync::{Arc, OnceLock, PoisonError, RwLock},
 };
 
 const SOURCE: &str = include_str!("settings_text.toml");
+const JAPANESE: &str = include_str!("settings_text_ja.toml");
+
+thread_local! {
+    // Only the active settings view (or a status message prepared for it)
+    // selects a language. Other users of the controls' labels stay unchanged.
+    static JAPANESE_VIEW: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn japanese() -> bool {
+    JAPANESE_VIEW.get()
+}
+
+pub(crate) fn with_japanese<R>(enabled: bool, f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            JAPANESE_VIEW.set(self.0);
+        }
+    }
+    let _restore = Restore(JAPANESE_VIEW.replace(enabled));
+    f()
+}
 
 /// The wording the active mods give, keyed `section.key`.
 static OVERRIDES: RwLock<Option<Arc<HashMap<String, String>>>> = RwLock::new(None);
@@ -25,6 +48,29 @@ fn table() -> &'static HashMap<String, String> {
             HashMap::new()
         })
     })
+}
+
+fn japanese_table() -> &'static HashMap<String, String> {
+    static TABLE: OnceLock<HashMap<String, String>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut words = table().clone();
+        match parse(JAPANESE) {
+            Ok(translations) => words.extend(translations),
+            Err(error) => eprintln!("settings_text_ja.toml: {error}"),
+        }
+        words
+    })
+}
+
+/// Fixed labels outside the settings tables, including the binding editor.
+pub(crate) fn localize(text: &str) -> &str {
+    if japanese() {
+        japanese_table()
+            .get(&format!("labels.{text}"))
+            .map_or(text, String::as_str)
+    } else {
+        text
+    }
 }
 
 fn parse(source: &str) -> Result<HashMap<String, String>, String> {
@@ -81,7 +127,12 @@ fn lookup<'a>(
 /// description; any other missing key shows the key itself.
 pub(crate) fn screen(key: &str) -> ScreenText {
     let overrides = overrides();
-    screen_text(key, lookup(table(), overrides.as_deref(), key))
+    let base = if japanese() {
+        japanese_table()
+    } else {
+        table()
+    };
+    screen_text(key, lookup(base, overrides.as_deref(), key))
 }
 
 /// `text` (the value found for `key`, if any) as a window draws it.
@@ -102,7 +153,7 @@ fn screen_text(key: &str, text: Option<&str>) -> ScreenText {
     }
 }
 
-/// The English text for `key`, for text drawn by the host.
+/// Plain wording for the active view. Packets have an English host fallback.
 pub(crate) fn text(key: &str) -> String {
     screen(key).english().to_owned()
 }

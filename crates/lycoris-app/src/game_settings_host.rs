@@ -5,6 +5,7 @@ use crate::settings_service::{
     CloseIntent, CloseRequest, SettingId, SettingsBundle, SettingsCaller, SettingsEffects,
     SettingsOutcome,
 };
+use crate::settings_text as words;
 use std::{io, path::Path};
 
 pub(super) struct AudioSourceValidation {
@@ -877,7 +878,9 @@ impl Game {
             if let Err(error) = crate::mods_page::open_folder() {
                 eprintln!("settings.mods stage=open-folder error={error}");
                 if let Some(session) = self.settings_session.as_mut() {
-                    session.error = format!("The mods folder could not be opened: {error}");
+                    session.error = self
+                        .native_settings
+                        .error_message("The mods folder could not be opened: {error}", error);
                 }
             }
             self.ui_redraw_pending = true;
@@ -891,7 +894,9 @@ impl Game {
             if let Err(error) = crate::mods_page::apply_pending() {
                 eprintln!("settings.mods stage=apply error={error}");
                 if let Some(session) = self.settings_session.as_mut() {
-                    session.error = format!("The mod changes could not be saved: {error}");
+                    session.error = self
+                        .native_settings
+                        .error_message("The mod changes could not be saved: {error}", error);
                 }
                 self.ui_redraw_pending = true;
                 return;
@@ -1528,10 +1533,10 @@ impl Game {
             if restarts {
                 self.upscale_remove_pending = Some(cache);
             } else if let Err(error) = self.start_upscale_removal(cache) {
-                refuse(
-                    self,
-                    format!("The upscaled textures could not be removed: {error}"),
-                );
+                let message = self
+                    .native_settings
+                    .error_message("The upscaled textures could not be removed: {error}", error);
+                refuse(self, message);
                 return;
             }
         }
@@ -1621,17 +1626,21 @@ impl Game {
         let Ok(endpoint) = client.endpoint() else {
             return;
         };
-        let configured = self
-            .settings_session
-            .as_ref()
-            .and_then(|session| session.draft.app.audio.device.as_deref())
-            .unwrap_or("System default");
-        let description = if endpoint.description.is_empty() {
-            "Not opened yet"
-        } else {
-            &endpoint.description
-        };
-        let mut status = format!("Configured: {configured}. Active output: {description}.");
+        let mut status = words::with_japanese(self.native_settings.japanese(), || {
+            let configured = self
+                .settings_session
+                .as_ref()
+                .and_then(|session| session.draft.app.audio.device.as_deref())
+                .unwrap_or_else(|| words::localize("System default"));
+            let description = if endpoint.description.is_empty() {
+                words::localize("Not opened yet")
+            } else {
+                &endpoint.description
+            };
+            words::localize("Configured: {configured}. Active output: {description}.")
+                .replace("{configured}", configured)
+                .replace("{description}", description)
+        });
         if let Some(note) = endpoint.note {
             status.push(' ');
             status.push_str(&note);
@@ -1648,7 +1657,9 @@ impl Game {
     fn begin_audio_source_validation(&mut self, path: PathBuf, edit: Option<SettingId>) {
         let Some(active) = self.source.clone() else {
             if let Some(session) = &mut self.settings_session {
-                session.error = crate::settings_text::text("voice_language.game_required");
+                session.error = self
+                    .native_settings
+                    .host_text("voice_language.game_required");
             }
             return;
         };
@@ -1670,7 +1681,8 @@ impl Game {
             }
             return;
         }
-        self.settings_audio_status = Some(crate::settings_text::text("voice_language.checking"));
+        self.settings_audio_status =
+            Some(self.native_settings.host_text("voice_language.checking"));
         self.settings_alternate_audio = None;
         self.settings_audio_validation = Some(AudioSourceValidation {
             active,
@@ -1723,8 +1735,8 @@ impl Game {
                     source.coverage.unresolved
                 );
                 self.settings_alternate_audio = Some(source);
-                self.settings_audio_status =
-                    (!complete).then(|| crate::settings_text::text("voice_language.incomplete"));
+                self.settings_audio_status = (!complete)
+                    .then(|| self.native_settings.host_text("voice_language.incomplete"));
                 if job.edit == Some(SettingId::AlternateAudioSource) {
                     session.draft.app.audio.alternate_voice_source = Some(job.path);
                 }
@@ -1747,7 +1759,7 @@ impl Game {
                     }
                     _ => "voice_language.invalid",
                 };
-                self.settings_audio_status = Some(crate::settings_text::text(key));
+                self.settings_audio_status = Some(self.native_settings.host_text(key));
             }
         }
         self.ui_redraw_pending = true;

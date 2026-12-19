@@ -1,5 +1,6 @@
 //! Contextual host actions. The game pad's button masks are only a transport detail.
 use crate::game_settings::{ControllerDeviceView, Ps2Button};
+use crate::settings_text::localize;
 use lycoris_engine::pad::InputContext;
 use serde::{Deserialize, Serialize};
 
@@ -414,42 +415,45 @@ impl PhysicalBinding {
                 .or_else(|| k.strip_prefix("Digit"))
                 .map(str::to_owned)
                 .unwrap_or_else(|| match k.as_str() {
-                    "ShiftRight" => "Right Shift".into(),
-                    "ShiftLeft" => "Left Shift".into(),
-                    "ControlRight" => "Right Ctrl".into(),
-                    "ControlLeft" => "Left Ctrl".into(),
-                    "AltRight" => "Right Alt".into(),
-                    "AltLeft" => "Left Alt".into(),
+                    "ShiftRight" => localize("Right Shift").into(),
+                    "ShiftLeft" => localize("Left Shift").into(),
+                    "ControlRight" => localize("Right Ctrl").into(),
+                    "ControlLeft" => localize("Left Ctrl").into(),
+                    "AltRight" => localize("Right Alt").into(),
+                    "AltLeft" => localize("Left Alt").into(),
                     _ => k.clone(),
                 }),
-            Self::Button(i) => format!("Button {i}"),
-            Self::Hat { index, direction } => format!(
-                "Hat {index} {}",
-                match direction {
-                    0 => "up",
-                    9000 => "right",
-                    18000 => "down",
-                    _ => "left",
-                }
-            ),
-            Self::Trigger(i) => format!("Trigger {i}"),
-            Self::Axis { index, invert } => {
-                format!("Axis {index}{}", if *invert { " (inverted)" } else { "" })
+            Self::Button(i) => localize("Button {i}").replace("{i}", &i.to_string()),
+            Self::Hat { index, direction } => localize(match direction {
+                0 => "Hat {index} up",
+                9000 => "Hat {index} right",
+                18000 => "Hat {index} down",
+                _ => "Hat {index} left",
+            })
+            .replace("{index}", &index.to_string()),
+            Self::Trigger(i) => localize("Trigger {i}").replace("{i}", &i.to_string()),
+            Self::Axis { index, invert } => localize(if *invert {
+                "Axis {index} (inverted)"
+            } else {
+                "Axis {index}"
+            })
+            .replace("{index}", &index.to_string()),
+            Self::AxisDirection { index, positive } => localize(if *positive {
+                "Axis {index} +"
+            } else {
+                "Axis {index} −"
+            })
+            .replace("{index}", &index.to_string()),
+            Self::DigitalAxis { negative, positive } => {
+                let name = |key: &Option<String>| {
+                    key.as_ref()
+                        .map(|k| Self::Key(k.clone()).label())
+                        .unwrap_or_else(|| localize("Unassigned").into())
+                };
+                localize("{negative} / {positive} (digital)")
+                    .replace("{negative}", &name(negative))
+                    .replace("{positive}", &name(positive))
             }
-            Self::AxisDirection { index, positive } => {
-                format!("Axis {index} {}", if *positive { "+" } else { "−" })
-            }
-            Self::DigitalAxis { negative, positive } => format!(
-                "{} / {} (digital)",
-                negative
-                    .as_ref()
-                    .map(|k| Self::Key(k.clone()).label())
-                    .unwrap_or_else(|| "Unassigned".into()),
-                positive
-                    .as_ref()
-                    .map(|k| Self::Key(k.clone()).label())
-                    .unwrap_or_else(|| "Unassigned".into()),
-            ),
         }
     }
     /// One label provider is shared by assignments, capture, conflict dialogs,
@@ -462,6 +466,7 @@ impl PhysicalBinding {
             Self::Button(index) if device.available_buttons.contains(index) => device
                 .kind
                 .button_name(*index)
+                .map(localize)
                 .map(str::to_owned)
                 .unwrap_or_else(|| self.label()),
             Self::Hat {
@@ -470,16 +475,14 @@ impl PhysicalBinding {
             } if device.kind != lycoris_input_windows::DeviceKind::Generic
                 && device.available_hats.contains(&0) =>
             {
-                format!(
-                    "D-pad {}",
-                    match direction {
-                        0 => "Up",
-                        9000 => "Right",
-                        18000 => "Down",
-                        27000 => "Left",
-                        _ => return self.label(),
-                    }
-                )
+                localize(match direction {
+                    0 => "D-pad Up",
+                    9000 => "D-pad Right",
+                    18000 => "D-pad Down",
+                    27000 => "D-pad Left",
+                    _ => return self.label(),
+                })
+                .into()
             }
             Self::Trigger(index) if device.available_axes.contains(index) => device
                 .kind
@@ -487,22 +490,23 @@ impl PhysicalBinding {
                 .map(str::to_owned)
                 .unwrap_or_else(|| self.label()),
             Self::Axis { index, invert } if device.available_axes.contains(index) => {
+                let suffix = if *invert { localize(" (inverted)") } else { "" };
                 if let Some((right, vertical)) = device.kind.stick_axis(*index) {
-                    format!(
-                        "{} Stick {}{}",
+                    let axis = format!(
+                        "{} Stick {}",
                         if right { "Right" } else { "Left" },
                         if vertical { "Vertical" } else { "Horizontal" },
-                        if *invert { " (inverted)" } else { "" }
-                    )
+                    );
+                    format!("{}{suffix}", localize(&axis))
                 } else if let Some(trigger) = device.kind.trigger_name(*index) {
-                    format!("{trigger}{}", if *invert { " (inverted)" } else { "" })
+                    format!("{trigger}{suffix}")
                 } else {
                     self.label()
                 }
             }
             Self::AxisDirection { index, positive } if device.available_axes.contains(index) => {
                 if let Some((right, vertical)) = device.kind.stick_axis(*index) {
-                    format!(
+                    localize(&format!(
                         "{} Stick - {}",
                         if right { "Right" } else { "Left" },
                         match (vertical, positive) {
@@ -511,7 +515,8 @@ impl PhysicalBinding {
                             (false, true) => "Right",
                             (false, false) => "Left",
                         }
-                    )
+                    ))
+                    .to_owned()
                 } else {
                     self.label()
                 }

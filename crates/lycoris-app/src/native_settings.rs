@@ -414,6 +414,18 @@ impl NativeSettings {
     pub(crate) fn artwork_mut(&mut self) -> Option<&mut SettingsArtwork> {
         self.artwork.as_mut()
     }
+    pub(crate) fn japanese(&self) -> bool {
+        self.artwork.as_ref().is_some_and(SettingsArtwork::japanese)
+    }
+    /// Host requests can finish outside the draw call's language scope.
+    pub(crate) fn host_text(&self, key: &str) -> String {
+        words::with_japanese(self.japanese(), || words::text(key))
+    }
+    /// Keep the error detail verbatim in either language.
+    pub(crate) fn error_message(&self, message: &str, error: impl std::fmt::Display) -> String {
+        words::with_japanese(self.japanese(), || words::localize(message))
+            .replace("{error}", &error.to_string())
+    }
     pub(crate) fn retire(&mut self, render: &egui_wgpu::RenderState) {
         if let Some(art) = &mut self.artwork {
             art.retire(render);
@@ -637,7 +649,9 @@ impl NativeSettings {
         devices: &[ControllerDeviceView],
         context: NativeSettingsContext<'_>,
     ) -> Vec<NativeSettingsAction> {
-        self.show_inner(ui, session, controls, devices, &context)
+        words::with_japanese(self.japanese(), || {
+            self.show_inner(ui, session, controls, devices, &context)
+        })
     }
 }
 
@@ -678,16 +692,10 @@ impl NativeSettings {
             Page::Category(category) => NativeView {
                 kind: WindowKind::Top,
                 title: category.label(),
-                rows: screens::category_rows(
-                    *category,
-                    session,
-                    devices,
-                    context.source.is_some(),
-                    context.english_voice_available && context.japanese_voice_available,
-                )
-                .into_iter()
-                .map(|row| label_row(row.label))
-                .collect(),
+                rows: screens::category_rows(*category, session, devices, context)
+                    .into_iter()
+                    .map(|row| label_row(row.label))
+                    .collect(),
                 end: false,
                 selected: None,
                 room: None,
@@ -750,6 +758,10 @@ impl NativeSettings {
             self.marker_target = view.selected;
         }
         let window = view.map(|view| {
+            let resolve = |text: &ScreenText| match &self.artwork {
+                Some(art) if art.japanese() && view.room.is_none() => art.window_text(text),
+                _ => text.clone(),
+            };
             let visible = page.first_row
                 ..view
                     .rows
@@ -766,12 +778,12 @@ impl NativeSettings {
             FrameWindow {
                 kind: view.kind,
                 alpha: 128,
-                title: view.title.clone(),
+                title: resolve(&view.title),
                 rows: view.rows[visible.clone()]
                     .iter()
                     .enumerate()
                     .map(|(slot, row)| FrameRow {
-                        text: row.label.clone(),
+                        text: resolve(&row.label),
                         value: row.value.as_ref().map(|value| {
                             if row.step
                                 && row.enabled
@@ -785,14 +797,14 @@ impl NativeSettings {
                         dim: !row.enabled,
                     })
                     .collect(),
-                end: view.end,
+                end: view.end.then(|| resolve(&words::screen("menu.end"))),
                 value_offset: value_offset(&page.page),
                 row_shift: row_shift(&page.page),
                 markers,
                 // Over the room the floor's own prompts stand in for it.
                 comment: focused
                     .filter(|_| view.room.is_none())
-                    .and_then(|row| row.comment.clone()),
+                    .and_then(|row| row.comment.as_ref().map(resolve)),
                 more: [page.first_row > 0, visible.end < view.rows.len()],
                 room: view.room,
             }
@@ -1482,7 +1494,9 @@ impl NativeSettings {
             } else {
                 egui::Color32::from_gray(94)
             }
-        } else if matches!(text, "Settings" | "End" | crate::VERSION_LABEL) {
+        } else if matches!(text, "Settings" | "End" | crate::VERSION_LABEL)
+            || (self.japanese() && text == crate::JAPANESE_VERSION_LABEL.as_str())
+        {
             egui::Color32::from_rgba_unmultiplied(39, 23, 13, alpha)
         } else {
             egui::Color32::from_rgba_unmultiplied(59, 43, 33, alpha)
@@ -1490,7 +1504,7 @@ impl NativeSettings {
         let at = map.point(position[0], position[1]);
         let height = map.height(size);
         let width = map.width(width);
-        if let Some(artwork) = self.artwork.as_mut().filter(|art| !art.host_latin()) {
+        if let Some(artwork) = self.artwork.as_mut() {
             return artwork.bitmap_text(ui.ctx()).paint(
                 ui.painter(),
                 at,
@@ -1527,7 +1541,7 @@ impl NativeSettings {
         size: f32,
         width: f32,
     ) -> egui::Rect {
-        if let Some(artwork) = self.artwork.as_mut().filter(|art| !art.host_latin()) {
+        if let Some(artwork) = self.artwork.as_mut() {
             artwork.bitmap_text(ui.ctx()).measure(
                 ui.painter(),
                 text,
@@ -1559,7 +1573,7 @@ impl NativeSettings {
         } else {
             egui::Color32::from_rgba_unmultiplied(59, 43, 33, self.text_alpha(alpha))
         };
-        if let Some(artwork) = self.artwork.as_mut().filter(|art| !art.host_latin()) {
+        if let Some(artwork) = self.artwork.as_mut() {
             artwork.bitmap_text(ui.ctx()).lines(
                 ui.painter(),
                 map.point(position[0], position[1]),
@@ -1642,7 +1656,8 @@ impl NativeSettings {
                 }
                 if let Err(error) = crate::mods_page::apply_pending() {
                     eprintln!("settings.mods stage=apply error={error}");
-                    session.error = format!("The mod changes could not be saved: {error}");
+                    session.error =
+                        self.error_message("The mod changes could not be saved: {error}", error);
                 }
             }
             Page::Option(OptionId::ModsRestart) => crate::mods_page::discard_pending(),
@@ -1702,7 +1717,11 @@ impl NativeSettings {
         self.wide = session.draft.game.aspect_ratio.wide_display();
         // The windows the art above was drawn from (last frame's), so the
         // host's words change on the picture the art's do.
-        if self.artwork.as_ref().is_some_and(|art| art.host_latin()) {
+        if self
+            .artwork
+            .as_ref()
+            .is_some_and(SettingsArtwork::host_words)
+        {
             for window in self.frame.windows.clone() {
                 self.paint_host_words(ui, map, &window);
             }
@@ -1812,19 +1831,32 @@ impl NativeSettings {
             );
         }
         let error = if !session.error.is_empty() {
-            Some(session.error.clone())
+            Some(session.error.as_str())
         } else if !controls.error.is_empty() {
-            Some(controls.error.clone())
+            Some(controls.error.as_str())
         } else {
-            context.error.map(str::to_owned)
+            context.error
         };
         if let Some(error) = error {
-            self.lines(ui, map, [156.0, 392.0], &error, 19.0, 460.0, 2, 245);
+            self.lines(
+                ui,
+                map,
+                [156.0, 392.0],
+                notice_text(error),
+                19.0,
+                460.0,
+                2,
+                245,
+            );
         } else if self.current().page == Page::Top && map.rect.is_positive() {
-            if self.artwork.as_ref().is_some_and(|art| !art.host_latin()) {
+            if self.artwork.as_ref().is_some_and(|art| !art.host_words()) {
                 self.frame.show_version = true;
             } else {
-                let label = crate::VERSION_LABEL;
+                let label = if self.japanese() {
+                    crate::JAPANESE_VERSION_LABEL.as_str()
+                } else {
+                    crate::VERSION_LABEL
+                };
                 let size = END_TEXT_SIZE * screens::VERSION_SCALE;
                 let ink = self.measure(ui, map, label, size, 616.0);
                 let at = [
@@ -2269,16 +2301,11 @@ impl NativeSettings {
                 }
             }
             Page::Category(category) => {
-                let Some(entry) = screens::category_rows(
-                    *category,
-                    session,
-                    devices,
-                    context.source.is_some(),
-                    context.english_voice_available && context.japanese_voice_available,
-                )
-                .into_iter()
-                .nth(index)
-                .map(|row| row.entry) else {
+                let Some(entry) = screens::category_rows(*category, session, devices, context)
+                    .into_iter()
+                    .nth(index)
+                    .map(|row| row.entry)
+                else {
                     return;
                 };
                 match entry {
@@ -2373,15 +2400,8 @@ impl NativeSettings {
             _ => {}
         }
     }
-    /// A native window's own English words in the host's font, over artwork
-    /// whose font has only full-width Latin glyphs (the Japanese source;
-    /// `SettingsArtwork::host_latin`). The artwork draws the disc's packets
-    /// and leaves these out. Each word is centred down its window object's
-    /// text box, where the artwork's own text stands: the layout's place
-    /// through the 16:9 squeeze the objects take, on the artwork's plane
-    /// (480 high about the frame's centre), at the window's alpha. Sizes are
-    /// [`Self::paint_window`]'s, so the words look as they do before a game
-    /// is loaded.
+    /// Japanese text uses the combined disc glyph atlas. Track the artwork's
+    /// frame, object centres, widescreen squeeze and fade.
     fn paint_host_words(&mut self, ui: &egui::Ui, map: MenuMap, window: &FrameWindow) {
         if window.alpha == 0 {
             return;
@@ -2414,18 +2434,26 @@ impl NativeSettings {
             )
         };
         let painter = ui.painter();
-        let word = |at: egui::Pos2, text: &str, size: f32, width: f32, alpha: f32| {
-            let height = map.height(size);
-            let width = map.width(width);
-            let ink = crate::settings_draw::fallback_measure(painter, text, height, width);
-            crate::settings_draw::fallback_text(
+        let Some(art) = self.artwork.as_mut() else {
+            return;
+        };
+        let word = |art: &mut SettingsArtwork,
+                    at: egui::Pos2,
+                    text: &str,
+                    size: f32,
+                    width: f32,
+                    alpha: f32| {
+            let atlas = art.bitmap_text(ui.ctx());
+            let height = size * down;
+            let width = width * across * squeeze;
+            let ink = atlas.measure(painter, text, height, width);
+            atlas.paint(
                 painter,
                 egui::pos2(at.x, at.y - ink.center().y),
                 text,
                 height,
                 width,
                 colour(alpha),
-                false,
             );
         };
         // Speaker Settings over the room shows its title at the room's own
@@ -2439,7 +2467,7 @@ impl NativeSettings {
             } else {
                 layout.top_title
             };
-            word(line(0, at, 0.0), title.trim(), 40.0, 330.0, 255.0);
+            word(art, line(0, at, 0.0), title.trim(), 40.0, 330.0, 255.0);
         }
         if room {
             return;
@@ -2456,11 +2484,9 @@ impl NativeSettings {
             // A character the disc's roster does not name falls to its
             // English name here.
             let unnamed = match &row.text {
-                ScreenText::Name { character, english } => self
-                    .artwork
-                    .as_ref()
-                    .is_some_and(|art| !art.names(*character))
-                    .then_some(english),
+                ScreenText::Name { character, english } => {
+                    (!art.names(*character)).then_some(english)
+                }
                 _ => None,
             };
             if let Some(text) = unnamed.or(match &row.text {
@@ -2473,10 +2499,18 @@ impl NativeSettings {
                 } else {
                     330.0
                 };
-                word(line(1 + slot, at, 0.0), text.trim(), size, width, alpha);
+                word(
+                    art,
+                    line(1 + slot, at, 0.0),
+                    text.trim(),
+                    size,
+                    width,
+                    alpha,
+                );
             }
             if let Some(value) = &row.value {
                 word(
+                    art,
                     line(1 + slot, at, window.value_offset),
                     value,
                     size,
@@ -2486,29 +2520,23 @@ impl NativeSettings {
             }
         }
         if option && let Some(ScreenText::Plain(comment)) = &window.comment {
-            // The first line centred on the comment's first line; the rest
-            // follow at the host font's own spacing.
-            let height = map.height(screens::COMMENT_PITCH);
+            let height = 24.0 * down;
             let first = line(7, layout.comment_at, 0.0);
-            let ink = crate::settings_draw::fallback_measure(painter, "Ag", height, f32::MAX);
-            crate::settings_draw::fallback_lines(
+            art.bitmap_text(ui.ctx()).lines(
                 painter,
-                egui::pos2(first.x, first.y - ink.center().y),
-                &comment.replace('\n', " "),
+                egui::pos2(first.x, first.y - height / 2.0),
+                comment,
                 height,
                 map.width(440.0 * squeeze),
                 screens::COMMENT_LINES,
                 colour(245.0),
-                false,
             );
         }
-        if !option
-            && window.end
-            && let ScreenText::Plain(end) = words::screen("menu.end")
-        {
+        if !option && let Some(ScreenText::Plain(end)) = &window.end {
             word(
+                art,
                 line(layout.top_rows.len() + 1, layout.end_at, 0.0),
-                &end,
+                end,
                 END_TEXT_SIZE,
                 105.0,
                 245.0,
@@ -2571,9 +2599,16 @@ impl NativeSettings {
                 );
             }
         }
-        if window.end {
-            let end = words::text("menu.end");
-            let label = self.paint(ui, map, screens::END_AT, &end, END_TEXT_SIZE, 105.0, 245);
+        if let Some(end) = &window.end {
+            let label = self.paint(
+                ui,
+                map,
+                screens::END_AT,
+                end.english(),
+                END_TEXT_SIZE,
+                105.0,
+                245,
+            );
             if self.current().focus == Focus::End {
                 map.startup_cursor(ui, label);
             }
@@ -2688,9 +2723,9 @@ impl NativeSettings {
                 .map(|device| device.display_name(devices))
                 .unwrap_or_else(|| {
                     if session.draft.game.selected_device.is_some() {
-                        "Selected controller disconnected".into()
+                        words::localize("Selected controller disconnected").into()
                     } else {
-                        "Keyboard profile - no controller".into()
+                        words::localize("Keyboard profile - no controller").into()
                     }
                 });
             self.paint(ui, map, [78.0, 80.0], &name, 20.0, 525.0, 245);
@@ -2750,18 +2785,15 @@ impl NativeSettings {
             };
             let text_alpha = self.text_alpha(if row.enabled { alpha } else { 105 });
             let drawn = glyph.is_some_and(|word| {
-                self.artwork
-                    .as_mut()
-                    .filter(|art| !art.host_latin())
-                    .is_some_and(|artwork| {
-                        artwork.paint_pad_glyph(
-                            ui.painter(),
-                            map.point(208.0, top + 1.0),
-                            word,
-                            map.height(26.0),
-                            text_alpha,
-                        )
-                    })
+                self.artwork.as_mut().is_some_and(|artwork| {
+                    artwork.paint_pad_glyph(
+                        ui.painter(),
+                        map.point(208.0, top + 1.0),
+                        word,
+                        map.height(26.0),
+                        text_alpha,
+                    )
+                })
             });
             if !drawn {
                 let label = self.paint_row_text(
@@ -2919,7 +2951,9 @@ impl NativeSettings {
                 ui,
                 map,
                 [515.0, 352.0],
-                &format!("Page {page_number} / {pages}"),
+                &words::localize("Page {page_number} / {pages}")
+                    .replace("{page_number}", &page_number.to_string())
+                    .replace("{pages}", &pages.to_string()),
                 20.0,
                 105.0,
                 200,
@@ -2961,9 +2995,11 @@ impl NativeSettings {
         {
             match &row.action {
                 RowAction::Setting(id) if context.pending_restart.contains(id) => {
-                    help = "Applies next session.".into();
+                    help = words::localize("Applies next session.").into();
                 }
-                _ if !row.enabled && row.value == "Unavailable" => help = "Unavailable.".into(),
+                _ if !row.enabled && row.value == "Unavailable" => {
+                    help = words::localize("Unavailable.").into()
+                }
                 _ => {}
             }
         }
@@ -3314,7 +3350,7 @@ fn binding_detail_rows(
     }
     rows.push(Row::command(
         "Clear Binding",
-        "Unassigned",
+        words::localize("Unassigned"),
         "Clear this assignment only. Recovery navigation uses fixed keyboard and mouse inputs.",
         RowAction::ClearBinding {
             target: target.clone(),
@@ -3370,18 +3406,22 @@ impl NativeSettings {
                     })
                     .unwrap_or(0);
                 (
-                    "Keep this display?".into(),
-                    format!("Reverts in {seconds} seconds."),
-                    vec!["Keep Display".into(), "Revert Display".into()],
+                    words::localize("Keep this display?").into(),
+                    words::localize("Reverts in {seconds} seconds.")
+                        .replace("{seconds}", &seconds.to_string()),
+                    vec![
+                        words::localize("Keep Display").into(),
+                        words::localize("Revert Display").into(),
+                    ],
                 )
             }
             2 => (
-                "Save changes?".into(),
-                "Unsaved changes.".into(),
+                words::localize("Save changes?").into(),
+                words::localize("Unsaved changes.").into(),
                 vec![
-                    "Save Changes".into(),
-                    "Discard Changes".into(),
-                    "Keep Editing".into(),
+                    words::localize("Save Changes").into(),
+                    words::localize("Discard Changes").into(),
+                    words::localize("Keep Editing").into(),
                 ],
             ),
             3 => {
@@ -3553,8 +3593,29 @@ impl NativeSettings {
             actions.push(NativeSettingsAction::BlockInputUntilRelease);
         }
         if !session.error.is_empty() {
-            self.lines(ui, map, [83.0, 342.0], &session.error, 20.0, 535.0, 2, 255);
+            self.lines(
+                ui,
+                map,
+                [83.0, 342.0],
+                notice_text(&session.error),
+                20.0,
+                535.0,
+                2,
+                255,
+            );
         }
+    }
+}
+
+/// The service adds an operation prefix to save errors. Only replace it when
+/// the entire reason is a known UI prompt, preserving other diagnostics.
+fn notice_text(message: &str) -> &str {
+    let reason = message.strip_prefix("save failed: ").unwrap_or(message);
+    let translated = words::localize(reason);
+    if reason == translated {
+        message
+    } else {
+        translated
     }
 }
 
@@ -3572,6 +3633,46 @@ mod tests {
         )
         .begin_session(caller)
     }
+    fn game_rows(session: &SettingsSession, loaded: bool) -> Vec<screens::CategoryRow> {
+        let context = NativeSettingsContext {
+            source: loaded.then_some(Path::new("game.iso")),
+            ..Default::default()
+        };
+        screens::category_rows(Category::Game, session, &[], &context)
+    }
+    #[test]
+    fn japanese_prompts_and_binding_labels_are_scoped_to_the_settings_view() {
+        use crate::game_actions::PhysicalBinding;
+        use crate::game_settings::{Ps2Button, Ps2Target};
+
+        let target = Ps2Target::Button(Ps2Button::Up);
+        let binding = PhysicalBinding::DigitalAxis {
+            negative: Some("ShiftLeft".into()),
+            positive: None,
+        };
+        let prompt = "save failed: Keep or revert the display change first.";
+        words::with_japanese(true, || {
+            assert_eq!(target.label(), "方向キー上");
+            assert_eq!(
+                binding.label_for_device(None),
+                "左Shift／未設定（デジタル）"
+            );
+            assert_eq!(
+                notice_text(prompt),
+                "先に表示設定をこのまま使うか元に戻すか選んでください。"
+            );
+            assert_eq!(
+                notice_text("save failed: OS error"),
+                "save failed: OS error"
+            );
+        });
+        assert_eq!(target.label(), "D-pad Up");
+        assert_eq!(
+            binding.label_for_device(None),
+            "Left Shift / Unassigned (digital)"
+        );
+        assert_eq!(notice_text(prompt), prompt);
+    }
     /// Change Game is in the Game category only while a game is loaded
     /// (opened from the startup screen there is nothing to change from), and
     /// opens a settings window like the others: Change Game and Keep Playing,
@@ -3580,7 +3681,7 @@ mod tests {
     fn change_game_shows_only_with_a_game_loaded() {
         let session = session();
         let listed = |loaded| {
-            screens::category_rows(screens::Category::Game, &session, &[], loaded, false)
+            game_rows(&session, loaded)
                 .iter()
                 .any(|row| matches!(row.entry, screens::Entry::Option(OptionId::ChangeGame)))
         };
@@ -3612,7 +3713,7 @@ mod tests {
         let session = session();
         for loaded in [false, true] {
             assert!(
-                screens::category_rows(screens::Category::Game, &session, &[], loaded, false)
+                game_rows(&session, loaded)
                     .iter()
                     .any(|row| matches!(row.entry, screens::Entry::Option(OptionId::Mods)))
             );
@@ -3766,8 +3867,7 @@ mod tests {
     fn restore_defaults_is_last_and_a_settings_window() {
         let session = session();
         for loaded in [false, true] {
-            let rows =
-                screens::category_rows(screens::Category::Game, &session, &[], loaded, false);
+            let rows = game_rows(&session, loaded);
             assert!(matches!(
                 rows.last().map(|row| &row.entry),
                 Some(screens::Entry::Option(OptionId::RestoreDefaults))
@@ -3791,9 +3891,48 @@ mod tests {
                 .all(|row| !row.comment.english().is_empty())
         );
     }
-    /// Smooth needs the installed family: without it only Smooth greys out,
-    /// saying where the font goes; Original stays choosable. A non-English
-    /// source greys both, as before.
+    #[test]
+    fn text_font_visibility_follows_the_game_build_with_both_voice_languages() {
+        use lycoris_core::GameBuild;
+
+        for caller in [SettingsCaller::NewGame, SettingsCaller::Camp] {
+            let session = session_for(caller);
+            for build in [GameBuild::Japan, GameBuild::Usa] {
+                let context = NativeSettingsContext {
+                    source: Some(Path::new("game.iso")),
+                    message_font_supported: lycoris_render::font_glyphs::switchable(build).is_ok(),
+                    english_voice_available: true,
+                    japanese_voice_available: true,
+                    ..Default::default()
+                };
+                let show_font = build == GameBuild::Usa;
+                let rows = screens::category_rows(Category::Game, &session, &[], &context);
+                assert_eq!(
+                    rows.iter()
+                        .any(|row| row.entry == Entry::Option(OptionId::TextFont)),
+                    show_font
+                );
+                let after_skip = if show_font {
+                    OptionId::TextFont
+                } else {
+                    OptionId::SavePlaceNames
+                };
+                assert!(rows.windows(2).any(|pair| {
+                    pair[0].entry == Entry::Option(OptionId::EventSkip)
+                        && pair[1].entry == Entry::Option(after_skip)
+                }));
+                let extra = screens::category_rows(Category::Developer, &session, &[], &context);
+                assert_eq!(
+                    extra
+                        .iter()
+                        .any(|row| row.entry == Entry::Page(Page::MessageText)),
+                    show_font
+                );
+            }
+        }
+    }
+    /// Smooth needs the installed family. Keep the options disabled if
+    /// font support changes with the window already open.
     #[test]
     fn smooth_text_font_greys_out_without_the_installed_font() {
         let session = session();

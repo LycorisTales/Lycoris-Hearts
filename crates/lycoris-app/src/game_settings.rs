@@ -1,5 +1,6 @@
 //! Game-only settings and an explicit, device-locked controller mapping editor.
 use crate::game_actions::{self, ACTIONS, ActionBinding, ActionGroup, PhysicalBinding};
+use crate::settings_text::localize;
 use lycoris_engine::pad::InputContext;
 use lycoris_input_windows::DeviceKind;
 use serde::{Deserialize, Serialize};
@@ -243,9 +244,9 @@ impl Ps2Target {
     }
     pub(crate) fn label(self) -> String {
         match self {
-            Self::Button(button) => button.label().into(),
-            Self::Axis(axis) => axis.label().into(),
-            Self::AxisDirection { axis, positive } => format!(
+            Self::Button(button) => localize(button.label()).into(),
+            Self::Axis(axis) => localize(axis.label()).into(),
+            Self::AxisDirection { axis, positive } => localize(&format!(
                 "{} Stick {}",
                 if axis.index() < 2 { "Left" } else { "Right" },
                 match (axis.index() % 2 == 1, positive) {
@@ -254,7 +255,8 @@ impl Ps2Target {
                     (false, false) => "Left",
                     (false, true) => "Right",
                 }
-            ),
+            ))
+            .to_owned(),
         }
     }
 }
@@ -1839,6 +1841,9 @@ impl ControllerDeviceView {
         }
     }
     pub(crate) fn display_name(&self, devices: &[ControllerDeviceView]) -> String {
+        if self.id == crate::touch_overlay::DEVICE_ID {
+            return localize(crate::touch_overlay::DEVICE_NAME).to_owned();
+        }
         let name = self.friendly_name();
         if devices.iter().filter(|d| d.friendly_name() == name).count() <= 1 {
             return name;

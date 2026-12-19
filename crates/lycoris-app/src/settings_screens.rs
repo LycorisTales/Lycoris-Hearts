@@ -218,7 +218,7 @@ pub(crate) struct FrameWindow {
     pub title: ScreenText,
     pub rows: Vec<FrameRow>,
     /// The top menu's End footer.
-    pub end: bool,
+    pub end: Option<ScreenText>,
     /// Value-marker alphas (0..=36) for the visible option rows.
     pub markers: [u8; OPTION_ROWS],
     pub comment: Option<ScreenText>,
@@ -533,8 +533,7 @@ pub(crate) fn category_rows(
     category: Category,
     session: &SettingsSession,
     devices: &[ControllerDeviceView],
-    game_loaded: bool,
-    both_languages: bool,
+    context: &NativeSettingsContext<'_>,
 ) -> Vec<CategoryRow> {
     match category {
         Category::Display => [
@@ -616,16 +615,18 @@ pub(crate) fn category_rows(
             let mut rows = vec![
                 CategoryRow::option(OptionId::BattleCamera),
                 CategoryRow::option(OptionId::EventSkip),
-                CategoryRow::option(OptionId::TextFont),
-                CategoryRow::option(OptionId::SavePlaceNames),
-                // With a game or without one: changes apply at the next load.
-                CategoryRow::option(OptionId::Mods),
             ];
-            if !cfg!(target_os = "ios") {
-                rows.insert(4, CategoryRow::option(OptionId::DataFeed));
+            if context.message_font_supported {
+                rows.push(CategoryRow::option(OptionId::TextFont));
             }
+            rows.push(CategoryRow::option(OptionId::SavePlaceNames));
+            if !cfg!(target_os = "ios") {
+                rows.push(CategoryRow::option(OptionId::DataFeed));
+            }
+            // With a game or without one: changes apply at the next load.
+            rows.push(CategoryRow::option(OptionId::Mods));
             // Back to the startup screen's game list, while a game is up.
-            if game_loaded {
+            if context.source.is_some() {
                 rows.push(CategoryRow::option(OptionId::ChangeGame));
             }
             // Last, after everything it restores.
@@ -635,17 +636,19 @@ pub(crate) fn category_rows(
         Category::Developer => {
             let mut rows = Vec::new();
             // The recording tracks need both languages' voices.
-            if both_languages {
+            if context.english_voice_available && context.japanese_voice_available {
                 rows.push(CategoryRow::page("developer.recording", Page::Recording));
             }
             rows.push(CategoryRow::page(
                 "developer.advanced_controls",
                 Page::AdvancedControls,
             ));
-            rows.push(CategoryRow::page(
-                "developer.font_details",
-                Page::MessageText,
-            ));
+            if context.message_font_supported {
+                rows.push(CategoryRow::page(
+                    "developer.font_details",
+                    Page::MessageText,
+                ));
+            }
             rows
         }
     }
@@ -1355,7 +1358,7 @@ pub(crate) fn option_window(
         ),
         OptionId::TouchControls => {
             let touch = game.touch;
-            let on = |value: bool| if value { "On" } else { "Off" }.to_owned();
+            let on = |value: bool| words::localize(if value { "On" } else { "Off" }).to_owned();
             (
                 vec![
                     OptionRow::keyed_step("touch_controls.opacity", format!("{}%", touch.opacity)),

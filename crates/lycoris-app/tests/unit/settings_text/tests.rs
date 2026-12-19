@@ -2,6 +2,50 @@ use super::{SOURCE, lookup, parse, screen_text};
 use crate::settings_screens::ScreenText;
 use std::collections::{BTreeSet, HashMap};
 
+#[test]
+fn japanese_covers_all_custom_keys_and_preserves_packets_and_variables() {
+    let english = parse(SOURCE).unwrap();
+    let japanese = parse(super::JAPANESE).unwrap();
+    let variables = |text: &str| {
+        let mut names: Vec<_> = text
+            .split('{')
+            .skip(1)
+            .map(|part| part.split_once('}').unwrap().0.to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    for (key, original) in &english {
+        if original.starts_with('@') {
+            assert!(
+                !japanese.contains_key(key),
+                "{key} should use the disc packet"
+            );
+        } else {
+            let translated = japanese.get(key).unwrap_or_else(|| panic!("missing {key}"));
+            assert_eq!(original.is_empty(), translated.is_empty(), "{key}");
+        }
+    }
+    for (key, translated) in &japanese {
+        let original = key.strip_prefix("labels.").unwrap_or_else(|| &english[key]);
+        assert_eq!(variables(original), variables(translated), "{key}");
+    }
+    super::with_japanese(true, || {
+        assert_eq!(super::text("touch_controls.opacity"), "ボタンの濃さ");
+        assert_eq!(super::text("upscaled_textures.rebuild"), "再生成");
+        assert_eq!(super::text("controller.saved"), "保存したコントローラー");
+        assert!(super::text("data_feed.off_help").contains("進行データ"));
+        assert_eq!(
+            super::screen("voice_mode.voice_text"),
+            ScreenText::Packet(26)
+        );
+        assert_eq!(super::text("voice_mode.title"), "ボイスモード");
+        super::with_japanese(false, || assert_eq!(super::text("menu.back"), "Back"));
+        assert_eq!(super::text("menu.back"), "戻る");
+    });
+    assert_eq!(super::text("menu.back"), "Back");
+}
+
 /// String literals outside comments, char literals and lifetimes.
 fn literals(source: &str) -> Vec<String> {
     let mut out = Vec::new();

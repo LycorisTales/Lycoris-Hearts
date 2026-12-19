@@ -104,6 +104,7 @@ pub mod scene_pass;
 pub mod session_profile;
 pub mod settings_audio;
 pub mod settings_draw;
+mod settings_japanese;
 pub mod settings_screens;
 pub mod settings_service;
 pub mod settings_text;
@@ -135,7 +136,11 @@ pub mod wave_filter_pass;
 
 use std::process::ExitCode;
 
+pub(crate) const TITLE: &str = "Lycoris Tales";
+pub(crate) const JAPANESE_TITLE: &str = "リコリス・テイルズ";
 pub(crate) const VERSION_LABEL: &str = env!("LYCORIS_VERSION_LABEL");
+pub(crate) static JAPANESE_VERSION_LABEL: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| VERSION_LABEL.replacen(TITLE, JAPANESE_TITLE, 1));
 
 /// Whether the debug research tooling is compiled into this binary.
 ///

@@ -1563,6 +1563,11 @@ impl Game {
         crate::mods_load::unload();
         self.window_icon
             .detach(self.window.as_ref().map(|state| state.window.as_ref()));
+        if !self.shutdown
+            && let Some(state) = &self.window
+        {
+            state.window.set_title(crate::TITLE);
+        }
         self.touch_bar.detach();
         crate::data_feed_art::detach();
         self.touch_icons.detach();
@@ -1763,6 +1768,11 @@ impl Game {
         }
 
         self.movies.attach_source(path.clone());
+        if self.normal_save_build == Some(lycoris_core::GameBuild::Japan)
+            && let Some(state) = &self.window
+        {
+            state.window.set_title(crate::JAPANESE_TITLE);
+        }
         self.window_icon.attach(&path);
         self.touch_bar.attach(&path, self.normal_save_build);
         crate::data_feed_art::attach(&path, self.normal_save_build);
@@ -4387,7 +4397,7 @@ impl ApplicationHandler for Game {
                 events
                     .create_window(
                         Window::default_attributes()
-                            .with_title("Lycoris Tales")
+                            .with_title(crate::TITLE)
                             .with_visible(false)
                             .with_inner_size({
                                 let (width, height) =

@@ -4,6 +4,7 @@ use super::{
     ControlsMode, DeviceKind, GameSettings, PhysicalBinding, Ps2Mapping, Ps2Target, game_actions,
     inherited_actions, valid_physical,
 };
+use crate::settings_text::localize;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BindingEditTarget {
@@ -737,7 +738,7 @@ impl ControlsEditor {
                         .controls_base()
                         .and_then(|base| base.binding(target, source))
                         .map(|p| p.label_for_device(device))
-                        .unwrap_or_else(|| "Unassigned".into())
+                        .unwrap_or_else(|| localize("Unassigned").into())
                 };
                 ControlsBindingRow {
                     target: BindingEditTarget::Simple(target),
@@ -868,7 +869,7 @@ fn binding_list_label(
     device: Option<&ControllerDeviceView>,
 ) -> String {
     if bindings.is_empty() {
-        "Unassigned".into()
+        localize("Unassigned").into()
     } else {
         bindings
             .iter()
