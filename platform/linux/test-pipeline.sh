@@ -3,6 +3,7 @@
 #
 #   platform/linux/test-pipeline.sh          build in the same container image
 #                                            as CI (docker or podman)
+#   LYCORIS_DESKTOP_PROFILE=dist platform/linux/test-pipeline.sh   smaller binary
 #   platform/linux/test-pipeline.sh --lint   only check the workflows and
 #                                            scripts, no build
 #
@@ -108,6 +109,7 @@ log "Building in $image with $engine"
     -v lycoris-linux-target:/cache/target \
     -e CARGO_HOME=/cache/cargo -e RUSTUP_HOME=/cache/rustup \
     -e CARGO_TARGET_DIR=/cache/target -e OUT_DIR=/out \
+    -e LYCORIS_DESKTOP_PROFILE="${LYCORIS_DESKTOP_PROFILE:-release}" \
     -e SOURCE_DATE_EPOCH="$epoch" \
     -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e CHOWN_BACK="$chown_back" \
     ${MAX_GLIBC:+-e MAX_GLIBC="$MAX_GLIBC"} \

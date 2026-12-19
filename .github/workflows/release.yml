@@ -30,6 +30,10 @@ on:
         required: false
         type: boolean
         default: true
+      small_binaries:
+        description: Smaller Windows and Linux binaries (slower build)
+        type: boolean
+        default: false
       ios:
         description: Include iOS
         required: false
@@ -99,6 +103,7 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       release_version: ${{ needs.check.outputs.version }}
+      small_binaries: ${{ inputs.small_binaries }}
       ios: ${{ inputs.ios }}
 
   publish:

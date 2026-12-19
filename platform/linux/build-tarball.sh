@@ -11,6 +11,7 @@
 # MAX_GLIBC  highest glibc symbol version the built binary may require;
 #            the build fails if it pulls in a newer one       (2.36)
 # OUT_DIR    where the tarball goes                           (<repo>/dist/linux)
+# LYCORIS_DESKTOP_PROFILE  release (default) or dist for a smaller executable
 #
 # Running natively on a distro newer than the CI baseline may link newer
 # GLIBC_* symbols and fail the check; use platform/linux/test-pipeline.sh
@@ -33,10 +34,14 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 [[ "$(uname -s)" == "Linux" ]] || die "this builds the Linux package; run it on Linux or in the container (test-pipeline.sh)"
 [[ "$(uname -m)" == "x86_64" ]] || die "only x86-64 is packaged, this machine is $(uname -m)"
 
-# The dist profile (Cargo.toml) makes a smaller program than --release.
-log "Building $BIN"
-cargo build --profile dist --locked -p lycoris-app --bin "$BIN"
-BINARY="$TARGET_DIR/dist/$BIN"
+profile="${LYCORIS_DESKTOP_PROFILE:-release}"
+case "$profile" in
+    release|dist) ;;
+    *) die "LYCORIS_DESKTOP_PROFILE must be release or dist" ;;
+esac
+log "Building $BIN with the $profile profile"
+cargo build --profile "$profile" --locked -p lycoris-app --bin "$BIN"
+BINARY="$TARGET_DIR/$profile/$BIN"
 [[ -x "$BINARY" ]] || die "build did not produce $BINARY"
 
 # The notice tool reads every dependency's sources offline.
