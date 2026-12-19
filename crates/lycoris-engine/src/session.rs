@@ -3703,6 +3703,7 @@ impl PlaybackSession {
         world.model_reads_idle = assets.model_reads_idle();
         if let Some(seed) = seed {
             world.install_session_seed(seed);
+            world.install_person_form_names(assets.as_mut())?;
             world.sync_session_seed(&interpreter.flags, interpreter.values.global);
             world.initialize_fresh_equipment_effects(assets.as_mut(), &mut interpreter.random)?;
             interpreter.values.global[52] =

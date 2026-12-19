@@ -2269,6 +2269,11 @@ pub trait EventAssets {
         Ok(None)
     }
 
+    /// Optional name for person 45's day (1) or night (2) form.
+    fn person_form_name(&self, _form: u32) -> Option<[u8; 32]> {
+        None
+    }
+
     fn glyph_metrics(&mut self) -> io::Result<crate::message::FontMetrics> {
         Ok(crate::message::FontMetrics::Unavailable(
             "provider has no basic font (disc file 26)".to_owned(),
@@ -3407,6 +3412,8 @@ pub struct World {
     /// keeps the path without a profile for callers that do not use
     /// [`crate::session::PlaybackSession::start_seeded`].
     pub session_seed: Option<crate::game_state::ReadySessionSeed>,
+    /// Session-local name substitutions to undo on the ordinary save copy.
+    form_names: Arc<[person_form::FormName]>,
     /// Content hash of the immutable seed source description. The equality key is a
     /// complete snapshot because `ReadySessionSeed` deliberately exposes its
     /// source description for profile tooling; direct public mutation must never leave
@@ -3886,6 +3893,7 @@ impl World {
             script: None,
             policy,
             session_seed: None,
+            form_names: Arc::default(),
             seed_provenance_digest: RefCell::new(None),
             immutable_digest_cache: RefCell::default(),
             limits: WorldLimits::default(),

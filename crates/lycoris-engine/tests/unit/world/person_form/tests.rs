@@ -1,4 +1,28 @@
 use super::*;
+
+struct FormNames {
+    day: Option<[u8; 32]>,
+    night: Option<[u8; 32]>,
+}
+
+impl EventAssets for FormNames {
+    fn person_form_name(&self, form: u32) -> Option<[u8; 32]> {
+        match form {
+            1 => self.day,
+            2 => self.night,
+            _ => None,
+        }
+    }
+}
+
+fn name_bytes(words: &[u16]) -> [u8; 32] {
+    let mut name = [0; 32];
+    for (target, word) in name.chunks_exact_mut(2).zip(words) {
+        target.copy_from_slice(&word.to_le_bytes());
+    }
+    name
+}
+
 fn form_world(trailing: bool, effect: u16) -> io::Result<World> {
     use crate::{
         game_state::SessionSeed,
@@ -51,6 +75,93 @@ fn form_world(trailing: bool, effect: u16) -> io::Result<World> {
         flags: 0,
     };
     Ok(world)
+}
+
+#[test]
+fn field_form_switches_use_the_matching_name_and_clear_the_previous_tail() -> io::Result<()> {
+    let mut world = form_world(false, 0x201c)?;
+    let flags = world.session_seed.as_ref().unwrap().state.flags.clone();
+    let day = name_bytes(&[100, 200, 300]);
+    let night = name_bytes(&[400]);
+    let mut names = FormNames {
+        day: Some(day),
+        night: Some(night),
+    };
+    for (time, model, expected) in [(0x13c680, 1, day), (0x3b5380, 3, night), (0x13c680, 1, day)] {
+        world.map.world_clock.counters[0] = time;
+        world.run_field_equipment_effects(&flags, &mut names)?;
+        let person = world
+            .session_seed
+            .as_ref()
+            .unwrap()
+            .state
+            .people
+            .get(45)
+            .unwrap();
+        assert_eq!(person.armor_model(), model);
+        assert_eq!(&person.prefix()[0x2c..0x4c], &expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn night_only_override_leaves_the_day_name_unchanged() -> io::Result<()> {
+    let mut world = form_world(false, 0x201c)?;
+    let flags = world.session_seed.as_ref().unwrap().state.flags.clone();
+    world.run_field_equipment_effects(&flags, &mut super::super::NoAssets)?;
+    let day = world.live_proper_character_words(45).unwrap();
+    assert!(!day.is_empty());
+    let mut names = FormNames {
+        day: None,
+        night: Some(name_bytes(&[321])),
+    };
+    world.map.world_clock.counters[0] = 0x3b5380;
+    world.run_field_equipment_effects(&flags, &mut names)?;
+    assert_eq!(world.live_proper_character_words(45), Some(vec![321]));
+    world.map.world_clock.counters[0] = 0x13c680;
+    world.run_field_equipment_effects(&flags, &mut names)?;
+    assert_eq!(world.live_proper_character_words(45), Some(day));
+    Ok(())
+}
+
+#[test]
+fn normal_save_preserves_the_original_name_without_changing_the_live_form() -> io::Result<()> {
+    let mut world = form_world(false, 0x201c)?;
+    world.field_active = true;
+    world.application.installed = true;
+    world.map.displayed = Some(366);
+    world.playtime = Some(crate::playtime::PlayTime::new(1));
+    let seed = world.session_seed.as_mut().unwrap();
+    let flags = seed.state.flags.clone();
+    let person = seed.state.people.get_mut(45).unwrap();
+    person.set_armor_model(3);
+    let original = name_bytes(&[777, 888]);
+    person.prefix_mut()[0x2c..0x4c].copy_from_slice(&original);
+    let saved = |world: &World| -> io::Result<Vec<u16>> {
+        let save = world.capture_normal_save()?;
+        Ok(save.state.people.get(45).unwrap().proper_name_words())
+    };
+
+    world.install_person_form_names(&mut super::super::NoAssets)?;
+    assert_eq!(saved(&world)?, [777, 888]);
+    let mut names = FormNames {
+        day: Some(name_bytes(&[111])),
+        night: Some(name_bytes(&[222])),
+    };
+    world.install_person_form_names(&mut names)?;
+    assert_eq!(world.live_proper_character_words(45), Some(vec![222]));
+    assert_eq!(saved(&world)?, [777, 888]);
+    assert_eq!(world.live_proper_character_words(45), Some(vec![222]));
+
+    // The other form had no saved name, so its save uses the normal conversion.
+    world.run_field_equipment_effects(&flags, &mut names)?;
+    let default_day = encode_form_name(&mut super::super::NoAssets, USA_CORNELIA)?;
+    let save = world.capture_normal_save()?;
+    let person = save.state.people.get(45).unwrap();
+    assert_eq!(person.armor_model(), 1);
+    assert_eq!(&person.prefix()[0x2c..0x4c], &default_day);
+    assert_eq!(world.live_proper_character_words(45), Some(vec![111]));
+    Ok(())
 }
 
 #[test]

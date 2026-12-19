@@ -5887,6 +5887,10 @@ impl EventAssets for SourceAssets {
         self.character_action_message_container(character.0, action)
     }
 
+    fn person_form_name(&self, form: u32) -> Option<[u8; 32]> {
+        self.source.person_form_name(form)
+    }
+
     fn glyph_metrics(&mut self) -> io::Result<lycoris_engine::message::FontMetrics> {
         Ok(self.basic_font())
     }

@@ -81,6 +81,7 @@ impl World {
                 )
             })?;
         let mut state = seed.state.clone();
+        self.restore_form_name_for_save(&mut state);
         state.normalize_normal_save();
         // A save from the camp (mod feature `camp-save`) records the field the
         // camp returns to. The camp stopped the clock and selected counter 0

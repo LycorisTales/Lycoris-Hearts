@@ -22,7 +22,11 @@ fn start(assets: Assets) -> io::Result<PlaybackSession> {
     start_route(assets, true)
 }
 
-fn start_route(assets: Assets, seeded: bool) -> io::Result<PlaybackSession> {
+fn event_fixture() -> io::Result<(
+    PreparedEvent,
+    crate::game_state::SessionSeed,
+    SessionOptions,
+)> {
     let prepared = PreparedEvent {
         identity: PreparedIdentity {
             source_revision: "seeded-event-visual-fixture".into(),
@@ -54,11 +58,47 @@ fn start_route(assets: Assets, seeded: bool) -> io::Result<PlaybackSession> {
         SessionOptions::new(EventFlags::from_words([0; 256]), EngineRandom::from_seed(7));
     options.policy.preload_trigger_map = false;
     options.policy.hero_loaded_at_entry = false;
+    Ok((prepared, seed, options))
+}
+
+fn start_route(assets: Assets, seeded: bool) -> io::Result<PlaybackSession> {
+    let (prepared, seed, options) = event_fixture()?;
     if seeded {
         PlaybackSession::start_seeded(prepared, Box::new(assets), options, &seed)
     } else {
         PlaybackSession::start(prepared, Box::new(assets), options)
     }
+}
+
+#[test]
+fn seeded_night_form_gets_its_override_before_the_first_tick() -> io::Result<()> {
+    struct NightName;
+    impl EventAssets for NightName {
+        fn person_form_name(&self, form: u32) -> Option<[u8; 32]> {
+            let mut name = [0; 32];
+            name[0] = 71;
+            (form == 2).then_some(name)
+        }
+    }
+
+    let (prepared, mut seed, options) = event_fixture()?;
+    let person = seed.ready_mut().unwrap().state.people.get_mut(45).unwrap();
+    person.set_armor_model(3);
+    person.prefix_mut()[0x2c] = 42;
+    let session = PlaybackSession::start_seeded(prepared, Box::new(NightName), options, &seed)?;
+    assert_eq!(session.tick(), Tick(0));
+    let person = session
+        .session_seed()
+        .unwrap()
+        .state
+        .people
+        .get(45)
+        .unwrap();
+    assert_eq!(person.armor_model(), 3);
+    assert_eq!(person.proper_name_words(), [71]);
+    let original = seed.ready().unwrap().state.people.get(45).unwrap();
+    assert_eq!(original.proper_name_words(), [42]);
+    Ok(())
 }
 
 /// The main loop builds the persistence filter and the display buffer before

@@ -6095,15 +6095,7 @@ impl World {
         let Some((model, item, name)) = super::person_form::person_form(self.build, value) else {
             return Ok(());
         };
-        let metrics = assets.glyph_metrics()?;
-        let mut encoded = [0u8; 32];
-        for (target, code) in encoded.as_chunks_mut::<2>().0.iter_mut().zip(name) {
-            let glyph = metrics
-                .font()
-                .and_then(|font| font.glyph_for_shift_jis(*code))
-                .unwrap_or(1);
-            target.copy_from_slice(&glyph.to_le_bytes());
-        }
+        let encoded = super::person_form::display_form_name(assets, value, name)?;
         let tables = self.battle_effect_tables()?;
         let table = ItemParameters::parse(&tables.item_parameters, 1024)?;
         let seed = self

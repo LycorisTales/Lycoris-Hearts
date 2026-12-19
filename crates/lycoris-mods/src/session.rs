@@ -304,6 +304,42 @@ fn parse_settings_text(bytes: &[u8]) -> Result<BTreeMap<String, String>, String>
     Ok(lines)
 }
 
+/// One plain name, stored as a zero-padded personal record in the disc font.
+fn parse_form_name(bytes: &[u8], text: Option<&edits::TextContext>) -> Result<[u8; 32], String> {
+    let text = text.ok_or("the disc's character table is unavailable")?;
+    let name = std::str::from_utf8(bytes).map_err(|_| "the name is not UTF-8 text")?;
+    let name = name.strip_prefix('\u{feff}').unwrap_or(name);
+    let name = name
+        .strip_suffix("\r\n")
+        .or_else(|| name.strip_suffix('\n'))
+        .unwrap_or(name);
+    if name.trim().is_empty() || name.chars().any(char::is_control) || name.contains(['{', '}']) {
+        return Err("expected one nonempty name without control characters or tags".to_owned());
+    }
+    let limit = if text.build == GameBuild::Japan {
+        8
+    } else {
+        16
+    };
+    if name.chars().count() > limit {
+        return Err(format!(
+            "a name holds at most {limit} glyphs on this release"
+        ));
+    }
+    let mut encoded = [0; 32];
+    for (slot, character) in encoded.as_chunks_mut::<2>().0.iter_mut().zip(name.chars()) {
+        let word = if character == ' ' {
+            lycoris_formats::item_names::SPACE_WORD
+        } else {
+            text.codec
+                .word(character)
+                .ok_or_else(|| format!("the disc's font has no glyph for `{character}`"))?
+        };
+        *slot = word.to_le_bytes();
+    }
+    Ok(encoded)
+}
+
 /// Find, resolve and build the mods in `mods_dir` for the game at
 /// `game_path`, applying only the mods whose keys are in `enabled` (every
 /// other mod is off). Never fails: problems are in the report and the rest
@@ -427,6 +463,7 @@ pub fn load(
     let mut logo_png = None;
     let mut settings_text: BTreeMap<String, String> = BTreeMap::new();
     let mut text_owner: BTreeMap<String, usize> = BTreeMap::new();
+    let mut form_names = Vec::new();
     for operation in &resolution.operations {
         if !for_this_disc(operation) {
             continue;
@@ -440,6 +477,11 @@ pub fn load(
             .ok_or_else(|| "a built-in target takes a [[replace]]".to_owned())
             .and_then(|piece| piece.bytes().map_err(|error| error.to_string()));
         let outcome = match builtin {
+            Builtin::PersonFormName(form) => {
+                // Compile these with the other text using the same disc codec.
+                form_names.push((form, operation, outcome));
+                continue;
+            }
             Builtin::EnixLogo => outcome.map(|png| {
                 logo_png = Some(png);
             }),
@@ -514,20 +556,19 @@ pub fn load(
         }
     }
     let mut layer = None;
-    if !main.is_empty() || !voice_operations.is_empty() {
+    if !main.is_empty() || !voice_operations.is_empty() || !form_names.is_empty() {
         match open_base_source(game_path, limit as u64) {
             Ok(base) => {
-                // Message texts and item names compile in the disc's own
-                // glyph encoding.
-                let needs_text = main.iter().any(|operation| {
-                    matches!(
-                        &operation.change,
-                        Change::Source {
-                            kind: SourceKind::Messages,
-                            ..
-                        } | Change::Items { names: true, .. }
-                    )
-                });
+                let needs_text = !form_names.is_empty()
+                    || main.iter().any(|operation| {
+                        matches!(
+                            &operation.change,
+                            Change::Source {
+                                kind: SourceKind::Messages,
+                                ..
+                            } | Change::Items { names: true, .. }
+                        )
+                    });
                 let text = if needs_text {
                     match disc_build() {
                         Some(build) => match GlyphCodec::load(base.as_ref(), build) {
@@ -535,7 +576,7 @@ pub fn load(
                             Err(error) => {
                                 report.problems.push(format!(
                                     "the disc's glyph table could not be read, so message texts \
-                                     and item names do not compile: {error}"
+                                     and names do not compile: {error}"
                                 ));
                                 None
                             }
@@ -598,8 +639,34 @@ pub fn load(
                         }
                     })
                     .collect();
-                let (disc, build) =
+                let (mut disc, build) =
                     ModdedDisc::build(base.as_ref(), &operations, resolution.fingerprint, limit);
+                let mut form_owner = BTreeMap::new();
+                for (form, operation, bytes) in form_names {
+                    let index = operation.mod_index;
+                    let outcome = bytes.and_then(|bytes| parse_form_name(&bytes, text.as_deref()));
+                    count(index, outcome.is_ok());
+                    match outcome {
+                        Ok(name) => {
+                            if let Some(earlier) = form_owner.insert(form, index)
+                                && earlier != index
+                            {
+                                report.clashes.push(format!(
+                                    "{}: {} wins over {}",
+                                    operation.target,
+                                    file(index),
+                                    file(earlier)
+                                ));
+                            }
+                            disc.person_form_names.insert(form, name);
+                        }
+                        Err(error) => report.problems.push(format!(
+                            "{}: {}: {error}",
+                            file(index),
+                            operation.target
+                        )),
+                    }
+                }
                 for (operation, outcome) in main.iter().zip(build.outcomes) {
                     let owner = file(operation.mod_index);
                     count(operation.mod_index, outcome.is_ok());

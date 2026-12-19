@@ -20,6 +20,55 @@ fn effect_ready_battle(world: &mut World, ready: bool) {
 }
 
 #[test]
+fn battle_form_names_update_both_the_person_and_the_live_actor() -> io::Result<()> {
+    struct Names;
+    impl EventAssets for Names {
+        fn person_form_name(&self, form: u32) -> Option<[u8; 32]> {
+            let mut name = [0; 32];
+            name[0] = match form {
+                1 => 31,
+                2 => 76,
+                _ => return None,
+            };
+            Some(name)
+        }
+    }
+
+    let mut world = world();
+    let actor = id(2);
+    world.battle.character_mut(actor).unwrap().order.character = 45;
+    world
+        .battle
+        .parameters
+        .get_mut(&actor)
+        .unwrap()
+        .persistent_person = Some(45);
+    let people = &mut world.session_seed.as_mut().unwrap().state.people;
+    let original = people.get(2).unwrap().clone();
+    *people.get_mut(45).unwrap() = original;
+    let target = world.battle_effect_identity(actor)?;
+    let mut random = EngineRandom::from_seed(23);
+    for (form, model, glyph) in [(2, 3, 76), (1, 1, 31)] {
+        world.battle_person_form(&mut Names, target, form, &mut random)?;
+        let person = world
+            .session_seed
+            .as_ref()
+            .unwrap()
+            .state
+            .people
+            .get(45)
+            .unwrap();
+        assert_eq!(person.armor_model(), model);
+        assert_eq!(person.proper_name_words(), [glyph]);
+        assert_eq!(
+            &world.battle.parameters[&actor].life[0x2c..0x4c],
+            &person.prefix()[0x2c..0x4c]
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn escape_effect_retains_live_interpreter_for_party_follower_exit_and_random_order() {
     use crate::{
         combat::{

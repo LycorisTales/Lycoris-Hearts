@@ -52,6 +52,24 @@ impl<'a> PersonForms<'a> {
     }
 }
 
+/// The form name as displayed, and the name to preserve in ordinary saves.
+pub(super) struct FormName {
+    model: u8,
+    displayed: [u8; 32],
+    original: [u8; 32],
+}
+
+pub(super) fn display_form_name(
+    assets: &mut dyn EventAssets,
+    form: u32,
+    default: &[u16],
+) -> io::Result<[u8; 32]> {
+    match assets.person_form_name(form) {
+        Some(name) => Ok(name),
+        None => encode_form_name(assets, default),
+    }
+}
+
 /// Converts SJIS into the zeroed 0x20-byte name.
 pub(super) fn encode_form_name(assets: &mut dyn EventAssets, name: &[u16]) -> io::Result<[u8; 32]> {
     let metrics = assets.glyph_metrics()?;
@@ -88,7 +106,7 @@ pub(super) fn execute_person_form(
     if state.people.get(45).is_none() {
         return Ok(());
     }
-    let encoded = encode_form_name(&mut *forms.assets, name)?;
+    let encoded = display_form_name(forms.assets, value, name)?;
     let items = forms.items.clone();
     let in_party = state.config.party().contains(&45);
     let person = state.people.get_mut(45).unwrap();
@@ -141,6 +159,64 @@ pub(super) fn execute_person_form(
 }
 
 impl World {
+    /// Continue can start in either form. Apply its name once without replaying
+    /// the transformation, which would also change equipment and consume RNG.
+    pub(crate) fn install_person_form_names(
+        &mut self,
+        assets: &mut dyn EventAssets,
+    ) -> io::Result<()> {
+        let overrides = [1, 2].map(|form| assets.person_form_name(form));
+        if overrides.iter().all(Option::is_none) {
+            return Ok(());
+        }
+        let Some(person) = self
+            .session_seed
+            .as_mut()
+            .and_then(|seed| seed.state.people.get_mut(45))
+        else {
+            return Ok(());
+        };
+        let mut names = Vec::new();
+        for (form, replacement) in [1, 2].into_iter().zip(overrides) {
+            let Some(displayed) = replacement else {
+                continue;
+            };
+            let Some((model, _, default)) = person_form(self.build, form) else {
+                continue;
+            };
+            let original = if person.armor_model() == model {
+                let mut original = [0; 32];
+                original.copy_from_slice(&person.prefix()[0x2c..0x4c]);
+                person.prefix_mut()[0x2c..0x4c].copy_from_slice(&displayed);
+                original
+            } else {
+                encode_form_name(assets, default)?
+            };
+            names.push(FormName {
+                model,
+                displayed,
+                original,
+            });
+        }
+        self.form_names = names.into();
+        Ok(())
+    }
+
+    /// Only undo a substitution we still recognize. Leave later script edits intact.
+    pub(super) fn restore_form_name_for_save(&self, state: &mut PersistentGameState) {
+        if self.form_names.is_empty() {
+            return;
+        }
+        let Some(person) = state.people.get_mut(45) else {
+            return;
+        };
+        for name in self.form_names.iter() {
+            if person.armor_model() == name.model && person.prefix()[0x2c..0x4c] == name.displayed {
+                person.prefix_mut()[0x2c..0x4c].copy_from_slice(&name.original);
+            }
+        }
+    }
+
     /// Field effect host with the global Random and this session's forms.
     pub(super) fn field_effect_host<'a>(
         &self,

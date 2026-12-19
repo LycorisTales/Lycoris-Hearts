@@ -9,6 +9,11 @@ use std::{
 pub const DEFAULT_READ_LIMIT: u64 = 128 * 1024 * 1024;
 
 pub trait AssetSource {
+    /// Optional name for a character transformation, in this source's glyph encoding.
+    fn person_form_name(&self, _form: u32) -> Option<[u8; 32]> {
+        None
+    }
+
     fn revision(&self) -> io::Result<crate::revision::SourceRevision> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,

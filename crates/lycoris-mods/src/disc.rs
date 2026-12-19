@@ -164,6 +164,8 @@ pub struct BuildReport {
 #[derive(Debug, Clone)]
 pub struct ModdedDisc {
     files: BTreeMap<DiskIndex, SplicedFile>,
+    /// Overrides compiled with this disc's font, separate from file data.
+    pub(crate) person_form_names: BTreeMap<u32, [u8; 32]>,
     fingerprint: [u8; 32],
     base_revision: Option<SourceRevision>,
     read_limit: u64,
@@ -347,6 +349,7 @@ impl ModdedDisc {
         }
         let disc = Self {
             files,
+            person_form_names: BTreeMap::new(),
             fingerprint,
             base_revision: base.revision().ok(),
             read_limit,
@@ -358,9 +361,9 @@ impl ModdedDisc {
     pub fn files(&self) -> &BTreeMap<DiskIndex, SplicedFile> {
         &self.files
     }
-    /// No disc file changes.
+    /// No file changes or overrides on this source.
     pub fn is_empty(&self) -> bool {
-        self.files.is_empty()
+        self.files.is_empty() && self.person_form_names.is_empty()
     }
     /// The mod set's fingerprint.
     pub fn fingerprint(&self) -> [u8; 32] {
@@ -385,6 +388,14 @@ impl ModdedSource {
 }
 
 impl AssetSource for ModdedSource {
+    fn person_form_name(&self, form: u32) -> Option<[u8; 32]> {
+        self.disc
+            .person_form_names
+            .get(&form)
+            .copied()
+            .or_else(|| self.base.person_form_name(form))
+    }
+
     fn revision(&self) -> io::Result<SourceRevision> {
         Ok(SourceRevision::Modded {
             base: Box::new(self.base.revision()?),

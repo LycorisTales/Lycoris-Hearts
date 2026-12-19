@@ -64,13 +64,17 @@ pub enum Builtin {
     EnixLogo,
     /// `builtin/ui/settings-text`: lines of `settings_text.toml`.
     SettingsText,
+    /// One UTF-8 name for Cornelia's day (1) or night (2) form.
+    PersonFormName(u32),
 }
 
 impl Builtin {
     /// Every built-in target and its name.
-    pub const ALL: [(&'static str, Builtin); 2] = [
+    pub const ALL: [(&'static str, Builtin); 4] = [
         ("builtin/boot/enix-logo", Builtin::EnixLogo),
         ("builtin/ui/settings-text", Builtin::SettingsText),
+        ("builtin/names/cornelia", Builtin::PersonFormName(1)),
+        ("builtin/names/rachel", Builtin::PersonFormName(2)),
     ];
 }
 
@@ -200,7 +204,12 @@ impl Operation {
                     && (self.release == other.release
                         || self.release.is_none()
                         || other.release.is_none())
-                    && self.what != ModTarget::Builtin(Builtin::SettingsText)
+                    // Resolve these after validating each text against the
+                    // session. Invalid text must not hide an earlier value.
+                    && !matches!(
+                        self.what,
+                        ModTarget::Builtin(Builtin::SettingsText | Builtin::PersonFormName(_))
+                    )
             }
             (Change::Patch(a), Change::Patch(b)) => a.part() == b.part(),
             (Change::Add(_), Change::Add(_)) => self.language == other.language,

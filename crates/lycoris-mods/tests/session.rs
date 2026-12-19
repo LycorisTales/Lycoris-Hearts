@@ -256,6 +256,122 @@ fn write_manifest(
     Ok(())
 }
 
+#[test]
+fn form_names_are_validated_per_disc_and_follow_the_loaded_source() -> io::Result<()> {
+    use lycoris_formats::{item_names, message_text::GlyphCodec, source::SourceLayer};
+
+    let fixture = Fixture {
+        root: std::env::temp_dir().join(format!("lycoris-mods-forms-{}", std::process::id())),
+    };
+    let game = fixture.root.join("game");
+    let mods = fixture.root.join("mods");
+    std::fs::create_dir_all(&game)?;
+    let namespace = b"BASLUS-21262-*";
+    std::fs::write(game.join("27"), namespace)?;
+    write_manifest(
+        &mods,
+        "faithful-names",
+        "[[replace]]\ntarget = \"builtin/names/rachel\"\nfile = \"night.txt\"\nrelease = \"usa\"\n\n\
+         [[replace]]\ntarget = \"builtin/names/cornelia\"\nfile = \"day.txt\"\nrelease = \"japan\"\n",
+        &[
+            ("night.txt", b"\xef\xbb\xbfNami\r\n"),
+            ("day.txt", b"Other"),
+        ],
+    )?;
+    let load = |enabled: &BTreeSet<String>| {
+        session::load(
+            &game,
+            &mods,
+            enabled,
+            &session::VoiceDiscs::unknown(),
+            1 << 20,
+        )
+    };
+    let mut enabled = BTreeSet::from(["faithful-names".to_owned()]);
+    let loaded = load(&enabled);
+    assert_eq!(loaded.report.mods[0].state, ModState::Applied { pieces: 1 });
+    assert!(
+        loaded.report.problems.is_empty(),
+        "{:?}",
+        loaded.report.problems
+    );
+    let layer = loaded
+        .layer
+        .ok_or_else(|| io::Error::other("no form layer"))?;
+    assert!(layer.disc().files().is_empty());
+    assert_eq!(loaded.report.fingerprint, Some(layer.disc().fingerprint()));
+    let base = || source::open_base_source(&game, 1 << 20);
+    let first = layer.wrap(&game, base()?)?;
+    assert_eq!(first.read_range(DiskIndex(27), 0, 14)?, namespace);
+    assert_eq!(first.person_form_name(1), None);
+    assert_eq!(first.person_form_name(0), None);
+    let codec = GlyphCodec::english()?;
+    let name = |source: &dyn AssetSource, form| {
+        source
+            .person_form_name(form)
+            .map(|bytes| item_names::decode_name(&bytes, &codec))
+    };
+    let expected = |text: &str| {
+        Some(item_names::NameText {
+            name: text.into(),
+            tail: Vec::new(),
+        })
+    };
+    assert_eq!(name(first.as_ref(), 2), expected("Nami"));
+
+    // Two valid independent replacements, followed by invalid attempts at
+    // the same night name. Only a valid replacement wins a clash.
+    write_manifest(
+        &mods,
+        "later",
+        "[[replace]]\ntarget = \"builtin/names/cornelia\"\nfile = \"day.txt\"\n\n\
+         [[replace]]\ntarget = \"builtin/names/rachel\"\nfile = \"night.txt\"\n",
+        &[
+            ("day.txt", b"ABCDEFGHIJKLMNOP\n"),
+            ("night.txt", b"Moon Light"),
+        ],
+    )?;
+    enabled.insert("later".to_owned());
+    let invalid: &[&[u8]] = &[
+        b"",
+        b"   ",
+        b"ABC\nDEF",
+        b"\xff",
+        b"ABCDEFGHIJKLMNOPQ",
+        b"{glyph:1234}",
+        "😀".as_bytes(),
+    ];
+    for (index, bytes) in invalid.iter().enumerate() {
+        let id = format!("wrong-{index}");
+        write_mod(&mods, &id, &id, "builtin/names/rachel", bytes)?;
+        enabled.insert(id);
+    }
+    let loaded = load(&enabled);
+    assert_eq!(
+        loaded.report.problems.len(),
+        invalid.len(),
+        "{:?}",
+        loaded.report.problems
+    );
+    assert_eq!(loaded.report.clashes.len(), 1);
+    assert!(loaded.report.clashes[0].contains("later wins over faithful-names"));
+    assert_ne!(loaded.report.fingerprint, Some(layer.disc().fingerprint()));
+    let current = loaded
+        .layer
+        .ok_or_else(|| io::Error::other("no second layer"))?
+        .wrap(&game, base()?)?;
+    assert_eq!(name(current.as_ref(), 1), expected("ABCDEFGHIJKLMNOP"));
+    assert_eq!(name(current.as_ref(), 2), expected("Moon Light"));
+    assert_eq!(name(first.as_ref(), 2), expected("Nami"));
+
+    let invalid_only = load(&BTreeSet::from(["wrong-0".to_owned()]));
+    assert!(invalid_only.layer.is_none());
+    assert!(invalid_only.report.fingerprint.is_none());
+    assert!(load(&BTreeSet::new()).layer.is_none());
+    assert_eq!(base()?.person_form_name(2), None);
+    Ok(())
+}
+
 /// The bytes of kind 4's clip `alias`, as `GetSoundDatas` reads them.
 fn clip(source: &dyn AssetSource, alias: u32) -> io::Result<Vec<u8>> {
     let index = lycoris_formats::seqw::SoundIndex::load(source, 1 << 20)?;
