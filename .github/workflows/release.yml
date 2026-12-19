@@ -17,11 +17,11 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version, e.g. v0.1.0-beta.1
+        description: Version, e.g. v1.0.0-beta.1
         required: true
         type: string
       title:
-        description: Title (leave empty for e.g. "Lycoris Tales 0.1.0 Beta 1")
+        description: Title (leave empty for e.g. "Lycoris Tales 1.0.0 Beta 1")
         required: false
         type: string
         default: ""
@@ -51,6 +51,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       title: ${{ steps.check.outputs.title }}
+      version: ${{ steps.check.outputs.version }}
     steps:
       # Inputs reach the script through the environment, never pasted into it.
       - name: Version, branch and title
@@ -69,7 +70,7 @@ jobs:
           fi
           pattern='^v([0-9]+\.[0-9]+\.[0-9]+)(-(alpha|beta|rc)\.([0-9]+))?$'
           if ! [[ "$VERSION" =~ $pattern ]]; then
-            echo "::error::The version must look like v0.1.0 or v0.1.0-beta.1, not '$VERSION'."
+            echo "::error::The version must look like v1.0.0 or v1.0.0-beta.1, not '$VERSION'."
             exit 1
           fi
           base=${BASH_REMATCH[1]}
@@ -88,6 +89,7 @@ jobs:
             esac
             TITLE="Lycoris Tales $base$label"
           fi
+          echo "version=${VERSION#v}" >> "$GITHUB_OUTPUT"
           echo "title=$TITLE" >> "$GITHUB_OUTPUT"
           echo "Releasing $VERSION as \"$TITLE\" from $GITHUB_SHA"
 
@@ -96,6 +98,7 @@ jobs:
     needs: check
     uses: ./.github/workflows/build.yml
     with:
+      release_version: ${{ needs.check.outputs.version }}
       ios: ${{ inputs.ios }}
 
   publish:

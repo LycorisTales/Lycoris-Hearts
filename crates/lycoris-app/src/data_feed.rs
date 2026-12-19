@@ -808,7 +808,7 @@ fn feed(mut stream: TcpStream, shared: &Shared, port: u16) -> io::Result<()> {
     let hello = json!({
         "protocol": PROTOCOL,
         "app": "Lycoris Tales",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": env!("LYCORIS_VERSION"),
         "port": port,
         "pid": std::process::id(),
         "day_ticks": lycoris_engine::world::clock::DAY_TICKS,

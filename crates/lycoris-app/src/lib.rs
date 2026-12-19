@@ -135,6 +135,8 @@ pub mod wave_filter_pass;
 
 use std::process::ExitCode;
 
+pub(crate) const VERSION_LABEL: &str = env!("LYCORIS_VERSION_LABEL");
+
 /// Whether the debug research tooling is compiled into this binary.
 ///
 /// One predicate decides it everywhere — `any(debug_assertions, feature =
@@ -159,7 +161,7 @@ pub mod game_settings;
 /// when there is none (an Explorer double-click). A panic that escapes the
 /// game ends it with a dialog naming that log; worker threads catch their own.
 pub fn run_game() -> ExitCode {
-    lycoris_platform::console::init(concat!("Lycoris Tales ", env!("CARGO_PKG_VERSION")));
+    lycoris_platform::console::init(VERSION_LABEL);
     let code = std::panic::catch_unwind(game::run).unwrap_or_else(|_| {
         lycoris_platform::console::report_fatal(
             "Lycoris Tales stopped because of an internal error.",

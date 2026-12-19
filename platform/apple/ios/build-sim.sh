@@ -54,7 +54,7 @@ work="$(mktemp -d)"
 app="$work/Lycoris Tales.app"
 mkdir -p "$app"
 cp "$CARGO_TARGET_DIR/aarch64-apple-ios-sim/release/LycorisTales" "$app/"
-version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+version="$(bundle_version)"
 # The device Info.plist, naming the simulator platform instead.
 sed -e "s/@VERSION@/$version/g" \
   -e 's#<string>iPhoneOS</string>#<string>iPhoneSimulator</string>#' \

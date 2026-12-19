@@ -15,7 +15,7 @@ app="$CARGO_TARGET_DIR/bundle/Lycoris Tales.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$CARGO_TARGET_DIR/release/LycorisTales" "$app/Contents/MacOS/"
-version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+version="$(bundle_version)"
 sed "s/@VERSION@/$version/g" platform/apple/macos/Info.plist > "$app/Contents/Info.plist"
 
 work="$(mktemp -d)"

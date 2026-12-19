@@ -418,6 +418,42 @@ impl SettingsArtwork {
             self.window(window, anchors, &mut items, &mut sequence)?;
             crate::camp_dynamic_draw::widen_plane_items(&mut items[start..], mode);
         }
+        if frame.show_version
+            && let Some(window) = frame.windows.last().filter(|w| w.end && w.alpha > 0)
+        {
+            // Use End's typeface, colour and fade. Anchor the smaller line
+            // at the lower left of the 640x480 plane after widescreen scaling.
+            let start = items.len();
+            self.words(
+                &self.top.clone(),
+                self.layout.top_rows.len() + 1,
+                plain_words(&self.font, crate::VERSION_LABEL),
+                window.alpha,
+                [0, 0],
+                &mut items,
+                &mut sequence,
+            )?;
+            let glyphs = &mut items[start..];
+            crate::camp_dynamic_draw::widen_plane_items(glyphs, mode);
+            let left = glyphs
+                .iter()
+                .map(|g| g.rect[0])
+                .fold(f64::INFINITY, f64::min);
+            let bottom = glyphs
+                .iter()
+                .map(|g| g.rect[1] + g.rect[3])
+                .fold(f64::NEG_INFINITY, f64::max);
+            let scale = f64::from(crate::settings_screens::VERSION_SCALE);
+            for glyph in glyphs {
+                let [x, y, w, h] = glyph.rect;
+                glyph.rect = [
+                    -308.0 + (x - left) * scale,
+                    232.0 + (y - bottom) * scale,
+                    w * scale,
+                    h * scale,
+                ];
+            }
+        }
         if let Some([x, y]) = cursor_target.filter(|_| room.is_none()) {
             // The target position uses the selected text x and bottom minus five.
             // The cursor's source UV, origin, scale and colours stay untouched.

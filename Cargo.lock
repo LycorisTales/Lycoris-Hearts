@@ -1567,7 +1567,7 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
 name = "lycoris-app"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "clap",
  "egui",
@@ -1601,7 +1601,7 @@ dependencies = [
 
 [[package]]
 name = "lycoris-assets"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "lycoris-core",
  "lycoris-formats",
@@ -1609,7 +1609,7 @@ dependencies = [
 
 [[package]]
 name = "lycoris-audio"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "cpal",
  "lycoris-core",
@@ -1621,7 +1621,7 @@ dependencies = [
 
 [[package]]
 name = "lycoris-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "rapidhash",
  "serde",
@@ -1630,7 +1630,7 @@ dependencies = [
 
 [[package]]
 name = "lycoris-engine"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "lycoris-assets",
  "lycoris-core",
@@ -1642,7 +1642,7 @@ dependencies = [
 
 [[package]]
 name = "lycoris-formats"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "lycoris-core",
  "serde",
@@ -1651,7 +1651,7 @@ dependencies = [
 
 [[package]]
 name = "lycoris-input-windows"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "libc",
  "objc2 0.6.4",
@@ -1663,7 +1663,7 @@ dependencies = [
 
 [[package]]
 name = "lycoris-mods"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "flate2",
  "lycoris-core",
@@ -1676,7 +1676,7 @@ dependencies = [
 
 [[package]]
 name = "lycoris-movie"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "lycoris-core",
  "lycoris-formats",
@@ -1684,11 +1684,11 @@ dependencies = [
 
 [[package]]
 name = "lycoris-mpeg2"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "lycoris-platform"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "ash",
  "block2 0.6.2",
@@ -1707,7 +1707,7 @@ dependencies = [
 
 [[package]]
 name = "lycoris-render"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "ab_glyph",
  "lycoris-assets",
@@ -1720,7 +1720,7 @@ dependencies = [
 
 [[package]]
 name = "lycoris-session-assets"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "lycoris-assets",
  "lycoris-audio",
@@ -1731,7 +1731,7 @@ dependencies = [
 
 [[package]]
 name = "lycoris-snapshot"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "lycoris-engine",
 ]

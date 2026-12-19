@@ -992,7 +992,7 @@ impl Journal {
             archive_executable(&root)
         } else {
             ExecutableInfo {
-                package_version: env!("CARGO_PKG_VERSION").into(),
+                package_version: env!("LYCORIS_VERSION").into(),
                 error: Some("executable archiving disabled for isolated unit fixture".into()),
                 ..ExecutableInfo::default()
             }
@@ -2745,7 +2745,7 @@ fn ensure_capture_path(root: &Path, path: &Path) -> io::Result<()> {
 
 fn archive_executable(root: &Path) -> ExecutableInfo {
     let mut info = ExecutableInfo {
-        package_version: env!("CARGO_PKG_VERSION").into(),
+        package_version: env!("LYCORIS_VERSION").into(),
         ..ExecutableInfo::default()
     };
     let result: io::Result<()> = (|| {

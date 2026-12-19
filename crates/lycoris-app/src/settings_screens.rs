@@ -88,6 +88,8 @@ pub(crate) const TOP_ROW_Y: f32 = 94.0;
 pub(crate) const TOP_PITCH: f32 = 44.0;
 pub(crate) const TOP_ROWS: usize = 6;
 pub(crate) const END_AT: [f32; 2] = [170.0, 369.0];
+/// Size of the version label relative to End.
+pub(crate) const VERSION_SCALE: f32 = 0.62;
 pub(crate) const OPTION_ROW_Y: f32 = 116.0;
 pub(crate) const OPTION_PITCH: f32 = 32.0;
 pub(crate) const OPTION_ROWS: usize = 5;
@@ -246,6 +248,7 @@ pub(crate) struct RoomFrame {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SettingsFrame {
     pub windows: Vec<FrameWindow>,
+    pub show_version: bool,
 }
 
 // ------------------------------------------------------------------- model

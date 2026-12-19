@@ -1,11 +1,9 @@
-//! Windows (MSVC) only: embed the app icon and version information in the
-//! game executable. The resources are written as a compiled `.res`, which
-//! MSVC's linker accepts as an input, so no resource compiler is needed.
-//! Other targets build nothing here.
+//! Stamp the game version on every platform. On Windows, also embed the app
+//! icon and version as a compiled `.res` accepted directly by MSVC's linker.
 //!
 //! The icon group is ordinal 1, which Explorer shows for the file and the
 //! game loads as its default window icon (`game_window_icon.rs`).
-use std::{env, error::Error, fs, path::PathBuf};
+use std::{env, error::Error, fs, path::Path, path::PathBuf, process::Command};
 
 const ICON: &str = "../../platform/windows/lycoris.ico";
 const RT_ICON: u16 = 3;
@@ -18,9 +16,20 @@ const CODE_PAGE: u16 = 1200;
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed={ICON}");
+    println!("cargo::rerun-if-env-changed=LYCORIS_RELEASE_VERSION");
+    let release = env::var("LYCORIS_RELEASE_VERSION").unwrap_or_default();
+    let (version, label) = version_strings(&release, &env::var("CARGO_PKG_VERSION")?, revision);
+    let numbers = numeric_version(&version)?;
+    println!("cargo::rustc-env=LYCORIS_VERSION={version}");
+    println!("cargo::rustc-env=LYCORIS_VERSION_LABEL={label}");
     if env::var("CARGO_CFG_TARGET_OS")? != "windows" || env::var("CARGO_CFG_TARGET_ENV")? != "msvc"
     {
         return Ok(());
+    }
+    // Opening Settings with game artwork can exhaust the default Windows
+    // main stack in debug builds. Match the test threads' 32 MiB reserve.
+    if env::var("PROFILE").as_deref() == Ok("debug") {
+        println!("cargo::rustc-link-arg-bins=/STACK:33554432");
     }
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
     let ico = fs::read(manifest.join(ICON))?;
@@ -28,11 +37,76 @@ fn main() -> Result<(), Box<dyn Error>> {
     // Every .res file starts with one empty entry.
     entry(&mut res, 0, 0, 0, 0, &[]);
     icons(&mut res, &ico)?;
-    entry(&mut res, RT_VERSION, 1, 0x0030, LANGUAGE, &version()?);
+    let info = version_info(&version, numbers)?;
+    entry(&mut res, RT_VERSION, 1, 0x0030, LANGUAGE, &info);
     let out = PathBuf::from(env::var("OUT_DIR")?).join("LycorisTales.res");
     fs::write(&out, res)?;
     println!("cargo::rustc-link-arg-bins={}", out.display());
     Ok(())
+}
+
+fn version_strings(
+    release: &str,
+    package: &str,
+    revision: impl FnOnce() -> Option<String>,
+) -> (String, String) {
+    if !release.is_empty() {
+        return (release.to_owned(), format!("Lycoris Tales {release}"));
+    }
+    let version = format!("{package}-dev");
+    let mut label = format!("Lycoris Tales {version}");
+    if let Some(hash) = revision() {
+        label.push_str(&format!(" ({hash})"));
+    }
+    (version, label)
+}
+
+// Source archives can build without Git. Ask Git for paths so linked worktrees
+// and submodules watch their own HEAD and the actual branch reference.
+fn revision() -> Option<String> {
+    if !Path::new("../../.git").exists() {
+        return None;
+    }
+    let git = |args: &[&str]| {
+        let output = Command::new("git").args(args).output().ok()?;
+        output.status.success().then_some(())?;
+        Some(String::from_utf8(output.stdout).ok()?.trim().to_owned())
+    };
+    let mut args = vec!["rev-parse", "--git-path", "HEAD"];
+    let branch = git(&["symbolic-ref", "-q", "HEAD"]);
+    if let Some(name) = &branch {
+        args.extend(["--git-path", name]);
+    }
+    args.push("HEAD");
+    let output = git(&args)?;
+    let mut lines = output.lines();
+    let hash = lines.next_back()?;
+    for path in lines {
+        println!("cargo::rerun-if-changed={path}");
+    }
+    hash.get(..8)
+        .filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_owned)
+}
+
+fn numeric_version(version: &str) -> Result<[u16; 3], Box<dyn Error>> {
+    let (base, suffix) = version.split_once('-').unwrap_or((version, "dev"));
+    if suffix != "dev"
+        && !matches!(suffix.split_once('.'),
+            Some(("alpha" | "beta" | "rc", n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+        )
+    {
+        return Err("invalid release version suffix".into());
+    }
+    let mut parts = base.split('.');
+    let mut numbers = [0; 3];
+    for number in &mut numbers {
+        *number = parts.next().ok_or("missing version component")?.parse()?;
+    }
+    if parts.next().is_some() {
+        return Err("unexpected version component".into());
+    }
+    Ok(numbers)
 }
 
 /// One resource: a 32-byte header with ordinal type and name, then the data,
@@ -91,13 +165,8 @@ fn icons(out: &mut Vec<u8>, ico: &[u8]) -> Result<(), Box<dyn Error>> {
 
 /// VS_VERSIONINFO. Task Manager and Explorer show FileDescription as the
 /// program's name.
-fn version() -> Result<Vec<u8>, Box<dyn Error>> {
-    let part = |key: &str| -> Result<u32, Box<dyn Error>> { Ok(env::var(key)?.parse()?) };
-    let (major, minor, patch) = (
-        part("CARGO_PKG_VERSION_MAJOR")?,
-        part("CARGO_PKG_VERSION_MINOR")?,
-        part("CARGO_PKG_VERSION_PATCH")?,
-    );
+fn version_info(text: &str, numbers: [u16; 3]) -> Result<Vec<u8>, Box<dyn Error>> {
+    let [major, minor, patch] = numbers.map(u32::from);
     let mut fixed = Vec::new();
     for value in [
         0xfeef_04bd,
@@ -116,14 +185,13 @@ fn version() -> Result<Vec<u8>, Box<dyn Error>> {
     ] {
         fixed.extend(u32::to_le_bytes(value));
     }
-    let text = env::var("CARGO_PKG_VERSION")?;
     let strings: Vec<Vec<u8>> = [
         ("FileDescription", "Lycoris Tales"),
-        ("FileVersion", text.as_str()),
+        ("FileVersion", text),
         ("InternalName", "LycorisTales"),
         ("OriginalFilename", "LycorisTales.exe"),
         ("ProductName", "Lycoris Tales"),
-        ("ProductVersion", text.as_str()),
+        ("ProductVersion", text),
     ]
     .into_iter()
     .map(|(key, value)| node(key, &utf16(value), true, &[]))

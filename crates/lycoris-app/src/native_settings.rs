@@ -764,7 +764,10 @@ impl NativeSettings {
             window.alpha = ramp;
             windows.push(window);
         }
-        self.frame = SettingsFrame { windows };
+        self.frame = SettingsFrame {
+            windows,
+            show_version: false,
+        };
     }
 }
 fn focused_index(page: &PageFocus) -> Option<usize> {
@@ -1298,6 +1301,8 @@ fn row_shift(page: &Page) -> f32 {
         0.0
     }
 }
+const END_TEXT_SIZE: f32 = 31.0;
+
 #[derive(Clone, Copy)]
 struct MenuMap {
     rect: egui::Rect,
@@ -1432,7 +1437,7 @@ impl NativeSettings {
             } else {
                 egui::Color32::from_gray(94)
             }
-        } else if matches!(text, "Settings" | "End") {
+        } else if matches!(text, "Settings" | "End" | crate::VERSION_LABEL) {
             egui::Color32::from_rgba_unmultiplied(39, 23, 13, alpha)
         } else {
             egui::Color32::from_rgba_unmultiplied(59, 43, 33, alpha)
@@ -1777,6 +1782,19 @@ impl NativeSettings {
         };
         if let Some(error) = error {
             self.lines(ui, map, [156.0, 392.0], &error, 19.0, 460.0, 2, 245);
+        } else if self.current().page == Page::Top && map.rect.is_positive() {
+            if self.artwork.as_ref().is_some_and(|art| !art.host_latin()) {
+                self.frame.show_version = true;
+            } else {
+                let label = crate::VERSION_LABEL;
+                let size = END_TEXT_SIZE * screens::VERSION_SCALE;
+                let ink = self.measure(ui, map, label, size, 616.0);
+                let at = [
+                    12.0 - ink.left() / map.width(1.0),
+                    436.0 - ink.bottom() / map.height(1.0),
+                ];
+                self.paint(ui, map, at, label, size, 616.0, 245);
+            }
         }
         self.paint_fade(ui);
         ui.ctx().request_repaint();
@@ -2387,7 +2405,7 @@ impl NativeSettings {
             word(
                 line(layout.top_rows.len() + 1, layout.end_at, 0.0),
                 &end,
-                31.0,
+                END_TEXT_SIZE,
                 105.0,
                 245.0,
             );
@@ -2451,7 +2469,7 @@ impl NativeSettings {
         }
         if window.end {
             let end = words::text("menu.end");
-            let label = self.paint(ui, map, screens::END_AT, &end, 31.0, 105.0, 245);
+            let label = self.paint(ui, map, screens::END_AT, &end, END_TEXT_SIZE, 105.0, 245);
             if self.current().focus == Focus::End {
                 map.startup_cursor(ui, label);
             }
@@ -3918,20 +3936,21 @@ mod tests {
             self.frame(Vec::new());
             self.frame(Vec::new());
         }
-        fn position(&mut self, label: &str) -> egui::Pos2 {
+        fn label_bounds(&mut self, label: &str) -> Option<egui::Rect> {
             let (_, output) = self.frame(Vec::new());
-            output
-                .shapes
-                .iter()
-                .find_map(|shape| match &shape.shape {
-                    egui::epaint::Shape::Text(text)
-                        if text.override_text_color.is_none() && text.galley.job.text == label =>
-                    {
-                        Some(text.galley.rect.translate(text.pos.to_vec2()).center())
-                    }
-                    _ => None,
-                })
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::epaint::Shape::Text(text)
+                    if text.override_text_color.is_none() && text.galley.job.text == label =>
+                {
+                    Some(text.galley.rect.translate(text.pos.to_vec2()))
+                }
+                _ => None,
+            })
+        }
+        fn position(&mut self, label: &str) -> egui::Pos2 {
+            self.label_bounds(label)
                 .unwrap_or_else(|| panic!("rendered label {label} missing"))
+                .center()
         }
         fn click(
             &mut self,
@@ -3988,6 +4007,39 @@ mod tests {
             self.settle();
         }
     }
+    #[test]
+    fn version_sits_below_end_only_on_the_main_settings_page() {
+        use crate::game_settings::AspectRatio;
+
+        let mut harness = UiHarness::new();
+        for (caller, aspect) in [
+            (SettingsCaller::Startup, AspectRatio::Standard4x3),
+            (SettingsCaller::Camp, AspectRatio::Wide16x9),
+        ] {
+            harness.session = session_for(caller);
+            harness.session.draft.game.aspect_ratio = aspect;
+            let version = harness.label_bounds(crate::VERSION_LABEL).unwrap();
+            let end = harness.label_bounds(&words::text("menu.end")).unwrap();
+            let page = harness.menu.page_rect.unwrap();
+            assert!(page.contains_rect(version));
+            assert!(version.top() > end.bottom());
+            assert!(version.height() < end.height());
+            assert!((version.left() - (page.left() + page.width() * 12.0 / 640.0)).abs() < 1.0);
+            assert!(
+                (version.bottom() - (page.bottom() - page.height() * 12.0 / 448.0)).abs() < 1.0
+            );
+        }
+
+        harness.session.error = "Unable to save settings".into();
+        assert!(harness.label_bounds(crate::VERSION_LABEL).is_none());
+        harness.session.error.clear();
+        harness.menu.reset = Some(ResetTarget::BasePreset);
+        assert!(harness.label_bounds(crate::VERSION_LABEL).is_none());
+        harness.menu.reset = None;
+        harness.open_option(OptionId::TextFont);
+        assert!(harness.label_bounds(crate::VERSION_LABEL).is_none());
+    }
+
     #[test]
     fn paused_settings_ignore_navigation_and_back_until_resumed() {
         let mut harness = UiHarness::new();
