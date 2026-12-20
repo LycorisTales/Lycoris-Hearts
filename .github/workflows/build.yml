@@ -141,7 +141,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist/licensing | Out-Null
           Copy-Item "target/$env:LYCORIS_DESKTOP_PROFILE/LycorisTales.exe", LICENSE, THIRD_PARTY_LICENSES.md dist/
-          Copy-Item -Recurse licensing/rust dist/licensing/
+          Copy-Item -Recurse licensing/dependencies.json, licensing/rust dist/licensing/
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -246,7 +246,7 @@ jobs:
           notices() {
             mkdir -p "$1/licensing"
             cp LICENSE THIRD_PARTY_LICENSES.md "$1/"
-            cp -R licensing/rust "$1/licensing/"
+            cp -R licensing/dependencies.json licensing/rust "$1/licensing/"
           }
 
           if [ "$MACOS" = "true" ]; then

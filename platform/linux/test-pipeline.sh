@@ -48,8 +48,8 @@ verify() {
     listing="$(tar -tvzf "$TARBALL")"
     grep -Eq '^-rwx[^ ]* .* Lycoris-Tales/LycorisTales$' <<< "$listing" ||
         die "LycorisTales is missing or not executable in the tarball"
-    for path in LICENSE THIRD_PARTY_LICENSES.md licensing/rust/; do
-        grep -q " Lycoris-Tales/$path" <<< "$listing" || die "tarball lacks $path"
+    for path in LICENSE THIRD_PARTY_LICENSES.md licensing/dependencies.json licensing/rust/COPYRIGHT-library.html; do
+        grep -Fq " Lycoris-Tales/$path" <<< "$listing" || die "tarball lacks $path"
     done
     sha256sum "$TARBALL"
     head -20 <<< "$listing"

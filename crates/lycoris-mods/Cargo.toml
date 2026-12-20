@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+license.workspace = true
 
 # The mods framework shared by the game and the viewer: `mods/` discovery,
 # `mod.toml`, `.zip` packages read in place, the resolver (order, requires,

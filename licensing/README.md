@@ -1,4 +1,19 @@
-# Third-party notice inventory
+# Licensing and third-party notices
+
+Lycoris Tales is distributed under the [GNU General Public License, version 3
+only](../LICENSE) (`GPL-3.0-only`). This covers the combined program and
+original contributions to which the contributors can apply these terms.
+
+## Licensing history
+
+Earlier revisions of the project used the [Unlicense](https://unlicense.org/)
+and later [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
+This repository's history was rewritten to omit those project-wide declarations
+before adopting GPLv3. The change does not revoke prior permissions or restore
+rights that were waived. The absence of a license file in a rewritten revision
+does not establish the terms of the original revision.
+
+## Separately licensed material
 
 The Play! adaptation, the Real-ESRGAN upscaling model
 (see [`real-esrgan/README.md`](real-esrgan/README.md)), vendored wgpu-hal,
@@ -25,6 +40,7 @@ Generate or verify the current Windows inventory from the project root:
 ```sh
 python tools/license-notices.py
 python tools/license-notices.py --check
+python tools/test_license_notices.py
 ```
 
 The script requires Python 3.10+, Cargo, the pinned Rust toolchain, and the
@@ -42,19 +58,32 @@ equivalent metadata graph update in the generator before packaging.
 
 ## Upstream supplements
 
-Some crate archives omit the repository-level license files.
-[`upstream/`](upstream) contains copies retrieved at the revision recorded in
-each crate's `.cargo_vcs_info.json`. [`sources.json`](upstream/sources.json)
-records their pinned URLs and SHA-256 hashes; the generator validates each copy
-before including it. The ANGLE license uses the submodule revision pinned by
-the khronos_api repository. New dependency versions may require new
-revision-pinned supplements.
+Some crate archives omit repository-level license files.
+[`sources.json`](upstream/sources.json) maps exact crate versions to copies in
+[`upstream/`](upstream). The generator verifies each copy against its pinned
+SHA-256 hash. Check those mappings when updating dependencies. Some packages
+share a notice across revisions. For example, objc2-foundation 0.3.2 uses
+the MIT declaration from its release revision and the full MIT text from
+a later upstream revision. The ANGLE license uses the submodule revision
+pinned by the khronos_api repository.
+
+The generator extracts W3C licenses and short notices from winit and
+cursor-icon, and FreeBSD notices from libm's exp2 and exp2f implementations.
+On Linux it also reads Wayland XML copyright blocks and the license texts
+referenced by Plasma protocols. Rust source filenames such as `copying.rs`
+do not count as standalone license files.
 
 The egui font inventory also reads copyright, trademark, and license names
 from the bundled TTF name tables. Its source-font texts include the Hack /
 Bitstream Vera notices in addition to the OFL, Ubuntu, and emoji MIT terms.
 
 ## Release bundles
+
+Keep `LICENSE`, `THIRD_PARTY_LICENSES.md`, `licensing/dependencies.json` and
+`licensing/rust/` together. Generate each target's inventory immediately
+before staging it, since the next target overwrites the same output paths.
+The links for Play! and Real-ESRGAN point to the full texts inside the
+generated Markdown so they work offline.
 
 The dependency inventory does not determine which DLLs or external programs
 will be included in a release. Any bundled DXC, Microsoft/native runtimes,

@@ -6,6 +6,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+license.workspace = true
 [dependencies]
 # `font_glyphs`, the optional high-quality message raster. Outline rasterising
 # only: no layout, no shaping, no metric — every pen position and advance stays

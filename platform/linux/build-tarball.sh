@@ -3,7 +3,8 @@
 #
 #   dist/linux/lycoris-tales-linux-x64.tar.gz
 #     Lycoris-Tales/LycorisTales
-#     Lycoris-Tales/LICENSE, THIRD_PARTY_LICENSES.md, licensing/rust/
+#     Lycoris-Tales/LICENSE, THIRD_PARTY_LICENSES.md
+#     Lycoris-Tales/licensing/dependencies.json, licensing/rust/
 #
 # Run it from anywhere; it works from the repository root. The Rust toolchain
 # and the system libraries must already be installed (install-deps.sh).
@@ -87,7 +88,7 @@ mkdir -p "$stage/$NAME/licensing" "$OUT_DIR"
 install -m 755 "$BINARY" "$stage/$NAME/$BIN"
 cp LICENSE THIRD_PARTY_LICENSES.md "$stage/$NAME/"
 [[ -d licensing/rust ]] || die "licensing/rust is missing; the licence notices step should have created it"
-cp -R licensing/rust "$stage/$NAME/licensing/"
+cp -R licensing/dependencies.json licensing/rust "$stage/$NAME/licensing/"
 # Modes would otherwise follow the builder's umask. Directories and the
 # program end up 755 and other files 644 (X keeps only existing execute bits).
 chmod -R u=rwX,go=rX "$stage/$NAME"

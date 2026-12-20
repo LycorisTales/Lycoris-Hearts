@@ -6,7 +6,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-# BSD-2-Clause applies to the Play! adaptation. See third-party notices.
+license = "GPL-3.0-only AND BSD-2-Clause"
 [dependencies]
 lycoris-core.workspace = true
 serde.workspace = true

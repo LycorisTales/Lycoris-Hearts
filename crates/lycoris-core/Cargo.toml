@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+license.workspace = true
 [dependencies]
 rapidhash = { version = "=4.5.1", default-features = false }
 serde.workspace = true
