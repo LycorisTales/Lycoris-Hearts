@@ -131,8 +131,7 @@ fn raise_stat(prefix: &mut [u8; 0x84], offset: usize, amount: i32) {
 
 impl SpecialEffectCollection {
     /// Runs the field special effect for one consumed item parameter (group 9,
-    /// instance 0, flag 220 clear). Callers stage state and manager; 0x16 takes
-    /// the P24 recovery path. Returns the feedback bits.
+    /// instance 0, flag 220 clear). Callers stage state and manager together.
     fn execute_field_item(
         &mut self,
         state: &mut PersistentGameState,
@@ -175,13 +174,18 @@ impl SpecialEffectCollection {
                     feedback |= 1;
                 }
             }
-            0x17 => {
-                // Percent of the clamped ceiling, signed / 100.
+            0x16 | 0x17 => {
+                // Both heals apply immediately. Only the matching effect categories
+                // on this target participate in cleanup below. Equipment stays live.
                 feedback |= FEEDBACK_HP;
                 if let Some(person) = state.people.get_mut(target) {
                     let life = CampUseLife::from_prefix(person.prefix());
-                    let hp = life.recover(amount.wrapping_mul(life.ceiling()) / 100);
-                    person.prefix_mut()[..4].copy_from_slice(&hp.to_le_bytes());
+                    let gain = if low == 0x16 {
+                        amount
+                    } else {
+                        amount.wrapping_mul(life.ceiling()) / 100
+                    };
+                    person.prefix_mut()[..4].copy_from_slice(&life.recover(gain).to_le_bytes());
                 }
             }
             0x5c => {
@@ -503,14 +507,6 @@ impl CampUseLife {
             fold(v);
         }
     }
-}
-
-/// One P24 recovery write (prepare_camp_recovery_9016), applied at once.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct CampUseHpPatch {
-    pub character: u32,
-    pub before: i32,
-    pub after: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -2300,53 +2296,6 @@ impl World {
             .push(super::battle_effects::BattleCampItemUse { actor: hero, item });
         Ok(())
     }
-    /// For SE 0x16: the before status on the cards, the P24 HP writes, then the
-    /// use sound. The writes happen at once and are never backed out; the item
-    /// leaves the list later.
-    fn apply_camp_use_recovery(&mut self, child: &mut CampItemUse) -> io::Result<()> {
-        self.require_field_effect_context()?;
-        let targets = child.consume_targets();
-        let seed = self
-            .session_seed
-            .as_ref()
-            .ok_or_else(|| unsupported("Camp Use persistent personal owner is absent"))?;
-        let manager = self
-            .special_effects
-            .as_ref()
-            .ok_or_else(|| unsupported("Camp Use field manager disappeared"))?;
-        let patches = manager.prepare_camp_recovery_9016(
-            &seed.state.people,
-            &targets,
-            child.selection.amount(),
-        )?;
-        // Only HP is written: the ailment byte and every other prefix byte stay.
-        let people = &mut self.session_seed.as_mut().unwrap().state.people;
-        child.set_before_status(people);
-        for patch in &patches {
-            let Some(person) = people.get_mut(patch.character) else {
-                continue;
-            };
-            let before = CampUseLife::from_prefix(person.prefix());
-            person.prefix_mut()[..4].copy_from_slice(&patch.after.to_le_bytes());
-            let after = CampUseLife::from_prefix(person.prefix());
-            if let Some(card) = child
-                .cards
-                .iter_mut()
-                .find(|card| card.character == patch.character)
-            {
-                card.before_life = Some(before);
-                card.after_life = Some(after);
-                card.feedback = FEEDBACK_HP;
-            }
-        }
-        child.phase = CampUsePhase::EffectVisible;
-        // The card facts stay until the work's update (update_camp_use_cards).
-        child.effect_timer_bits = 0;
-        child.fx_clock_bits = 0;
-        child.return_timer_bits = 0;
-        self.play_camp_sound(use_sound(&child.selection));
-        Ok(())
-    }
     /// The ability rows for `character`; None when the character has no life
     /// record (both the before status and the update return before writing).
     fn camp_use_ability_stats(&self, character: u32) -> io::Result<Option<[i32; 4]>> {
@@ -2381,7 +2330,7 @@ impl World {
             card.update_hp_number(life, grow);
         }
     }
-    /// For every field writer except 0x16: the before status, the item's special
+    /// For each field writer: the before status, the item's special
     /// effect per target, the use effect, then the use sound. The writes happen at
     /// once and are never backed out. The staged copy only keeps a refusal of an
     /// unowned writer from leaving half a batch; all of it publishes here.
@@ -2413,11 +2362,13 @@ impl World {
         }
         // The before status reads the lives before the writes.
         child.set_before_status(&seed.state.people);
-        for card in &mut child.cards {
+        let flat_heal = child.selection.effect() == 0x9016;
+        for (slot, card) in child.cards.iter_mut().enumerate() {
             let before = seed.state.people.get(card.character);
             let after = state.people.get(card.character);
             if let (Some(before), Some(after)) = (before, after)
-                && before.prefix() != after.prefix()
+                && (before.prefix() != after.prefix()
+                    || (flat_heal && (child.all || slot == usize::from(child.selected))))
             {
                 card.before_life = Some(CampUseLife::from_prefix(before.prefix()));
                 card.after_life = Some(CampUseLife::from_prefix(after.prefix()));
@@ -2593,8 +2544,6 @@ impl World {
                             child.exit_cards(sync);
                         } else if child.selection.book_tactic().is_some() {
                             self.apply_camp_use_book(&mut child, flags, sync)?;
-                        } else if child.selection.effect() & 0xfff == 0x16 {
-                            self.apply_camp_use_recovery(&mut child)?;
                         } else {
                             self.apply_camp_use_field_effect(&mut child, random)?;
                         }

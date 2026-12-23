@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     game_state::{ITEM_PARAMETER_BYTES, SessionSeed},
+    interpreter::Interpreter,
     world::PlaybackPolicy,
 };
 use lycoris_core::GameBuild;
@@ -25,6 +26,10 @@ const ROW846: [u8; 28] = [
 
 fn kernel_world(party: [u16; 5]) -> io::Result<(World, EventFlags)> {
     let mut bytes = vec![0; ITEM_PARAMETER_BYTES];
+    // The effect words and values of Wellness and Power Stone.
+    bytes[234 * 28 + 6..234 * 28 + 8].copy_from_slice(&0x2082u16.to_le_bytes());
+    bytes[634 * 28 + 6..634 * 28 + 8].copy_from_slice(&0x2078u16.to_le_bytes());
+    bytes[634 * 28 + 8..634 * 28 + 12].copy_from_slice(&60f32.to_le_bytes());
     bytes[823 * 28..824 * 28].copy_from_slice(&ROW823);
     bytes[827 * 28..828 * 28].copy_from_slice(&ROW827);
     bytes[846 * 28..847 * 28].copy_from_slice(&ROW846);
@@ -32,7 +37,7 @@ fn kernel_world(party: [u16; 5]) -> io::Result<(World, EventFlags)> {
     let ready = seed.ready_mut().unwrap();
     ready.state.config.set_current_character(1);
     ready.state.config.set_party(party);
-    for id in [1, 2, 3] {
+    for id in [1, 2, 3, 7, 45] {
         let prefix = ready.state.people.get_mut(id).unwrap().prefix_mut();
         for (offset, value) in [(0, 89i32), (4, 189), (8, 0), (12, 999)] {
             prefix[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
@@ -102,7 +107,7 @@ fn kernel_child(world: &World, flags: &EventFlags, index: u8) -> io::Result<Camp
         cards,
         battle_targets: Vec::new(),
         selected: 0,
-        all: false,
+        all: selection.mode() == 4,
         phase: CampUsePhase::AskResult,
         ask: Some(CampUseLastAsk {
             yes: true,
@@ -259,6 +264,150 @@ fn finish_use(world: &mut World, mut child: CampItemUse, flags: &mut EventFlags)
     Ok(())
 }
 
+fn install_gear(world: &mut World, character: u32, items: &[u16]) -> io::Result<()> {
+    let seed = world.session_seed.as_mut().unwrap();
+    let table = ItemParameters::parse(&seed.resources.item_parameters, 1024)?;
+    let person = seed.state.people.get_mut(character).unwrap();
+    for (slot, &id) in person.inventory.second.iter_mut().zip(items) {
+        let [lo, hi] = id.to_le_bytes();
+        *slot = ItemInfo([lo, hi, 1, 1]);
+    }
+    let effects = world.special_effects.as_mut().unwrap();
+    effects.install_character_equipment(
+        &mut seed.state,
+        character,
+        &table,
+        &mut Default::default(),
+    )?;
+    for &item in items {
+        let effect = table.record(u32::from(item))?.special_effect();
+        assert!(effects.has_live_record((character, 0), u32::from(effect)));
+    }
+    Ok(())
+}
+
+// Use the kernel's empty tracks for the target cards. From the Yes press
+// onward the full Items task owns both the effect and the return to the list.
+fn confirm_heal(
+    world: &mut World,
+    mut flags: EventFlags,
+    item: u16,
+    selected: u8,
+) -> io::Result<Interpreter> {
+    let [lo, hi] = item.to_le_bytes();
+    inventory(world).second[0] = ItemInfo([lo, hi, 2, 0]);
+    flags.set(437, true);
+    let seed = world.session_seed.as_ref().unwrap();
+    let table = ItemParameters::parse(&seed.resources.item_parameters, 1024)?;
+    let list = crate::message::window_items::CampItemsChild::start(
+        &seed.state.people.get(1).unwrap().inventory,
+        &table,
+    )?;
+    let facts = world.camp_item_actions(0, &flags)?;
+    let mut child = kernel_child(world, &flags, 0)?;
+    assert!(facts.can_use && child.selection.admitted());
+    child.phase = CampUsePhase::Asking;
+    child.ask.as_mut().unwrap().result = 0;
+    child.selected = selected;
+    let menu = &mut world.game_mode.menu;
+    menu.page = super::super::game_mode::CampPage::Items;
+    assert!(menu.start_items_child(list));
+    assert!(menu.start_items_action(facts));
+    menu.items_view.icons_armed = false;
+    menu.items_action.as_mut().unwrap().use_source = Some(child.selection);
+    menu.items_use = Some(child);
+    menu.items_focus = Some(CampItemsFocus::Use);
+    let mut scripts = Interpreter::new(flags, EngineRandom::from_seed(0));
+    let pad = crate::pad::Ps2PadState {
+        connected: true,
+        held: crate::pad::confirm_button(),
+        pressed: crate::pad::confirm_button(),
+        ..Default::default()
+    };
+    world.run_camp_task(&mut scripts, pad, 0, 0, 1.)?;
+    let menu = &world.game_mode.menu;
+    assert_eq!(
+        menu.items_use.as_ref().unwrap().phase,
+        CampUsePhase::AskResult
+    );
+    assert!(menu.no_exit_shortcut);
+    Ok(scripts)
+}
+
+fn complete_heal(world: &mut World, mut scripts: Interpreter) -> io::Result<()> {
+    let effects = world.special_effects.clone();
+    let sounds = world.audio_requests.len();
+    world.run_camp_task(&mut scripts, Default::default(), 0, 0, 1.)?;
+    let child = world.game_mode.menu.items_use.as_ref().unwrap();
+    assert_eq!(child.phase, CampUsePhase::EffectVisible);
+    assert_eq!(quantity(world, 0), 2);
+    for slot in child.updated_slots() {
+        let card = &child.cards[slot];
+        assert_eq!(card.feedback, FEEDBACK_HP);
+        assert_eq!(card.before_life, Some(card.admitted_life));
+        assert_eq!(card.after_life.unwrap().hp, hp(world, card.character));
+    }
+    // Let both display timers expire without a skip, then run the list work.
+    for _ in 0..55 {
+        world.run_camp_task(&mut scripts, Default::default(), 0, 0, 1.)?;
+    }
+    assert_eq!(camp_sounds(world, sounds), vec![CampSound::UseItem.id()]);
+    assert_eq!(world.special_effects, effects);
+    assert_eq!(quantity(world, 0), 1);
+    assert!(!scripts.flags.get(437));
+    let menu = &mut world.game_mode.menu;
+    assert!(menu.items_use.is_none() && menu.items_action.is_none());
+    assert_eq!(menu.items_focus, Some(CampItemsFocus::List));
+    assert!(menu.exit_shortcut());
+    Ok(())
+}
+
+#[test]
+fn herb_extract_on_jack_with_cornelias_wellness_and_power_stone() -> io::Result<()> {
+    let (mut world, flags) = kernel_world([1, 45, 0, 0, 0])?;
+    let people = &mut world.session_seed.as_mut().unwrap().state.people;
+    people.get_mut(1).unwrap().prefix_mut()[4..8].copy_from_slice(&174i32.to_le_bytes());
+    people.get_mut(45).unwrap().prefix_mut()[4..8].copy_from_slice(&155i32.to_le_bytes());
+    set_hp(&mut world, 1, 1);
+    set_hp(&mut world, 45, 155);
+    install_gear(&mut world, 45, &[234, 634])?;
+    let scripts = confirm_heal(&mut world, flags, 823, 0)?;
+    complete_heal(&mut world, scripts)?;
+    assert_eq!((hp(&world, 1), hp(&world, 45)), (91, 155));
+    Ok(())
+}
+
+#[test]
+fn herb_extract_heals_a_power_stone_wearer() -> io::Result<()> {
+    let (mut world, flags) = kernel_world([1, 7, 0, 0, 0])?;
+    install_gear(&mut world, 7, &[634])?;
+    let scripts = confirm_heal(&mut world, flags, 823, 1)?;
+    complete_heal(&mut world, scripts)?;
+    assert_eq!((hp(&world, 1), hp(&world, 7)), (89, 179));
+    Ok(())
+}
+
+#[test]
+fn moon_stone_chip_with_a_full_hp_power_stone_wearer() -> io::Result<()> {
+    let (mut world, flags) = kernel_world([1, 7, 0, 0, 0])?;
+    install_gear(&mut world, 7, &[634])?;
+    set_hp(&mut world, 7, 189);
+    let scripts = confirm_heal(&mut world, flags, 827, 0)?;
+    complete_heal(&mut world, scripts)?;
+    assert_eq!((hp(&world, 1), hp(&world, 7)), (159, 189));
+    Ok(())
+}
+
+#[test]
+fn moon_stone_chip_heals_repeated_party_entries_in_order() -> io::Result<()> {
+    let (mut world, flags) = kernel_world([1, 2, 1, 0, 0])?;
+    set_hp(&mut world, 1, 1);
+    let scripts = confirm_heal(&mut world, flags, 827, 0)?;
+    complete_heal(&mut world, scripts)?;
+    assert_eq!((hp(&world, 1), hp(&world, 2)), (141, 159));
+    Ok(())
+}
+
 #[test]
 fn all_target_recovery_writes_every_hp_at_once_and_an_outside_write_stays() -> io::Result<()> {
     let (mut world, mut flags) = kernel_world([1, 2, 0, 0, 0])?;
@@ -278,14 +427,19 @@ fn all_target_recovery_writes_every_hp_at_once_and_an_outside_write_stays() -> i
         },
     );
     let manager = world.special_effects.clone();
-    assert!(world.apply_camp_use_recovery(&mut child).is_err());
+    let mut random = EngineRandom::from_seed(0);
+    assert!(
+        world
+            .apply_camp_use_field_effect(&mut child, &mut random)
+            .is_err()
+    );
     assert_eq!((hp(&world, 1), hp(&world, 2)), (89, 89));
     assert_eq!(world.special_effects, manager);
     world.special_effects.as_mut().unwrap().owners.clear();
     let sounds = world.audio_requests.len();
     // The work step's item effect writes both lives (89 + 90 = 179), then the
     // camp's UseItem sound (94) plays. The item is still there.
-    world.apply_camp_use_recovery(&mut child)?;
+    world.apply_camp_use_field_effect(&mut child, &mut random)?;
     assert_eq!((hp(&world, 1), hp(&world, 2)), (179, 179));
     assert_eq!(camp_sounds(&world, sounds), vec![CampSound::UseItem.id()]);
     assert_eq!(child.phase, CampUsePhase::EffectVisible);
@@ -310,7 +464,7 @@ fn all_target_recovery_writes_every_hp_at_once_and_an_outside_write_stays() -> i
 fn set_item_data_removes_one_from_a_stack_that_changed_after_the_effect() -> io::Result<()> {
     let (mut world, mut flags) = kernel_world([1, 0, 0, 0, 0])?;
     let mut child = kernel_child(&world, &flags, 0)?;
-    world.apply_camp_use_recovery(&mut child)?;
+    world.apply_camp_use_field_effect(&mut child, &mut EngineRandom::from_seed(0))?;
     assert_eq!(hp(&world, 1), 179);
     // Whatever stack is there loses one item (possession (item, -1)); nothing
     // is undone and nothing warns.
@@ -334,7 +488,7 @@ fn set_item_data_returns_before_removal_and_flag_437_for_a_kept_row() -> io::Res
     let mut child = kernel_child(&world, &flags, 0)?;
     // Item byte +15 bit 0x40 clear returns before the flag loop.
     child.selection.parameter[0x15] &= !0x40;
-    world.apply_camp_use_recovery(&mut child)?;
+    world.apply_camp_use_field_effect(&mut child, &mut EngineRandom::from_seed(0))?;
     finish_use(&mut world, child, &mut flags)?;
     assert_eq!((hp(&world, 1), quantity(&world, 0)), (179, 2));
     assert!(flags.get(437));
@@ -348,7 +502,7 @@ fn set_item_data_deletes_the_whole_row_for_parameter_16_bit_10() -> io::Result<(
     let mut child = kernel_child(&world, &flags, 0)?;
     // Deletes the possession at the row index rather than setting it to -1.
     child.selection.parameter[0x16] |= 0x10;
-    world.apply_camp_use_recovery(&mut child)?;
+    world.apply_camp_use_field_effect(&mut child, &mut EngineRandom::from_seed(0))?;
     finish_use(&mut world, child, &mut flags)?;
     assert!(inventory(&mut world).search(823, 0).is_none());
     assert!(!flags.get(437));
@@ -359,7 +513,7 @@ fn set_item_data_deletes_the_whole_row_for_parameter_16_bit_10() -> io::Result<(
 fn owner_change_keeps_the_applied_effect_and_the_unremoved_item() -> io::Result<()> {
     let (mut world, flags) = kernel_world([1, 0, 0, 0, 0])?;
     let mut child = kernel_child(&world, &flags, 0)?;
-    world.apply_camp_use_recovery(&mut child)?;
+    world.apply_camp_use_field_effect(&mut child, &mut EngineRandom::from_seed(0))?;
     world.game_mode.menu.items_use = Some(child);
     world.game_mode.menu.items_focus = Some(CampItemsFocus::Use);
     world.cancel_camp_item_use_for_owner_change("test owner change")?;

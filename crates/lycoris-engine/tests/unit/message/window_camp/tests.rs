@@ -937,6 +937,60 @@ fn the_event_party_drop_ask_is_silent_on_yes() {
     assert_eq!(ask(0, WindowInput::Cancel), [2]);
 }
 
+#[test]
+fn forced_join_waits_for_a_removable_member_even_when_every_slot_is_locked() {
+    use super::super::{camp_windows::ChrInOutArm, event_party::Phase, window::WindowParam};
+    let open = |protected| {
+        let mut window = CampStyleWindow::for_window(20);
+        window.set_party_roster(&[], 1);
+        window.set_party_protection(protected);
+        window.set_session(&[1, 2, 3, 4, 5], 0);
+        window.set_parameter(Some(&WindowParam::EventChrInOut {
+            character: 9,
+            flags: [true, false, false],
+        }));
+        window.send(11);
+        for _ in 0..3 {
+            window.run(1.0, false, &mut Vec::new());
+        }
+        window
+    };
+    // The current character is locked even without a protection bit.
+    let mut window = open([false, true, true, true]);
+    assert_eq!(window.arm, Some(ChrInOutArm::Select));
+    let mut sounds = Vec::new();
+    for input in [
+        WindowInput::Cancel,
+        WindowInput::Up,
+        WindowInput::Confirm,
+        WindowInput::Down,
+        WindowInput::Confirm,
+        WindowInput::Down,
+        WindowInput::Confirm,
+        WindowInput::Down,
+        WindowInput::Confirm,
+        WindowInput::Cancel,
+    ] {
+        window.run_input(1.0, Some(input), &mut sounds);
+        assert_eq!(window.event_party.phase, Phase::Select);
+        assert_eq!(window.window_result(), CAMP_RESULT_RUNNING);
+        assert!(window.asks_choice() && !window.run_answer);
+        assert!(window.event_party.pending.is_none());
+    }
+    assert_eq!(window.selected_party, [1, 2, 3, 4]);
+    assert_eq!(window.party_extra, 5);
+
+    let mut window = open([false, true, false, true]);
+    assert_eq!(window.event_party.phase, Phase::Select);
+    window.run_input(1.0, Some(WindowInput::Cancel), &mut sounds);
+    window.run_input(1.0, Some(WindowInput::Confirm), &mut sounds);
+    assert_eq!(window.event_party.phase, Phase::Select);
+    window.run_input(1.0, Some(WindowInput::Down), &mut sounds);
+    window.run_input(1.0, Some(WindowInput::Confirm), &mut sounds);
+    assert_eq!(window.event_party.phase, Phase::Confirm);
+    assert_eq!(window.party_edit_slot, 2);
+}
+
 /// The join/leave window's select arm adds the prompt, both party parameter
 /// cards and the party arrow beside the list; the list starts on point id 2
 /// and the parameter switch follows the cursor. The select state deletes them

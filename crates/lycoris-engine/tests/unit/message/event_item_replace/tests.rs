@@ -92,6 +92,40 @@ fn protected_equipped_special_and_duplicate_stack_are_not_replaced() -> io::Resu
     Ok(())
 }
 #[test]
+fn mandatory_key_blocks_exit_even_after_the_last_legal_swap() -> io::Result<()> {
+    let mut bytes = data();
+    bytes[3 * 28 + 0x15] = 0;
+    bytes[5 * 28 + 0x15] = 1;
+    let table = ItemParameters::parse(&bytes, 6)?;
+    let mut inv = inventory();
+    inv.second[0] = ItemInfo([1, 0, 7, 0]);
+    let mut window = Replacement::new(&[(5, 1), (3, 1)], &inv, &table)?;
+    let confirm = crate::pad::confirm_button();
+    let acknowledge = |window: &mut Replacement| {
+        window.input(WindowInput::Cancel);
+        window.input(WindowInput::Confirm);
+        assert_eq!(window.caution(), Some((0.0, false)));
+        window.input_with_pads(Some(WindowInput::Confirm), (confirm, confirm));
+    };
+    // Taking the second reward does not make the remaining key optional.
+    acknowledge(&mut window);
+    assert!(!window.apply_pending(&mut inv, &table)?);
+    assert_eq!(window.phase, Phase::Incoming);
+    window.input(WindowInput::Up);
+    window.input(WindowInput::Confirm);
+    window.input(WindowInput::Confirm);
+    assert!(window.apply_pending(&mut inv, &table)?);
+    assert_eq!(inv.second[0], ItemInfo([3, 0, 1, 0]));
+    assert_eq!(window.incoming[1], (1, 7));
+    acknowledge(&mut window);
+    assert!(!window.apply_pending(&mut inv, &table)?);
+    assert_eq!(window.phase, Phase::Incoming);
+    assert!(!window.can_leave && !window.exiting);
+    assert_eq!(window.incoming[0], (5, 1));
+    Ok(())
+}
+
+#[test]
 fn owned_list_square_opens_the_present_detail_until_any_press() -> io::Result<()> {
     use crate::pad::{CROSS, SQUARE};
     let bytes = data();

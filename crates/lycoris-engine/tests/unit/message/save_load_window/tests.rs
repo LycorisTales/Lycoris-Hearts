@@ -124,6 +124,20 @@ fn load_empty_refuses_and_ready_defaults_yes() -> io::Result<()> {
     Ok(())
 }
 #[test]
+fn catalog_error_waits_for_confirm_in_both_modes() -> io::Result<()> {
+    for mode in [Mode::Save, Mode::Load] {
+        let mut window = SaveLoadWindow::new(mode, 1)?;
+        window.reading_failed("enumeration failed".into())?;
+        assert_eq!(window.input(press(PAD_CANCEL))?, None);
+        assert!(matches!(window.state(), State::Error(_)));
+        assert_eq!(window.input(press(PAD_CONFIRM))?, None);
+        assert_eq!(window.state(), &State::Reading);
+        assert!(!window.catalog_available());
+    }
+    Ok(())
+}
+
+#[test]
 fn failed_catalog_never_admits_empty_slot_saves() -> io::Result<()> {
     let mut w = SaveLoadWindow::new(Mode::Save, 1)?;
     w.reading_failed("enumeration failed".into())?;
