@@ -23,6 +23,8 @@ fn key() -> PipelineKey {
         textured: true,
         destination_alpha: false,
         hardware_alpha: false,
+        depth_always: false,
+        alpha_masked: false,
     }
 }
 

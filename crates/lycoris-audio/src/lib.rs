@@ -8,6 +8,7 @@ pub mod clock;
 pub mod device;
 mod embedded;
 pub mod haptic_tap;
+pub mod kh2_sounds;
 pub mod mixer;
 pub mod movie_pcm;
 pub mod native_sound;

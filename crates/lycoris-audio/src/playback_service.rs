@@ -96,6 +96,10 @@ pub struct TickAudioRequests {
     pub pause: InGameAudioPause,
     pub bgm_dispatch: BgmDispatch,
     pub requests: Vec<TickAudioRequest>,
+    /// Mod sound clips this Run requested (feature `kh2-combo`).
+    pub kh2_sounds: Vec<lycoris_engine::world::audio::Kh2Sound>,
+    /// Motion owners' voice slots this Run.
+    pub kh2_voices: Vec<lycoris_engine::world::audio::Kh2Voices>,
 }
 
 impl TickAudioRequests {
@@ -108,6 +112,8 @@ impl TickAudioRequests {
             pause: InGameAudioPause::default(),
             bgm_dispatch: BgmDispatch::LegacyRequests,
             requests: Vec::new(),
+            kh2_sounds: Vec::new(),
+            kh2_voices: Vec::new(),
         }
     }
 }
@@ -362,6 +368,8 @@ pub fn session_batch(publication: &EngineAudioPublication) -> TickAudioRequests 
         pause: publication.pause,
         bgm_dispatch: publication.bgm_dispatch.clone(),
         requests,
+        kh2_sounds: publication.state.kh2_sounds.clone(),
+        kh2_voices: publication.state.kh2_voices.clone(),
     }
 }
 
@@ -3846,6 +3854,7 @@ where
                     }
                 }
                 submit_batch_state(&mut timeline, &mut last_tick_state, &batch);
+                timeline.submit_kh2_sounds(batch.tick, &batch.kh2_sounds, &batch.kh2_voices);
                 if !silent_lane_noted
                     && !batch.requests.is_empty()
                     && !timeline.native_bgm_delivery()

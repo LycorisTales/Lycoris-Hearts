@@ -104,3 +104,32 @@ fn individual_sale_deletes_selected_slot_and_caps_money() -> io::Result<()> {
     assert_eq!(person.inventory.normal_count(), 2);
     Ok(())
 }
+
+#[test]
+fn expanded_inventory_caps_slots_and_stacks_independently() -> io::Result<()> {
+    let mut bytes = parameters();
+    bytes[28 + 0x16] |= 0x10;
+    bytes[56 + 0x16] |= 0x10;
+    bytes[56 + 0x15] |= 1;
+    let table = ItemParameters::parse(&bytes, 4)?;
+    let mut person = PersonalData::cleared();
+    assert_eq!(purchase_maximum(&table, &person, 2, 0)?, 20);
+    assert_eq!(person.inventory.set_possession_item(&table, 2, 21)?, -1);
+    assert_eq!(person.inventory.special_count(), 20);
+    assert!(!can_receive(&table, &person, 2)?);
+    assert_eq!(person.inventory.set_possession_item(&table, 1, 199)?, 0);
+    assert_eq!(purchase_maximum(&table, &person, 1, 0)?, 1);
+    assert_eq!(person.inventory.set_possession_item(&table, 3, 98)?, 0);
+    assert_eq!(person.inventory.normal_count(), 200);
+    assert_eq!(person.inventory.entries().count(), 220);
+    assert!(!can_receive(&table, &person, 1)?);
+    assert_eq!(purchase_maximum(&table, &person, 1, 0)?, 0);
+    assert_eq!(purchase_maximum(&table, &person, 3, 0)?, 1);
+    assert_eq!(person.inventory.set_possession_item(&table, 3, 2)?, -1);
+    assert_eq!(person.inventory.get(219).unwrap().quantity(), 99);
+    assert!(!can_receive(&table, &person, 3)?);
+    assert!(person.inventory.delete_possession_item(20));
+    assert_eq!(person.inventory.get(218).unwrap().item(), 3);
+    assert_eq!(person.inventory.set_possession_item(&table, 1, 2)?, -1);
+    Ok(())
+}

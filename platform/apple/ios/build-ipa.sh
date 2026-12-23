@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build an unsigned "Lycoris Tales.ipa" for iPhone and iPad (iOS 16+). Feather
+# Build an unsigned "Lycoris Hearts.ipa" for iPhone and iPad (iOS 16+). Feather
 # signs it with your certificate and installs it; nothing here signs.
 #
 #   bash platform/apple/ios/build-ipa.sh
@@ -23,12 +23,12 @@ fi
 cd "$repo"
 rustup target add aarch64-apple-ios > /dev/null
 export IPHONEOS_DEPLOYMENT_TARGET=16.0
-cargo build --release --locked --target aarch64-apple-ios -p lycoris-app --bin LycorisTales
+cargo build --release --locked --target aarch64-apple-ios -p lycoris-app --bin LycorisHearts
 
 work="$(mktemp -d)"
-app="$work/Payload/Lycoris Tales.app"
+app="$work/Payload/Lycoris Hearts.app"
 mkdir -p "$app"
-cp "$CARGO_TARGET_DIR/aarch64-apple-ios/release/LycorisTales" "$app/"
+cp "$CARGO_TARGET_DIR/aarch64-apple-ios/release/LycorisHearts" "$app/"
 version="$(bundle_version)"
 sed "s/@VERSION@/$version/g" platform/apple/ios/Info.plist > "$app/Info.plist"
 cp platform/apple/ios/icons/*.png "$app/"
@@ -62,10 +62,10 @@ plutil -convert binary1 "$app/Info.plist"
 
 out="$CARGO_TARGET_DIR/ipa"
 mkdir -p "$out"
-rm -f "$out/Lycoris Tales.ipa"
-(cd "$work" && zip -qry "$out/Lycoris Tales.ipa" Payload)
+rm -f "$out/Lycoris Hearts.ipa"
+(cd "$work" && zip -qry "$out/Lycoris Hearts.ipa" Payload)
 rm -rf "$work"
-echo "Built: $out/Lycoris Tales.ipa"
-if mkdir -p "$repo/artifacts/apple" 2> /dev/null && cp "$out/Lycoris Tales.ipa" "$repo/artifacts/apple/"; then
+echo "Built: $out/Lycoris Hearts.ipa"
+if mkdir -p "$repo/artifacts/apple" 2> /dev/null && cp "$out/Lycoris Hearts.ipa" "$repo/artifacts/apple/"; then
   echo "Copied to $repo/artifacts/apple"
 fi

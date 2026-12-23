@@ -67,6 +67,7 @@ pub mod history;
 mod immutable_digest;
 pub mod interpreter;
 pub mod inventory;
+pub mod keyblade_save;
 pub mod lens_flare;
 pub mod libm_trig;
 pub mod life_controller;

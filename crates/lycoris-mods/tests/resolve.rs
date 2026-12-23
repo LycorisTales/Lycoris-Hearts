@@ -487,3 +487,36 @@ fn settings_and_sources_count_in_the_content_hash() -> TestResult {
     assert_ne!(changed.fingerprint, again.fingerprint);
     Ok(())
 }
+
+#[test]
+fn an_added_equipment_model_is_an_add_of_a_new_number() -> TestResult {
+    use lycoris_mods::resolve::{Change, ModTarget};
+    let dir = TempDir::new("resolve-equipment")?;
+    dir.write(
+        "a/mod.toml",
+        b"id = \"a\"\nname = \"a\"\nversion = \"1\"\n\n\
+          [[add]]\ntarget = \"equipment:3187\"\nfile = \"key.kod\"\n\n\
+          [[add]]\ntarget = \"equipment:3186\"\nfile = \"key.kod\"\n\n\
+          [[replace]]\ntarget = \"equipment:3188\"\nfile = \"key.kod\"\n",
+    )?;
+    dir.write("a/key.kod", b"Kods")?;
+    let r = resolve(discover(dir.path()), &BTreeSet::new());
+    assert_eq!(r.operations.len(), 1, "{:?}", r.operations);
+    assert!(
+        r.operations[0].what == ModTarget::Equipment(3187)
+            && matches!(r.operations[0].change, Change::Add(_))
+    );
+    // The disc's own band is not added to, and a model is not replaced.
+    let reasons: Vec<&str> = r.skipped.iter().map(|s| s.reason.as_str()).collect();
+    assert!(
+        reasons
+            .iter()
+            .any(|r| r.contains("not an added equipment number")),
+        "{reasons:?}"
+    );
+    assert!(
+        reasons.iter().any(|r| r.contains("is an [[add]]")),
+        "{reasons:?}"
+    );
+    Ok(())
+}

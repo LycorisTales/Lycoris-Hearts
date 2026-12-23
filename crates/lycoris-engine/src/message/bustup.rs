@@ -134,20 +134,23 @@ pub const POSITION_NODE: &[u8] = b"Bip01";
 
 pub const CLONE_ID: u32 = 0x4000_00F0;
 
+/// The framed portrait's clip box; slot 1's is the same box mirrored to the
+/// screen's right.
 #[must_use]
-pub fn clone_scissor(variant: u8) -> Option<[i32; 4]> {
+pub fn clone_scissor(variant: u8, slot: u8) -> Option<[i32; 4]> {
     if variant & 0x80 == 0 {
         return None;
     }
     let (width, height) = DISPLAY_BUFFER;
     let fx = f32::from(width) / 640.0;
     let fy = f32::from(height) / 480.0;
-    Some([
-        (16.0 * fx) as i32,
-        (292.0 * fy) as i32,
-        (194.0 * fx) as i32,
-        (466.0 * fy) as i32,
-    ])
+    let [x0, x1] = [(16.0 * fx) as i32, (194.0 * fx) as i32];
+    let [x0, x1] = if slot & 1 == 1 {
+        [i32::from(width) - x1, i32::from(width) - x0]
+    } else {
+        [x0, x1]
+    };
+    Some([x0, (292.0 * fy) as i32, x1, (466.0 * fy) as i32])
 }
 
 pub const PLAYER_CHARACTER: u16 = 9900;

@@ -149,6 +149,13 @@ pub struct TailTexture {
     pub csa: u16,
     pub width: u32,
     pub height: u32,
+    /// `bytes` are `width * height` GS-scale RGBA texels (alpha 0x80 opaque)
+    /// rather than a FIS package.
+    #[serde(default)]
+    pub raw_rgba: bool,
+    /// Coordinates outside the texture clamp to its edge instead of wrapping.
+    #[serde(default)]
+    pub clamp: bool,
 }
 impl TailTexture {
     pub fn retained_bytes(&self) -> usize {
@@ -266,10 +273,28 @@ pub struct TailDraw {
     pub forced_transparent: bool,
     pub alpha: f32,
     pub sphere: [f32; 4],
+    /// The depth test always passes: the strip shows through scenery.
+    #[serde(default)]
+    pub depth_always: bool,
+    /// Writes depth even in a transparent mode.
+    #[serde(default)]
+    pub depth_write: bool,
+    /// Keeps the frame's alpha byte: only colour is written.
+    #[serde(default)]
+    pub alpha_masked: bool,
+    /// Per vertex, the world point whose place on screen the vertex samples
+    /// the frame on display at. Empty unless the strip's texture is that frame.
+    #[serde(default)]
+    pub samples: Vec<[f32; 3]>,
+    /// The samples read the frame being drawn, as it stands before the
+    /// screen-texture objects, instead of the frame on display.
+    #[serde(default)]
+    pub drawing_frame: bool,
 }
 impl TailDraw {
     pub fn retained_bytes(&self) -> usize {
         self.vertices.capacity() * std::mem::size_of::<TailVertex>()
+            + self.samples.capacity() * std::mem::size_of::<[f32; 3]>()
             + self
                 .texture
                 .as_ref()
@@ -288,10 +313,26 @@ impl TailDraw {
         for value in self.sphere {
             fold(value.to_bits());
         }
+        if self.depth_always || self.depth_write || self.alpha_masked {
+            fold(
+                u32::from(self.depth_always)
+                    | u32::from(self.depth_write) << 1
+                    | u32::from(self.alpha_masked) << 2,
+            );
+        }
         fold_texture(self.texture.as_deref(), fold);
         fold(self.vertices.len() as u32);
         for vertex in &self.vertices {
             fold_vertex(*vertex, fold);
+        }
+        if !self.samples.is_empty() {
+            fold(self.samples.len() as u32);
+            for value in self.samples.iter().flatten() {
+                fold(value.to_bits());
+            }
+            if self.drawing_frame {
+                fold(1);
+            }
         }
     }
 }
@@ -654,6 +695,11 @@ impl TailEffect {
                 self.root[2],
                 f32::from(self.parameters.width) * 100.0,
             ],
+            depth_always: false,
+            depth_write: false,
+            alpha_masked: false,
+            samples: Vec::new(),
+            drawing_frame: false,
         })
     }
     fn retained_bytes(&self) -> usize {

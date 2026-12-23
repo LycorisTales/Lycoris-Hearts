@@ -22,7 +22,7 @@ impl EquipmentRunOwner<ActorId> for EquipmentRunContext<'_> {
         })?;
         // The load check's mask is always truncated to 0x3FF. Equipment
         // numbers 3001..3186 never reach the person-child lookup (number < 305).
-        if !(3001..3187).contains(&actor.number) {
+        if !crate::equipment_element::is_equipment_model(actor.number) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "equipment Run loading query outside the traced equipment number band",
@@ -93,6 +93,14 @@ impl EquipmentRunOwner<ActorId> for EquipmentRunContext<'_> {
         }
         let mut name = [0u8; 16];
         name[..9].copy_from_slice(bone);
+        // A Keyblade hangs on its base class's weapon node.
+        if name.starts_with(b"Weapon")
+            && let Some(keyblades) = self.world.kh2_keyblades()
+            && keyblades.class < 10
+            && name[6] == b'0' + keyblades.class
+        {
+            name[6] = b'0' + keyblades.base_class.min(9);
+        }
         let node = match self
             .world
             .attachment_parent_matrix(self.assets, *parent, &name)?

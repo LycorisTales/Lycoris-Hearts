@@ -129,7 +129,7 @@ impl<T> EquipmentElement<T> {
         let Some(slot) = self.models.get_mut(index as usize) else {
             return Ok(());
         };
-        if slot.number != 0 || !(3001..3187).contains(&number) {
+        if slot.number != 0 || !is_equipment_model(number) {
             return Ok(());
         }
         slot.number = number as u16;
@@ -161,6 +161,12 @@ impl<T> EquipmentElement<T> {
         }
         Ok(())
     }
+}
+
+/// The disc's equipment band (3001 to 3186) and the models a mod adds past it.
+pub fn is_equipment_model(number: u32) -> bool {
+    (3001..3187).contains(&number)
+        || lycoris_formats::datacenter::added_equipment_disk(number).is_some()
 }
 
 pub trait EquipmentRunOwner<T> {
@@ -213,7 +219,7 @@ impl<T: Clone + PartialEq> EquipmentElement<T> {
             if owner.is_loading(&child, 0xffff)? != 0 {
                 continue;
             }
-            if (3001..3187).contains(&self.models[index].number) {
+            if is_equipment_model(u32::from(self.models[index].number)) {
                 let mut bone = match self.category {
                     1 => *b"Weapon01\0",
                     2 => *b"Shield01\0",

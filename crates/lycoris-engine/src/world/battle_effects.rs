@@ -96,6 +96,110 @@ mod status_reference_tests {
         world
     }
     #[test]
+    fn ether_lands_on_jack_during_an_item_motion_but_ignores_other_targets() -> io::Result<()> {
+        use crate::combat::{kh2_ether::EFFECT_ID, kh2_magic::Mp};
+        let mut world = world();
+        world.battle.character_mut(id(3)).unwrap().team = 1;
+        world.battle.character_mut(id(1)).unwrap().action.item_state = 3;
+        let mp = Mp {
+            mp: 15,
+            ..Mp::full(100)
+        };
+        world.session_seed.as_mut().unwrap().state.kh2_mp = Some(mp);
+        let mut revisions = world.battle_stage_effect_revisions()?;
+        let tables = world.battle.tables.clone().unwrap();
+        let table = ItemParameters::parse(&tables.item_parameters, 1024)?;
+        let frame = EffectFrame {
+            in_battle: true,
+            battle_running: true,
+            ..world.battle_effect_frame(false)
+        };
+        let mut host = BattleHitEffectHost {
+            manager: &mut world.battle.effects,
+            parameters: &mut world.battle.parameters,
+            acquisition: &mut world.battle.acquisition,
+            progression: &mut world.battle.progression,
+            revision_stage: &mut revisions,
+            seed: &mut world.session_seed,
+            frame,
+            battle_lookup_ready: true,
+            personal_effects_owned: false,
+            hero: 1,
+            item_table: &table,
+            item_boost: None,
+            charge_per_mp: Some(12.0),
+        };
+        let mut random = EngineRandom::from_seed(23);
+        for (victim, expected) in [(id(2), 15), (id(3), 15), (id(1), 100)] {
+            host.execute(
+                HitEffectRequest {
+                    effect: ApcAddEffect {
+                        id: u32::from(EFFECT_ID),
+                        value: 100,
+                    },
+                    attacker: id(2),
+                    victim,
+                    owner: Some(id(1)),
+                    damage: 0,
+                    aux: 0,
+                    result_flags: 0,
+                },
+                &mut world.battle.characters,
+                &mut random,
+            )?;
+            assert_eq!(
+                host.seed.as_ref().unwrap().state.kh2_mp.unwrap().mp,
+                expected
+            );
+            assert!(world.battle.characters.iter().all(|actor| actor.hp == 100));
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires FINALMIX_ISO"]
+    fn ether_compiles_the_herb_extract_shot_with_only_its_effect_changed() -> io::Result<()> {
+        use crate::combat::kh2_ether::{EFFECT_ID, Ether};
+        use lycoris_assets::combat_data::PreparedCombatData;
+        use lycoris_formats::source::{DEFAULT_READ_LIMIT, open_base_source};
+        let path = std::path::PathBuf::from(std::env::var_os("FINALMIX_ISO").unwrap());
+        let source = open_base_source(&path, DEFAULT_READ_LIMIT)?;
+        let data = PreparedCombatData::load(source.as_ref(), GameBuild::Usa, Default::default())?;
+        let mut items = data.item_parameters().to_vec();
+        items.copy_within(823 * 28..824 * 28, 974 * 28);
+        items[974 * 28 + 6..974 * 28 + 8].copy_from_slice(&EFFECT_ID.to_le_bytes());
+        items[974 * 28 + 8..974 * 28 + 12].copy_from_slice(&100u32.to_le_bytes());
+        let tables = BattleSourceTables {
+            item_attacks: data.item_attacks(),
+            item_parameters: items.into(),
+            ..Default::default()
+        };
+        let shots = compile_battle_sets(
+            &tables,
+            true,
+            Some(Ether {
+                item: 974,
+                template: 823,
+            }),
+        )?;
+        let mut expected = shots[&823].clone();
+        let mut changed = 0;
+        for attack in &mut expected {
+            if let Some(effect) = attack.add_effects.first_mut() {
+                assert_eq!(effect.id, 0x9016);
+                *effect = ApcAddEffect {
+                    id: u32::from(EFFECT_ID),
+                    value: 100,
+                };
+                changed += 1;
+            }
+        }
+        assert!(changed > 0);
+        assert_eq!(shots[&974], expected);
+        Ok(())
+    }
+
+    #[test]
     fn item_number_parameter_reads_active_action_with_task_search_and_store_gates() {
         use crate::{combat::action::ItemUse, interpreter::ScriptHost};
 
@@ -2894,6 +2998,11 @@ fn fold_effect_command(command: &EffectCommand, fold: &mut impl FnMut(u32)) {
             fold_actor(*actor, fold);
             fold(amount.to_bits());
         }
+        C::Kh2Mp { actor, share } => {
+            fold(28);
+            fold_actor(*actor, fold);
+            fold(*share);
+        }
         C::SetAilment {
             actor,
             ailment,
@@ -3128,6 +3237,11 @@ pub(super) struct BattleHitEffectHost<'a> {
     pub hero: u32,
     pub item_table: &'a ItemParameters<'a>,
     pub revision_stage: &'a mut EffectRevisionStage,
+    /// Mod feature `kh2-combo`: Jack and the percentage his healing items
+    /// restore (Item Boost).
+    pub item_boost: Option<(ActorId, u32)>,
+    /// MP Charge units restored per MP, independent of the current motion.
+    pub charge_per_mp: Option<f32>,
 }
 
 impl BattleHitEffectHost<'_> {
@@ -3455,6 +3569,24 @@ impl BattleHitEffectHost<'_> {
                         });
                     Some(EffectCommand::SpoilHp { actor, amount })
                 }
+                EffectCommand::Kh2Mp { actor, share } => {
+                    // The item can land on any normal target. Only the party's
+                    // Jack owns MP, including while the item motion owns control.
+                    if let Some(charge_per_mp) = self.charge_per_mp
+                        && self
+                            .parameters
+                            .get(&actor)
+                            .and_then(|p| p.persistent_person)
+                            == Some(crate::combat::kh2_ether::JACK as u16)
+                        && find_character(characters, actor)?.team == 0
+                        && let Some(seed) = self.seed.as_mut()
+                        && let Some(mp) = seed.state.kh2_mp
+                    {
+                        seed.state.kh2_mp =
+                            Some(crate::combat::kh2_ether::apply(mp, share, charge_per_mp));
+                    }
+                    None
+                }
                 EffectCommand::AddVolty { actor, amount } => {
                     // The base parameter plugin (0x400) has no status
                     // parameter and adds no Volty. Standard/Shot retain one below.
@@ -3721,9 +3853,21 @@ impl HitEffects for BattleHitEffectHost<'_> {
         } else {
             owner.as_ref()
         };
-        let output =
+        let mut output =
             self.manager
                 .execute(effect, &target, probability_owner, self.frame, random)?;
+        if let Some((jack, percent)) = self.item_boost
+            && request.attacker == jack
+            && effect.id >> 12 == 9
+        {
+            boost_item_cure(
+                &mut output,
+                effect.id & 0xfff,
+                effect.value,
+                &target,
+                percent,
+            );
+        }
         let flags = self.apply(output, characters, Some(random))?;
         Ok(u32::from(flags[0]) | (u32::from(flags[1]) << 8))
     }
@@ -4401,6 +4545,7 @@ impl World {
             };
             let value = value as i32;
             let bytes = person.prefix_mut();
+            let before = word(bytes, 0);
             if code == 0 {
                 let maximum = hp_max(bytes);
                 let hp = if maximum < value {
@@ -4424,6 +4569,11 @@ impl World {
             }
             self.stats.character_parameter_writes =
                 self.stats.character_parameter_writes.saturating_add(1);
+            // Mod feature `kh2-combo`: a script healing Jack (a bed, an inn,
+            // the story) brings his MP back with his HP.
+            if code == 0 && number == crate::combat::kh2_ether::JACK {
+                self.kh2_mp_follow_hp(before);
+            }
             Ok(0)
         }
     }
@@ -5331,7 +5481,7 @@ impl World {
                 })
                 .collect()
         } else {
-            crate::inventory::PersonalInventory::from_personal_bytes(&parameter.life)?
+            crate::inventory::PersonalInventory::from_battle_bytes(&parameter.life)?
                 .entries()
                 .map(|entry| DropSlot {
                     item: entry.item(),
@@ -5356,10 +5506,10 @@ impl World {
                 0
             },
             experience: if standard {
-                u32::from(u16::from_le_bytes([
+                self.kh2_experience(u32::from(u16::from_le_bytes([
                     parameter.life[0x2a],
                     parameter.life[0x2b],
-                ]))
+                ])))
             } else {
                 0
             },
@@ -5384,9 +5534,14 @@ impl World {
         };
         let tables = self.battle_effect_tables()?;
         let table = ItemParameters::parse(&tables.item_parameters, 1024)?;
-        self.battle
+        let kh2 = self.kh2_reward_revisions(&table);
+        self.battle.acquisition.add_revision(kh2);
+        let collected = self
+            .battle
             .acquisition
-            .character_deleted(&deleted, &table, random)
+            .character_deleted(&deleted, &table, random);
+        self.battle.acquisition.add_revision(negated(kh2));
+        collected
     }
     fn battle_apply_reward_updates(
         &mut self,
@@ -5655,10 +5810,14 @@ impl World {
                     .as_ref()
                     .is_some_and(|runtime| runtime.setup().settings.flags & 2 != 0),
             };
+            let kh2 = self.kh2_reward_revisions(&table);
+            self.battle.acquisition.add_revision(kh2);
             let output = self
                 .battle
                 .acquisition
-                .liquidate(&input, &mut interpreter.random)?;
+                .liquidate(&input, &mut interpreter.random);
+            self.battle.acquisition.add_revision(negated(kh2));
+            let output = output?;
             let complete = output.complete;
             let mut random = interpreter.random.clone();
             self.battle_apply_reward_updates(assets, Some(interpreter), output, &mut random)?;
@@ -5716,6 +5875,7 @@ impl World {
 pub(super) fn compile_battle_sets(
     tables: &BattleSourceTables,
     item: bool,
+    ether: Option<crate::combat::kh2_ether::Ether>,
 ) -> io::Result<BTreeMap<u16, Vec<RuntimeAttack>>> {
     use lycoris_formats::{
         apc::ApcLimits,
@@ -5737,23 +5897,21 @@ pub(super) fn compile_battle_sets(
     )?;
     let table = ItemParameters::parse(&tables.item_parameters, 1024)?;
     let mut compiled = BTreeMap::new();
-    for set in file.sets() {
+    // Compile Ether from the original Herb Extract set, exactly as if it
+    // had its own entry on disc. Only the item table supplies the effect.
+    let extra = ether.and_then(|e| file.set(e.template).map(|set| (e.item, set)));
+    for (number, set) in file.sets().iter().map(|set| (set.id, set)).chain(extra) {
         let mut parameters = Vec::new();
         for parameter in set.parameters() {
             let mut parameter = parameter.clone();
             if item && parameter.add_effects[0].id != 0 {
-                let record = table.record(u32::from(set.id))?;
-                let effect = u32::from(u16::from_le_bytes([record.bytes()[6], record.bytes()[7]]));
+                let record = table.record(u32::from(number))?;
+                let effect = u32::from(record.special_effect());
                 parameter.add_effects.fill(ApcAddEffect { id: 0, value: 0 });
                 if effect & 0xfff != 0 {
                     parameter.add_effects[0] = ApcAddEffect {
                         id: effect,
-                        value: u32::from_le_bytes([
-                            record.bytes()[8],
-                            record.bytes()[9],
-                            record.bytes()[10],
-                            record.bytes()[11],
-                        ]),
+                        value: record.effect_parameter(),
                     };
                 }
             }
@@ -5763,7 +5921,7 @@ pub(super) fn compile_battle_sets(
                 if item { 0 } else { 0xb },
             )?);
         }
-        compiled.insert(set.id, parameters);
+        compiled.insert(number, parameters);
     }
     Ok(compiled)
 }
@@ -6282,13 +6440,14 @@ impl World {
             }
             E::MakeItemAttackParameters => {
                 let tables = self.battle_effect_tables()?;
-                self.battle.progression.item_attacks = compile_battle_sets(tables.as_ref(), true)?;
+                self.battle.progression.item_attacks =
+                    compile_battle_sets(tables.as_ref(), true, self.kh2_ether())?;
                 BattleReply::Done
             }
             E::MakeTacticsAttackParameters => {
                 let tables = self.battle_effect_tables()?;
                 self.battle.progression.tactics_attacks =
-                    compile_battle_sets(tables.as_ref(), false)?;
+                    compile_battle_sets(tables.as_ref(), false, None)?;
                 BattleReply::Done
             }
             E::LiquidateAcquisition { result } => {
@@ -6588,6 +6747,7 @@ impl World {
             .special_effects
             .as_ref()
             .is_some_and(|manager| manager.equipment_owned);
+        let charge_per_mp = self.kh2_magic_data().map(|magic| magic.charge_per_mp);
         let mut host = BattleHitEffectHost {
             manager: &mut self.battle.effects,
             parameters: &mut self.battle.parameters,
@@ -6600,6 +6760,8 @@ impl World {
             hero,
             item_table: &table,
             revision_stage: &mut revision_stage,
+            item_boost: None,
+            charge_per_mp,
         };
         let flags = host.apply(output, &mut self.battle.characters, random)?;
         self.battle_commit_effect_revisions(&revision_stage)?;
@@ -6966,7 +7128,7 @@ impl World {
                 .collect::<Vec<_>>()
         } else {
             let inventory =
-                crate::inventory::PersonalInventory::from_personal_bytes(&parameter.life)?;
+                crate::inventory::PersonalInventory::from_battle_bytes(&parameter.life)?;
             inventory
                 .entries()
                 .map(|e| DropSlot {
@@ -7690,5 +7852,44 @@ impl World {
         }
         self.executed();
         Ok(true)
+    }
+}
+
+/// The revision that takes `delta` back off.
+fn negated(
+    delta: crate::combat::effects::RewardRevisions,
+) -> crate::combat::effects::RewardRevisions {
+    crate::combat::effects::RewardRevisions {
+        money: delta.money.wrapping_neg(),
+        item: delta.item.wrapping_neg(),
+        experience: delta.experience.wrapping_neg(),
+    }
+}
+
+/// Item Boost: a healing item's cure at `percent` of its amount, rounded
+/// up; a cure by share of maximum HP scales the share.
+fn boost_item_cure(
+    output: &mut crate::combat::effects::EffectOutput,
+    effect: u32,
+    value: u32,
+    target: &crate::combat::effects::EffectSubject,
+    percent: u32,
+) {
+    for command in &mut output.commands {
+        if let EffectCommand::Kh2Mp { share, .. } = command {
+            *share = share.saturating_mul(percent) / 100;
+            continue;
+        }
+        if let EffectCommand::CureHp { amount, .. } = command {
+            let boosted = match effect {
+                0x16 => (i64::from(*amount) * i64::from(percent) + 99) / 100,
+                0x17 | 0x5c => {
+                    (i64::from(target.hp_max) * i64::from(value) * i64::from(percent) + 9999)
+                        / 10000
+                }
+                _ => continue,
+            };
+            *amount = boosted.clamp(0, i64::from(i32::MAX)) as i32;
+        }
     }
 }

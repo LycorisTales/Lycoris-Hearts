@@ -94,7 +94,8 @@ struct Args {
     /// Verification-only initial field clock, HH:MM (natural transition still runs).
     #[arg(long, value_parser = parse_field_clock, requires = "smoke_field")]
     smoke_field_clock: Option<u16>,
-    /// Verification-only pad samples: tick:mask[:left-x:left-y], raw pad bytes.
+    /// Verification-only pad samples: tick:mask[:left-x:left-y[:right-x:right-y]],
+    /// raw pad bytes.
     #[arg(long, value_delimiter = ',', value_parser = parse_field_pad, requires = "game_path")]
     field_pad: Vec<(u64, u16, [u8; 4])>,
     /// Verification transitions in executed title ticks, with explicit releases.
@@ -197,10 +198,18 @@ struct Args {
     /// Enable the development Select debug menu and its processing-status overlay.
     #[arg(long)]
     debug_menu: bool,
+    /// Debug launches: Jack casts a KH2 spell, tick:spell:level (spell 0-5,
+    /// level 1-3), once a cast can start from that game tick.
+    #[arg(long, hide = true, value_delimiter = ',', value_parser = parse_kh2_cast, requires = "debug_menu")]
+    kh2_cast: Vec<(u64, u8, u8)>,
+    /// Debug launches: Jack's limit, tick:start or tick:command (a command
+    /// its prompt offers), each once it is taken from that game tick.
+    #[arg(long, hide = true, value_delimiter = ',', value_parser = parse_kh2_limit, requires = "debug_menu")]
+    kh2_limit: Vec<(u64, u16)>,
     /// Keep the Data Feed on for this launch whatever the setting says.
     #[arg(long, hide = true)]
     data_feed: bool,
-    /// Ignore the mods folder for this launch (the disc as released).
+    /// Ignore optional mods for this launch. Lycoris Hearts is always required.
     #[arg(long)]
     no_mods: bool,
     /// Verification: keep the mods folder on in a launch that would switch it
@@ -210,11 +219,11 @@ struct Args {
 }
 
 impl Args {
-    /// Whether this launch loads mods. Off for `--no-mods` and for every
+    /// Whether this launch loads optional mods. Off for `--no-mods` and for every
     /// verification, capture or scripted run (smoke runs, captures, scripted
     /// pad and settings input, state saves and loads, game-slot saves and
-    /// playtest marks), so golden hashes and accuracy checks see the disc as
-    /// released. Mods stay on for ordinary launches and for `--playtest`,
+    /// playtest marks), so optional changes stay out of captures.
+    /// Optional mods stay on for ordinary launches and for `--playtest`,
     /// `--continue-slot`, `--debug-menu`, `--game-path`, `--window-size` and
     /// the display, save-folder and preload options, and for any launch with
     /// `--with-mods` (checking a state the user saved with mods).
@@ -289,10 +298,39 @@ fn parse_field_clock(value: &str) -> Result<u16, String> {
     Ok(hour * 60 + minute)
 }
 
+fn parse_kh2_cast(value: &str) -> Result<(u64, u8, u8), String> {
+    let parts: Vec<_> = value.split(':').collect();
+    let [tick, spell, level] = parts.as_slice() else {
+        return Err("expected tick:spell:level".into());
+    };
+    let tick = tick.parse().map_err(|_| "invalid cast tick")?;
+    let spell: u8 = spell.parse().map_err(|_| "invalid spell")?;
+    let level: u8 = level.parse().map_err(|_| "invalid spell level")?;
+    if spell > 5 || !(1..=3).contains(&level) {
+        return Err("spell 0-5 and level 1-3".into());
+    }
+    Ok((tick, spell, level))
+}
+
+fn parse_kh2_limit(value: &str) -> Result<(u64, u16), String> {
+    let Some((tick, command)) = value.split_once(':') else {
+        return Err("expected tick:start or tick:command".into());
+    };
+    let tick = tick.parse().map_err(|_| "invalid limit tick")?;
+    let command = match command {
+        "start" => 0,
+        command => match command.parse::<u16>() {
+            Ok(command) if command > 0 => command,
+            _ => return Err("invalid limit command".into()),
+        },
+    };
+    Ok((tick, command))
+}
+
 fn parse_field_pad(value: &str) -> Result<(u64, u16, [u8; 4]), String> {
     let parts: Vec<_> = value.split(':').collect();
-    if !matches!(parts.len(), 2 | 4) {
-        return Err("expected tick:mask[:left-x:left-y]".into());
+    if !matches!(parts.len(), 2 | 4 | 6) {
+        return Err("expected tick:mask[:left-x:left-y[:right-x:right-y]]".into());
     }
     let tick = parts[0].parse().map_err(|_| "invalid pad tick")?;
     let mask = if let Some(hex) = parts[1].strip_prefix("0x") {
@@ -302,9 +340,13 @@ fn parse_field_pad(value: &str) -> Result<(u64, u16, [u8; 4]), String> {
     }
     .map_err(|_| "invalid PS2 button mask")?;
     let mut sticks = [128; 4];
-    if parts.len() == 4 {
+    if parts.len() >= 4 {
         sticks[0] = parts[2].parse().map_err(|_| "invalid left stick X byte")?;
         sticks[1] = parts[3].parse().map_err(|_| "invalid left stick Y byte")?;
+    }
+    if parts.len() == 6 {
+        sticks[2] = parts[4].parse().map_err(|_| "invalid right stick X byte")?;
+        sticks[3] = parts[5].parse().map_err(|_| "invalid right stick Y byte")?;
     }
     Ok((tick, mask, sticks))
 }
@@ -943,6 +985,7 @@ struct Game {
     persist_boot_source: bool,
     /// Load the mods folder at game load (see `Args::mods_allowed`).
     mods_enabled: bool,
+    required_mod_wait: Option<crate::mods_page::InstallWait>,
     /// A mods warning (a save slot's mods not active now) and when it hides.
     mods_notice: Option<(String, Instant)>,
     present_pacer: crate::frame_pacing::AudioPresentPacer,
@@ -1300,6 +1343,7 @@ impl Game {
             editor_repeat: Default::default(),
             persist_boot_source: args.smoke_frames.is_none() && args.smoke_cycles.is_none(),
             mods_enabled,
+            required_mod_wait: None,
             mods_notice: None,
             present_pacer: crate::frame_pacing::AudioPresentPacer::default(),
             picture_skip: crate::frame_pacing::PictureSkip::default(),
@@ -1554,6 +1598,45 @@ impl Game {
         // when the surface must be retried after a timeout or reconfiguration.
         self.pending_source_setup = Some((path, self.frames));
     }
+
+    /// The disc has passed identification, but boot must wait for the pack.
+    /// Use the disc's settings artwork until the mod layer can be installed.
+    fn wait_for_required_mod(&mut self, path: PathBuf) {
+        let failed = crate::mods_page::refresh().has_required_zip;
+        if let Err(error) = self.native_settings.set_source(Some(&path)) {
+            eprintln!("mods: settings artwork unavailable: {error}");
+        }
+        self.pending_source_setup = Some((path, self.frames));
+        self.required_mod_wait = Some(crate::mods_page::InstallWait::new(failed));
+        if let Some(service) = &self.settings_service {
+            self.settings_session =
+                Some(service.begin_session(crate::settings_service::SettingsCaller::Application));
+        }
+        self.native_settings.open_required_mod(failed);
+        self.pause_if_needed();
+        self.ui_redraw_pending = true;
+    }
+
+    fn poll_required_mod(&mut self) {
+        let Some(wait) = &mut self.required_mod_wait else {
+            return;
+        };
+        let Some(dir) = crate::mods_state::mods_dir() else {
+            return;
+        };
+        if !wait.ready(&dir) {
+            return;
+        }
+        self.required_mod_wait = None;
+        self.settings_session = None;
+        self.native_settings.open();
+        let _ = self.native_settings.set_source(None);
+        self.input_release_gate.block();
+        self.editor_events.clear();
+        self.pause_if_needed();
+        self.ui_redraw_pending = true;
+        self.next_tick = Instant::now();
+    }
     fn reset_source_session(&mut self) {
         if !self.shutdown {
             self.stop_motor_output(true);
@@ -1613,6 +1696,7 @@ impl Game {
         self.normal_save_capture = None;
         self.source = None;
         self.pending_source_setup = None;
+        self.required_mod_wait = None;
         if let Some(runtime) = self.runtime.take() {
             self.publish_playtest_boundary();
             let _ = runtime.send(TransportCommand::Stop);
@@ -1738,7 +1822,10 @@ impl Game {
         // Mods install under `open_source` here, before any reader of this
         // game's session (settings, logo, movies, icons, session assets,
         // picture and audio workers) opens the disc.
-        crate::mods_load::load_for_game(&path, self.mods_enabled);
+        if !crate::mods_load::load_for_game(&path, self.mods_enabled) {
+            self.wait_for_required_mod(path);
+            return;
+        }
         if let Some(build) = self.normal_save_build
             && let Err(error) = self.normalize_source_settings(&path, build)
         {
@@ -2331,16 +2418,12 @@ impl Game {
     /// Continue selection is supplied explicitly by the host. Until a save
     /// screen is implemented, only --continue-slot chooses a slot.
     fn enter_continue(&mut self, slot: u8) {
-        match self.normal_save_store().and_then(|store| store.load(slot)) {
-            Ok(save) => {
-                if let Ok(path) = self
-                    .normal_save_store()
-                    .and_then(|store| store.slot_path(slot))
-                {
-                    crate::mods_load::check_sidecar(slot, &path);
-                }
-                self.enter_loaded_save(save)
-            }
+        let equipment = crate::mods_state::save_equipment();
+        match self
+            .normal_save_store()
+            .and_then(|store| crate::mods_load::load_slot(store, slot, equipment))
+        {
+            Ok(save) => self.enter_loaded_save(save),
             Err(error) => self.error = Some(format!("Could not continue slot {slot}: {error}")),
         }
     }
@@ -2692,16 +2775,17 @@ impl Game {
                 }
                 self.normal_save_store()
                     .map_err(|error| error.to_string())?
-                    .save(slot, save.build, &save.state, save.playtime, decision)
+                    .save_with_mods(
+                        slot,
+                        save.build,
+                        &save.state,
+                        save.playtime,
+                        decision,
+                        crate::mods_load::slot_mod_list(),
+                    )
                     .map_err(|error| error.to_string())
             }) {
                 Ok(lycoris_engine::normal_save::SaveOutcome::Saved) => {
-                    if let Ok(path) = self
-                        .normal_save_store()
-                        .and_then(|store| store.slot_path(slot))
-                    {
-                        crate::mods_load::record_sidecar(&path);
-                    }
                     eprintln!("NORMAL_SAVE slot={slot} result=saved path={}", self.normal_save_store().and_then(|store| store.slot_path(slot)).map_or_else(
                         |_| "<invalid>".into(),
                         |path| path.display().to_string(),
@@ -3675,7 +3759,9 @@ impl Game {
                         (band.max.to_vec2() / scale).to_pos2(),
                     );
                 }
-                if self.source.is_none()
+                if self.required_mod_wait.is_some() {
+                    // Only the native Mods window below, with the selected disc’s artwork.
+                } else if self.source.is_none()
                     && let Some(flow) = &self.upscale_flow
                 {
                     // A game waits on its upscaled textures: the bake's
@@ -4993,7 +5079,10 @@ impl Game {
             ));
             return;
         }
-        if let Some((path, _)) = self.pending_source_setup.take() {
+        self.poll_required_mod();
+        if self.required_mod_wait.is_none()
+            && let Some((path, _)) = self.pending_source_setup.take()
+        {
             self.finish_source_setup(path);
         }
         if let Some(state) = &self.window {
@@ -5710,6 +5799,7 @@ impl Game {
             self.pad_delivery.acknowledge(runtime.epoch(), pad);
         }
         if self.source.is_some()
+            && self.required_mod_wait.is_none()
             && self.error.is_none()
             && !self.paused
             && !self.state_io.automatic_snapshot_pending()
@@ -6055,6 +6145,8 @@ pub(crate) fn run() -> ExitCode {
         return fail("game", error);
     }
     crate::playback::set_debug_menu_enabled(args.debug_menu);
+    crate::playback::set_kh2_debug_casts(args.kh2_cast.clone());
+    crate::playback::set_kh2_debug_limits(args.kh2_limit.clone());
     crate::playback::set_defer_live_digests(true);
     // Only a `--playtest` launch logs the engine's `session.*` stand-in notes.
     if args.playtest {

@@ -1012,7 +1012,9 @@ impl World {
                     _ => unreachable!(),
                 }
             }
-            MotionCommand::ComboBranch(marker) if battle_flag => {
+            MotionCommand::ComboBranch(marker)
+                if battle_flag && !owner.world.kh2_combo_running(initial) =>
+            {
                 if owner.world.battle.character(initial).is_some()
                     && owner.plugin(initial)?.ids[2] == 0x301
                     && owner.character(initial)?.action.check_combo_branch(marker)
@@ -1039,7 +1041,7 @@ impl World {
                 } else {
                     initial
                 };
-                if !battle_flag {
+                if !battle_flag || owner.world.kh2_combo_running(actor) {
                     return Ok(true);
                 }
                 if volty {
@@ -1114,6 +1116,7 @@ impl World {
                         {
                             field.floor.attribute &= !0xffc0_0000;
                         }
+                        owner.world.kh2_reflect_swing_over(actor);
                         // Command 0xA0 sets the searcher's invert flag before sieving
                         // by the subject, which drops the subject, so the call goes to
                         // every other battle character.

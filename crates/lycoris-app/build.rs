@@ -39,7 +39,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     icons(&mut res, &ico)?;
     let info = version_info(&version, numbers)?;
     entry(&mut res, RT_VERSION, 1, 0x0030, LANGUAGE, &info);
-    let out = PathBuf::from(env::var("OUT_DIR")?).join("LycorisTales.res");
+    let out = PathBuf::from(env::var("OUT_DIR")?).join("LycorisHearts.res");
     fs::write(&out, res)?;
     println!("cargo::rustc-link-arg-bins={}", out.display());
     Ok(())
@@ -51,10 +51,10 @@ fn version_strings(
     revision: impl FnOnce() -> Option<String>,
 ) -> (String, String) {
     if !release.is_empty() {
-        return (release.to_owned(), format!("Lycoris Tales {release}"));
+        return (release.to_owned(), format!("Lycoris Hearts {release}"));
     }
     let version = format!("{package}-dev");
-    let mut label = format!("Lycoris Tales {version}");
+    let mut label = format!("Lycoris Hearts {version}");
     if let Some(hash) = revision() {
         label.push_str(&format!(" ({hash})"));
     }
@@ -186,11 +186,11 @@ fn version_info(text: &str, numbers: [u16; 3]) -> Result<Vec<u8>, Box<dyn Error>
         fixed.extend(u32::to_le_bytes(value));
     }
     let strings: Vec<Vec<u8>> = [
-        ("FileDescription", "Lycoris Tales"),
+        ("FileDescription", "Lycoris Hearts"),
         ("FileVersion", text),
-        ("InternalName", "LycorisTales"),
-        ("OriginalFilename", "LycorisTales.exe"),
-        ("ProductName", "Lycoris Tales"),
+        ("InternalName", "LycorisHearts"),
+        ("OriginalFilename", "LycorisHearts.exe"),
+        ("ProductName", "Lycoris Hearts"),
         ("ProductVersion", text),
     ]
     .into_iter()

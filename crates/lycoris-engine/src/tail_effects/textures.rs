@@ -119,6 +119,8 @@ fn named_texture(bytes: Arc<[u8]>, digest: &str, offset: usize) -> io::Result<Na
             csa: 0,
             width: dimensions[0],
             height: dimensions[1],
+            raw_rgba: false,
+            clamp: false,
         }),
     })
 }

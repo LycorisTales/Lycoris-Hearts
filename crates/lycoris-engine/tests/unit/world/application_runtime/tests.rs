@@ -81,7 +81,7 @@ fn items_child_source_binding_uses_current_personal_inventory() -> io::Result<()
     assert!(world.game_mode.menu.start_items_child(child));
     world.refresh_camp_presentations(None)?;
     assert_eq!(world.game_mode.menu.items_rows.as_ref().unwrap(), &[]);
-    assert_eq!(world.game_mode.menu.items_normal_usage, Some((0, 100)));
+    assert_eq!(world.game_mode.menu.items_normal_usage, Some((0, 200)));
     let record = world
         .session_seed
         .as_mut()
@@ -94,7 +94,7 @@ fn items_child_source_binding_uses_current_personal_inventory() -> io::Result<()
     world.refresh_camp_presentations(None)?;
     assert_eq!(world.game_mode.menu.items_rows.as_ref().unwrap().len(), 1);
     assert_eq!(world.game_mode.menu.items_rows.as_ref().unwrap()[0].item, 1);
-    assert_eq!(world.game_mode.menu.items_normal_usage, Some((1, 100)));
+    assert_eq!(world.game_mode.menu.items_normal_usage, Some((1, 200)));
     world.game_mode.menu.items.as_mut().unwrap().selected_row = 5;
     let record = world
         .session_seed
@@ -1340,6 +1340,214 @@ fn camp_save_choice_opens_the_save_screen_and_returns_to_the_rows() -> io::Resul
     assert_eq!(
         world.game_mode.menu.cursor_point(),
         Some(CampCursorPoint::TopTag(6))
+    );
+    Ok(())
+}
+
+/// Mod feature `kh2-combo`: with a Keyblade, Jack's Status page shows
+/// Abilities on the Volty entry; it opens the screen, whose Cross turns High
+/// Jump on in the game's abilities, and Circle goes back to the entry.
+#[test]
+fn kh2_status_abilities_entry_edits_the_abilities_and_returns_to_it() -> io::Result<()> {
+    use super::super::game_mode::{CampCursorPoint, PersonalSection};
+    use crate::combat::kh2_abilities::Ability;
+    // Item 33 is a Keyblade (class 9), item 81 a one-handed sword.
+    let mut items = vec![0u8; crate::game_state::ITEM_PARAMETER_BYTES];
+    for (item, class) in [(33usize, 9u16), (34, 9), (81, 1)] {
+        let record = &mut items[item * 28..item * 28 + 28];
+        record[0x14] = 0x10;
+        record[0x16] = 0x08;
+        record[0x18..0x1a].copy_from_slice(&(class << 7).to_le_bytes());
+    }
+    let mut seed = crate::game_state::SessionSeed::blank(
+        GameBuild::Usa,
+        "kh2-abilities".into(),
+        std::sync::Arc::from(items),
+    )?;
+    let mut ready = seed.ready_mut().unwrap().clone();
+    let jack = &mut ready.state.people.get_mut(1).unwrap().inventory;
+    jack.first[0] = crate::inventory::ItemInfo([81, 0, 1, 1]);
+    let pad = |pressed| Ps2PadState {
+        connected: true,
+        pressed,
+        ..Default::default()
+    };
+    let mut world = World::new_session(GameBuild::Usa, PlaybackPolicy::default());
+    world.install_session_seed(ready.clone());
+    world.set_kh2_combo(Some(crate::combat::kh2_combo::Data {
+        motions: Vec::new(),
+        limit: 3,
+        defense: None,
+        air: None,
+        levels: None,
+        support: None,
+        cues: Default::default(),
+        trail: None,
+        casters: None,
+        shapes: Default::default(),
+        knock: None,
+        keyblade: Some(crate::combat::kh2_combo::Keyblades {
+            class: 9,
+            set: 9,
+            outfit_set: 10,
+            first_item: 33,
+            last_item: 80,
+            base_class: 1,
+        }),
+        keyblade_sets: [(
+            34,
+            crate::combat::kh2_combo::KeybladeSet {
+                ability: 162,
+                ..Default::default()
+            },
+        )]
+        .into_iter()
+        .collect(),
+        magic: None,
+        limit_attack: None,
+        ether: None,
+        scan: None,
+    }));
+    // A sword keeps Jack vanilla; the Keyblade switches the mod on and reads
+    // as the sword's class.
+    assert!(!world.kh2_keyblade_equipped());
+    assert_eq!(world.field_kick_button(), crate::pad::CROSS);
+    let seed = world.session_seed.as_mut().unwrap();
+    seed.state.people.get_mut(1).unwrap().inventory.first[0] =
+        crate::inventory::ItemInfo([33, 0, 1, 1]);
+    assert!(world.kh2_keyblade_equipped());
+    assert_eq!(world.field_kick_button(), crate::pad::SQUARE);
+    assert!(world.field_kick_pressed(pad(crate::pad::SQUARE)));
+    assert!(!world.field_kick_pressed(pad(crate::pad::L3)));
+    assert!(!world.field_kick_pressed(pad(crate::pad::CROSS)));
+    assert!(!world.field_kick_pressed(Ps2PadState {
+        sticks: [255, 128, 128, 128],
+        ..pad(crate::pad::SQUARE)
+    }));
+    world.application.kh2_field = Some(crate::combat::kh2_combo::State {
+        flight: Some(Default::default()),
+        ..Default::default()
+    });
+    assert!(!world.field_kick_pressed(pad(crate::pad::SQUARE)));
+    world.application.kh2_field = None;
+    assert_eq!(world.kh2_class_alias(9), 1);
+    assert_eq!(world.kh2_class_alias(2), 2);
+    assert_eq!(world.kh2_keyblade_item(), Some(33));
+    // A second Keyblade switches the same way and adds its own ability on
+    // top of the chosen ones.
+    let seed = world.session_seed.as_mut().unwrap();
+    seed.state.people.get_mut(1).unwrap().inventory.first[0] =
+        crate::inventory::ItemInfo([34, 0, 1, 1]);
+    assert!(world.kh2_keyblade_equipped());
+    assert_eq!(world.kh2_keyblade_item(), Some(34));
+    assert_eq!(world.kh2_abilities().ground_limit(), 4);
+    assert_eq!(world.kh2_chosen_abilities().ground_limit(), 3);
+    // The debug row gives each Keyblade row and refuses rows without one.
+    #[cfg(feature = "step2-debug")]
+    {
+        assert_eq!(world.debug_keyblade_row(1), Some(33));
+        assert_eq!(world.debug_keyblade_row(2), Some(34));
+        assert_eq!(world.debug_keyblade_row(3), None);
+        assert_eq!(world.debug_keyblade_row(0), None);
+        assert_eq!(world.debug_keyblade_row(49), None);
+    }
+    world
+        .messages
+        .windows
+        .set_overlay_running(Overlay::Field, true);
+    let seed = world.session_seed.as_mut().unwrap();
+    seed.state.config.set_party([1, 0, 0, 0, 0]);
+    seed.state.config.set_current_character(1);
+    // Every story grant given, so the whole kit is listed.
+    for beat in crate::combat::kh2_progress::BEATS {
+        seed.state.flags.set(beat.record, true);
+    }
+    assert!(world.game_mode.menu.start(3));
+    assert!(world.game_mode.menu.confirm());
+    assert!(world.game_mode.menu.start_status_party(1, 0));
+    assert!(world.game_mode.menu.start_status_personal(1));
+    world.refresh_camp_presentations(None)?;
+    let facts = world.game_mode.menu.personal_facts.clone().unwrap();
+    assert!(facts.abilities_entry());
+    assert_eq!(
+        super::super::camp_personal::personal_focus_points(&facts)?
+            .unwrap()
+            .last(),
+        Some(&13)
+    );
+    world.game_mode.menu.status_personal.as_mut().unwrap().focus = 13;
+    let mut interpreter = Interpreter::new(
+        ready.state.flags.clone(),
+        crate::rng::EngineRandom::from_seed(1),
+    );
+    let mut run = |world: &mut World, pressed| -> io::Result<()> {
+        world.run_application_mode(&mut interpreter, pad(pressed), 1.)?;
+        for _ in 0..9 {
+            world.run_application_mode(&mut interpreter, pad(0), 1.)?;
+        }
+        Ok(())
+    };
+    let mark = world.audio_requests.len();
+    run(&mut world, crate::pad::CROSS)?;
+    assert!(world.audio_requests.len() > mark, "OK plays");
+    let personal = world.game_mode.menu.status_personal.unwrap();
+    assert!(personal.volty.is_none());
+    assert!(personal.abilities.is_some());
+    assert_eq!(
+        world.game_mode.menu.cursor_point(),
+        Some(CampCursorPoint::AbilityRow(0))
+    );
+    // R1: the growth page, High Jump first.
+    run(&mut world, crate::pad::R1)?;
+    assert_eq!(world.kh2_abilities().value(Ability::HighJump), 0);
+    let mark = world.audio_requests.len();
+    run(&mut world, crate::pad::CROSS)?;
+    assert_eq!(world.kh2_abilities().value(Ability::HighJump), 1);
+    assert!(world.audio_requests.len() > mark, "OK plays");
+    run(&mut world, crate::pad::CIRCLE)?;
+    let personal = world.game_mode.menu.status_personal.unwrap();
+    assert!(personal.abilities.is_none());
+    assert_eq!(personal.rebuilt_target, Some(PersonalSection::Abilities));
+    assert_eq!(world.game_mode.menu.page, CampPage::PersonalStatus);
+    assert_eq!(
+        world.game_mode.menu.cursor_point(),
+        Some(CampCursorPoint::Personal(13))
+    );
+    assert_eq!(world.kh2_abilities().value(Ability::HighJump), 1);
+    // Point 12 is Customize: its slots step through the spells.
+    assert!(facts.customize_entry());
+    world.game_mode.menu.status_personal.as_mut().unwrap().focus = 12;
+    run(&mut world, crate::pad::CROSS)?;
+    assert!(
+        world
+            .game_mode
+            .menu
+            .status_personal
+            .unwrap()
+            .customize
+            .is_some()
+    );
+    assert_eq!(
+        world.game_mode.menu.cursor_point(),
+        Some(CampCursorPoint::ShortcutRow(0))
+    );
+    run(&mut world, crate::pad::DOWN)?;
+    run(&mut world, crate::pad::LEFT)?;
+    // The slots start empty; Left from empty is the last spell.
+    assert_eq!(world.kh2_shortcuts().slots, [None, Some(5), None, None]);
+    run(&mut world, crate::pad::CIRCLE)?;
+    assert!(
+        world
+            .game_mode
+            .menu
+            .status_personal
+            .unwrap()
+            .customize
+            .is_none()
+    );
+    assert_eq!(
+        world.game_mode.menu.cursor_point(),
+        Some(CampCursorPoint::Personal(12))
     );
     Ok(())
 }

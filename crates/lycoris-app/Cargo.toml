@@ -7,8 +7,8 @@ publish.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "LycorisTales"
-path = "src/bin/LycorisTales.rs"
+name = "LycorisHearts"
+path = "src/bin/LycorisHearts.rs"
 
 # The debug research tooling: the inspector, the diagnostics drawer, the
 # per-picture placement/triangle/actor read-outs around the cutscene and the
@@ -27,6 +27,7 @@ step2-debug = ["lycoris-engine/step2-debug", "lycoris-session-assets/step2-debug
 debug-ui = []
 
 [dependencies]
+kh2-formats.workspace = true
 lycoris-core.workspace = true
 lycoris-formats.workspace = true
 lycoris-movie.workspace = true

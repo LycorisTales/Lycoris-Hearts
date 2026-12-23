@@ -380,6 +380,49 @@ fn item_decision_suppresses_direction_and_is_consumed_on_following_body_run() {
     assert_eq!(manager.mode, TacticsMode::Normal);
 }
 #[test]
+fn ether_offers_the_same_party_and_enemy_choices_as_herb_extract() {
+    for (number, effect) in [(823, 0x16), (974, 0x83)] {
+        let mut facts = facts();
+        facts.items[0].number = number;
+        facts.items[0].use_style = 2;
+        facts.items[0].special_effect = effect;
+        let row = |character| {
+            Some(TacticsCharacterRow {
+                character,
+                actor: Some(ActorId {
+                    index: character,
+                    generation: 1,
+                }),
+                hp: 100,
+                hp_max: 100,
+                enabled: true,
+                ..Default::default()
+            })
+        };
+        facts.party[0] = row(1);
+        facts.party[1] = row(2);
+        facts.hero_target = row(1000);
+        let (mut manager, mut host) = start(&facts);
+        open_items(&mut manager, &facts, &mut host);
+        manager.run(&facts, pad::CROSS, 0, 1.0, &mut host).unwrap();
+        manager.run(&facts, 0, 0, 1.0, &mut host).unwrap();
+        manager.run(&facts, 0, 0, 1.0, &mut host).unwrap();
+        let menu = manager.menu.as_ref().unwrap();
+        assert_eq!(menu.character_mode, 1);
+        assert_eq!(
+            menu.rows
+                .iter()
+                .map(|row| match row {
+                    TacticsRow::Character(target) => target.character,
+                    _ => panic!(),
+                })
+                .collect::<Vec<_>>(),
+            [1, 2, 1000]
+        );
+    }
+}
+
+#[test]
 fn revive_marker_accepts_absence_and_rejects_dead_but_still_present_actor() {
     let mut facts = facts();
     facts.items[0].use_style = 2;

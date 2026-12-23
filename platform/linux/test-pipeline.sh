@@ -15,7 +15,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
 OUT="$ROOT/target/test-pipeline"
-TARBALL="$OUT/lycoris-tales-linux-x64.tar.gz"
+TARBALL="$OUT/lycoris-hearts-linux-x64.tar.gz"
 mode="container"
 case "${1:-}" in
     "") ;;
@@ -46,10 +46,10 @@ verify() {
     [[ -f "$TARBALL" ]] || die "missing $TARBALL"
     local listing
     listing="$(tar -tvzf "$TARBALL")"
-    grep -Eq '^-rwx[^ ]* .* Lycoris-Tales/LycorisTales$' <<< "$listing" ||
-        die "LycorisTales is missing or not executable in the tarball"
+    grep -Eq '^-rwx[^ ]* .* Lycoris-Hearts/LycorisHearts$' <<< "$listing" ||
+        die "LycorisHearts is missing or not executable in the tarball"
     for path in LICENSE THIRD_PARTY_LICENSES.md licensing/dependencies.json licensing/rust/COPYRIGHT-library.html; do
-        grep -Fq " Lycoris-Tales/$path" <<< "$listing" || die "tarball lacks $path"
+        grep -Fq " Lycoris-Hearts/$path" <<< "$listing" || die "tarball lacks $path"
     done
     sha256sum "$TARBALL"
     head -20 <<< "$listing"

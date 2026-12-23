@@ -517,10 +517,15 @@ pub fn lay_camp_card_for_display_pooled(
                 .packet_asset(*packet)
                 .and_then(|asset| asset.local_tiles.clone()),
             RunSource::SkillPacket(_) => page.skill_names.local_tiles_arc(),
-            RunSource::Words(_) => None,
+            RunSource::Words(_) | RunSource::Kh2Text(_) => None,
         };
         let mut laid = match source {
             RunSource::Words(words) => lay_words_dropping(&words, style, &metrics, &dropped)?,
+            RunSource::Kh2Text(text) => {
+                let packet = crate::camp_personal_draw::abilities::kh2_packet(font, &text);
+                lycoris_engine::message::MessagePacket::parse(0, &packet, style, MAX_TOKENS)?
+                    .simple_page_dropping([0, 0], style, &metrics, &dropped)
+            }
             source @ (RunSource::Packet(_) | RunSource::SkillPacket(_)) => {
                 let (packet, bytes) = match source {
                     RunSource::Packet(packet) => (packet, page.packet(packet)),
@@ -528,7 +533,7 @@ pub fn lay_camp_card_for_display_pooled(
                         u16::from(skill.saturating_sub(1)),
                         page.skill_names.packet(skill),
                     ),
-                    RunSource::Words(_) => unreachable!(),
+                    RunSource::Words(_) | RunSource::Kh2Text(_) => unreachable!(),
                 };
                 let parsed = bytes.and_then(|bytes| {
                     lycoris_engine::message::MessagePacket::parse(
@@ -742,6 +747,66 @@ enum RunSource {
     Words(Vec<u16>),
     Packet(u16),
     SkillPacket(u8),
+    /// Mod feature `kh2-combo`: text from the mod's KH2 lines.
+    Kh2Text(String),
+}
+
+/// Mod feature `kh2-combo`: the name a show-only "Obtained" card number
+/// (2000-4999, docs/story-integration/11 section 3.1) shows, from the mod's
+/// KH2 text: the Abilities screen's names; a spell by its base name at any
+/// tier, as KH2 shows it ("Fire" for Fira too); the AP label; and for max MP
+/// a line of its own, which stands without the "Obtained" caption.
+pub(crate) fn kh2_card_name(item: u16) -> Option<String> {
+    use lycoris_engine::combat::{
+        kh2_abilities::Ability,
+        kh2_progress::card::{Shown, decode},
+    };
+    let text = crate::kh2_text::get;
+    Some(match decode(item)? {
+        Shown::Ability(id) => {
+            let (ability, level) = Ability::of_kh2_item(id)?;
+            if ability.growth() {
+                text(&format!("{}_name_{level}", ability.key()))
+                    .or_else(|| text(&format!("{}_name", ability.key())))?
+            } else {
+                text(&format!("{}_name", ability.key()))?
+            }
+        }
+        Shown::Spell(spell, _) => crate::kh2_menu_draw::spell_name(spell, 1)?,
+        Shown::MaxMp => text("card_max_mp").unwrap_or_else(|| "Maximum MP Increased".to_owned()),
+        Shown::Ap(n) => format!("{n} {}", text("ap").unwrap_or_else(|| "AP".to_owned())),
+    })
+}
+
+/// Mod feature `kh2-combo`: the icon tile a show-only card number takes, from
+/// the mod's `card_icon_<kind>` line (a tile on the item icon page and its
+/// icon group, "tile,group"). The packer adds the tiles (change 14); until
+/// then the card shows no icon.
+fn kh2_card_icon(item: u16) -> Option<lycoris_session_assets::item_window::ItemIcon> {
+    use lycoris_engine::combat::kh2_progress::card::{Shown, decode};
+    let shown = decode(item)?;
+    let kind = match shown {
+        Shown::Ability(_) => "ability",
+        Shown::Spell(..) => "magic",
+        Shown::MaxMp => "mp",
+        Shown::Ap(_) => "ap",
+    };
+    let line = crate::kh2_text::get(&format!("card_icon_{kind}"))?;
+    let mut parts = line.split(',').map(|part| part.trim().parse::<u16>().ok());
+    let tile = parts.next()??;
+    let group = parts.next().flatten().map_or(0, |group| group as u8);
+    // An element spell takes its element's colours, as a weapon's icon does
+    // (its icon group is its element: 2 water, 3 fire, 4 wind): Fire, and
+    // Blizzard as water, Thunder as wind (Radiata pairs paralysis with wind).
+    let group = match shown {
+        Shown::Spell(0, _) => 3,
+        Shown::Spell(1, _) => 2,
+        Shown::Spell(2, _) => 4,
+        _ => group,
+    };
+    Some(lycoris_session_assets::item_window::ItemIcon::of_tile(
+        tile, group,
+    ))
 }
 
 /// The card's name words: the live personal name, or the disc roster
@@ -761,11 +826,23 @@ fn run_source(
     content: law::CampContent,
 ) -> Option<RunSource> {
     match content {
+        // The max MP card reads "Maximum MP Increased" alone, as KH2 words it.
+        law::CampContent::CampPacket(item_law::CAPTION_PACKET)
+            if lycoris_engine::combat::kh2_progress::card::decode(card.item)
+                == Some(lycoris_engine::combat::kh2_progress::card::Shown::MaxMp) =>
+        {
+            None
+        }
         law::CampContent::CampPacket(packet)
         | law::CampContent::CampPacketWithLinePitch { packet, .. } => {
             Some(RunSource::Packet(packet))
         }
         law::CampContent::CampPacketFromCard => Some(RunSource::Packet(card.breakup_packet)),
+        law::CampContent::ItemName
+            if lycoris_engine::combat::kh2_progress::card::is_shown(card.item) =>
+        {
+            kh2_card_name(card.item).map(RunSource::Kh2Text)
+        }
         law::CampContent::ItemName => Some(RunSource::Words(page.item_names.words(card.item))),
         law::CampContent::CharaName => {
             Some(RunSource::Words(chara_name(page, names, card.character)))
@@ -1088,7 +1165,12 @@ pub fn draw_camp_card(
         let Some(primitive) = prims.get(usize::from(object.object) - 1) else {
             continue;
         };
-        match page.icons.icon(card.item) {
+        let icon = if lycoris_engine::combat::kh2_progress::card::is_shown(card.item) {
+            kh2_card_icon(card.item)
+        } else {
+            page.icons.icon(card.item)
+        };
+        match icon {
             Some(icon) => {
                 let binding = paf::PageBinding {
                     psm: page
@@ -2376,7 +2458,7 @@ pub fn draw_item_select_pooled(
     }
 
     // The bag count window: objects 1..3 are artwork, object 4 shows the
-    // current character's possession slots out of 100.
+    // current character's normal inventory slots out of 200.
     if shop
         && !(exiting && gone(item_select::SHOP_BAG_COUNT_EXIT, clock))
         && let Some(bag) = page.member(revise(item_select::SHOP_BAG_COUNT_SETUP))
@@ -2401,7 +2483,7 @@ pub fn draw_item_select_pooled(
                 primitive,
                 i64::from(count),
                 3,
-                Some(100),
+                Some(lycoris_engine::inventory::NORMAL_BANK_CAPACITY as i64),
                 bag_shift,
                 &mut seq,
             )?;

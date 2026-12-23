@@ -1563,6 +1563,9 @@ fn mods_rows(view: &crate::mods_page::ModsView) -> Vec<OptionRow> {
             .flatten()
             .collect::<Vec<_>>()
             .join("\n"),
+            (None, None) if row.key == crate::mods_page::REQUIRED_ID => {
+                words::text("mods.required_on")
+            }
             (None, None) => row.description.clone().unwrap_or_default(),
         };
         rows.push(OptionRow {
@@ -1570,7 +1573,7 @@ fn mods_rows(view: &crate::mods_page::ModsView) -> Vec<OptionRow> {
             comment: ScreenText::Plain(comment),
             value: Some(if row.enabled { on.clone() } else { off.clone() }),
             kind: OptionKind::Step,
-            enabled: true,
+            enabled: row.key != crate::mods_page::REQUIRED_ID,
         });
     }
     if view.mods.is_empty() {
@@ -1603,6 +1606,9 @@ pub(crate) fn toggle_mod(index: usize) -> bool {
     else {
         return false;
     };
+    if row.key == crate::mods_page::REQUIRED_ID {
+        return false;
+    }
     crate::mods_page::switch(&row.key);
     true
 }

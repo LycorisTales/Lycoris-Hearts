@@ -1033,10 +1033,23 @@ impl World {
         let Some(direction) = direction else {
             return Ok(());
         };
+        // The facts kept since the page last changed can predate an equip;
+        // the current ones decide.
+        let facts = match super::camp_personal::personal_focus_points(&facts)? {
+            Some(_) => facts,
+            None => self.camp_personal_presentation()?.unwrap_or(facts),
+        };
         let Some(points) = super::camp_personal::personal_focus_points(&facts)? else {
             return Err(crate::accuracy::UnsupportedBehavior::new(
                 "FL02",
-                "personal Status cursor graph needs the source Tec record",
+                format!(
+                    "personal Status cursor graph needs the source Tec record \
+                     (character {}, style {}, class {}, Keyblade class {:?})",
+                    facts.character,
+                    facts.attacks.style,
+                    facts.attacks.weapon_class,
+                    self.kh2_keyblades().map(|keyblades| keyblades.class),
+                ),
                 self.tick,
             )
             .into_error());
@@ -1051,9 +1064,17 @@ impl World {
                 _ => {}
             }
         }
+        // A page without attacks keeps no right link to them.
+        let remembered = if facts.attacks_hidden {
+            personal
+                .remembered_right
+                .map(|point| point.filter(|point| points.contains(point)))
+        } else {
+            personal.remembered_right
+        };
         if let Some(next) = super::camp_personal::personal_focus_step(
             &points,
-            personal.remembered_right,
+            remembered,
             personal.focus,
             direction,
         ) && next != personal.focus
@@ -1148,6 +1169,109 @@ impl World {
             self.play_camp_sound(CampSound::Cursor);
         }
         Ok(())
+    }
+
+    /// Mod feature `kh2-combo`: the pad on the Abilities screen. Confirm turns
+    /// the row on or off, Left/Right change a growth level, Up/Down move;
+    /// a change the AP refuses plays Warning. Cancel goes back to the Status
+    /// page.
+    fn run_camp_abilities(&mut self, pressed: u16, directions: u16) {
+        use super::camp_abilities::AbilityChange;
+        use super::game_mode::CampSound;
+        let Some(personal) = self.game_mode.menu.status_personal.as_mut() else {
+            return;
+        };
+        if pressed & crate::pad::cancel_button() != 0 && pressed & crate::pad::confirm_button() == 0
+        {
+            if personal.close_abilities() {
+                self.play_camp_sound(CampSound::Cancel);
+            }
+            return;
+        }
+        let Some(mut screen) = personal.abilities else {
+            return;
+        };
+        let change = if pressed & crate::pad::confirm_button() != 0 {
+            screen.toggle()
+        } else if pressed & (crate::pad::L1 | crate::pad::R1) != 0 {
+            screen.change_page(pressed & crate::pad::R1 != 0);
+            self.play_camp_sound(CampSound::WinMove);
+            None
+        } else if let Some((down, _)) =
+            crate::message::list_navigation::shoulder_page_bound(true, pressed, directions)
+        {
+            if screen.move_page(down) {
+                self.play_camp_sound(CampSound::Cursor);
+            }
+            None
+        } else if directions & (crate::pad::UP | crate::pad::DOWN) != 0 {
+            if screen.move_row(directions & crate::pad::DOWN != 0) {
+                self.play_camp_sound(CampSound::Cursor);
+            }
+            None
+        } else if directions & (crate::pad::LEFT | crate::pad::RIGHT) != 0 {
+            screen.step_level(directions & crate::pad::RIGHT != 0)
+        } else {
+            None
+        };
+        match change {
+            Some(AbilityChange::Accepted) => {
+                if let Some(seed) = self.session_seed.as_mut() {
+                    seed.state.kh2_abilities = screen.values;
+                }
+                self.play_camp_sound(CampSound::Ok);
+            }
+            Some(AbilityChange::Refused) => self.play_camp_sound(CampSound::Warning),
+            None => {}
+        }
+        if let Some(personal) = self.game_mode.menu.status_personal.as_mut() {
+            personal.abilities = Some(screen);
+        }
+    }
+
+    /// Mod feature `kh2-combo`: the pad on the Customize screen. Up/Down move
+    /// between the slots; Confirm and Right step the slot to the next spell,
+    /// Left to the previous. Cancel goes back to the Status page.
+    fn run_camp_customize(&mut self, pressed: u16, directions: u16) {
+        use super::game_mode::CampSound;
+        let Some(personal) = self.game_mode.menu.status_personal.as_mut() else {
+            return;
+        };
+        if pressed & crate::pad::cancel_button() != 0 && pressed & crate::pad::confirm_button() == 0
+        {
+            if personal.close_customize() {
+                self.play_camp_sound(CampSound::Cancel);
+            }
+            return;
+        }
+        let Some(mut screen) = personal.customize else {
+            return;
+        };
+        let tiers = self.kh2_owned().spells;
+        let stepped = if pressed & crate::pad::confirm_button() != 0 {
+            screen.step(true, &tiers)
+        } else if directions & (crate::pad::UP | crate::pad::DOWN) != 0 {
+            if screen.move_row(directions & crate::pad::DOWN != 0) {
+                self.play_camp_sound(CampSound::Cursor);
+            }
+            false
+        } else if directions & (crate::pad::LEFT | crate::pad::RIGHT) != 0 {
+            screen.step(directions & crate::pad::RIGHT != 0, &tiers)
+        } else {
+            false
+        };
+        if stepped {
+            if let Some(seed) = self.session_seed.as_mut() {
+                seed.state.kh2_shortcuts = screen.values;
+            }
+            if let Some(facts) = self.game_mode.menu.personal_facts.as_mut() {
+                facts.kh2_shortcuts = screen.values;
+            }
+            self.play_camp_sound(CampSound::Ok);
+        }
+        if let Some(personal) = self.game_mode.menu.status_personal.as_mut() {
+            personal.customize = Some(screen);
+        }
     }
 
     /// Camp Load delegates IO and input to the memory card window. Returns
@@ -2174,6 +2298,16 @@ impl World {
                     .menu
                     .status_personal
                     .and_then(|personal| personal.tec);
+                let abilities = self
+                    .game_mode
+                    .menu
+                    .status_personal
+                    .and_then(|personal| personal.abilities);
+                let customize = self
+                    .game_mode
+                    .menu
+                    .status_personal
+                    .and_then(|personal| personal.customize);
                 if self
                     .game_mode
                     .menu
@@ -2196,6 +2330,15 @@ impl World {
                 } else if let Some(tec) = tec {
                     if tec.accepts_input() {
                         self.run_camp_tec_list(interpreter, pad.pressed, directions)?;
+                    }
+                } else if let Some(screen) = abilities {
+                    // The screen owns the pad until its exit ends.
+                    if screen.exit_clock().is_none() {
+                        self.run_camp_abilities(pad.pressed, directions);
+                    }
+                } else if let Some(screen) = customize {
+                    if screen.exit_clock().is_none() {
+                        self.run_camp_customize(pad.pressed, directions);
                     }
                 } else if let Some(volty) = volty {
                     // The nested view owns the cursor; its push runs only
@@ -2256,8 +2399,21 @@ impl World {
                         personal.focus == 13 && personal.focus_move() <= 0.0
                     })
                 {
+                    // With a Keyblade, Jack's entry opens the Abilities screen.
+                    let abilities_entry = self
+                        .game_mode
+                        .menu
+                        .personal_facts
+                        .as_ref()
+                        .is_some_and(|facts| facts.abilities_entry());
+                    let current = self.kh2_chosen_abilities();
+                    let owned = self.kh2_owned();
                     if let Some(personal) = self.game_mode.menu.status_personal.as_mut()
-                        && personal.open_volty()
+                        && if abilities_entry {
+                            personal.open_abilities(&current, &owned)
+                        } else {
+                            personal.open_volty()
+                        }
                     {
                         self.play_camp_sound(CampSound::Ok);
                     }
@@ -2275,6 +2431,24 @@ impl World {
                         .is_some_and(|p| matches!(p.focus, 3..=6) && p.focus_move() <= 0.0)
                 {
                     self.open_camp_equipment_with_scripts(interpreter)?;
+                } else if pad.pressed & crate::pad::confirm_button() != 0
+                    && self.game_mode.menu.status_personal.is_some_and(|personal| {
+                        personal.focus == 12 && personal.focus_move() <= 0.0
+                    })
+                    && self
+                        .game_mode
+                        .menu
+                        .personal_facts
+                        .as_ref()
+                        .is_some_and(|facts| facts.customize_entry())
+                {
+                    // With a Keyblade, Jack's entry opens the Customize screen.
+                    let current = self.kh2_shortcuts();
+                    if let Some(personal) = self.game_mode.menu.status_personal.as_mut()
+                        && personal.open_customize(&current)
+                    {
+                        self.play_camp_sound(CampSound::Ok);
+                    }
                 } else if pad.pressed & crate::pad::confirm_button() != 0
                     && self
                         .game_mode

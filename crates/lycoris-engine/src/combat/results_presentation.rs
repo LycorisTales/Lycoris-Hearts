@@ -173,6 +173,11 @@ pub enum ResultDrawValue {
         variant: u8,
     },
     Weapon(u8),
+    /// Mod feature `kh2-combo`: a line of the mod's KH2 text, by key.
+    Kh2Text(String),
+    /// Mod feature `kh2-combo`: the icon the mod's KH2 text names for
+    /// `card_icon_<kind>` (a tile of the item icon page).
+    Kh2Icon(String),
 }
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ResultDraw {
@@ -272,6 +277,11 @@ impl ResultsMenuFrame {
                     fold(*value as u32);
                     fold(*maximum as u32);
                 }
+                ResultDrawValue::Kh2Text(key) | ResultDrawValue::Kh2Icon(key) => {
+                    fold(9);
+                    fold(key.len() as u32);
+                    key.bytes().for_each(|byte| fold(u32::from(byte)));
+                }
             }
         }
         fold_bytes(&self.native, fold);
@@ -335,6 +345,9 @@ pub struct ResultsWindowFacts {
     pub learned_skills: Vec<u8>,
     pub learned_attacks: Vec<u8>,
     pub learned_volty: Vec<u8>,
+    /// Mod feature `kh2-combo`: after the other learned panels, one panel
+    /// for each KH2 ability Jack's level-ups teach him.
+    pub kh2_learning: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ResultsSound {
@@ -372,6 +385,9 @@ pub trait ResultsPresentationHost {
         actor: Option<ActorId>,
     ) -> io::Result<(bool, i32, u8)>;
 }
+/// Mod feature `kh2-combo`: the KH2 learned row that is not an ability but
+/// Jack's AP going up.
+const KH2_MAX_AP: u8 = u8::MAX;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ResultsState {
     #[default]
@@ -385,6 +401,10 @@ pub enum ResultsState {
     ItemCaution,
     ItemChoice,
     End,
+    /// Mod feature `kh2-combo`: after Volty, the KH2 abilities Jack learned,
+    /// each on the technique panel (kept last so the others keep their
+    /// numbers).
+    Kh2Ability,
 }
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Card {
@@ -741,7 +761,7 @@ impl ResultsWindowManager {
         if facts.characters.len() > 4
             || facts.drops.len() > MAX_DROPS
             || facts.leftovers.len() > MAX_DROPS
-            || facts.inventory.len() > 110
+            || facts.inventory.len() > crate::inventory::TOTAL_CAPACITY
         {
             return Err(invalid("results rows exceed native allocation"));
         }
@@ -994,7 +1014,8 @@ impl ResultsWindowManager {
             ResultsState::Link
             | ResultsState::Skill
             | ResultsState::Technique
-            | ResultsState::Volty => self.learn_timer == f32::MAX && self.index != 0,
+            | ResultsState::Volty
+            | ResultsState::Kh2Ability => self.learn_timer == f32::MAX && self.index != 0,
             ResultsState::ItemCaution => self.index != 0,
             ResultsState::ItemChoice => {
                 let panel = if self.ask_selection.is_some() {
@@ -1658,6 +1679,41 @@ impl ResultsWindowManager {
         )?;
         Ok(())
     }
+    /// Mod feature `kh2-combo`: the KH2 abilities the levels Jack gained in
+    /// this battle teach him, in level order, each as its place in
+    /// [`super::kh2_abilities::Ability::ALL`] plus one.
+    /// Then, once, [`KH2_MAX_AP`] when any of those levels raised his AP.
+    fn kh2_learned(&self) -> Vec<u8> {
+        if !self.facts.kh2_learning {
+            return Vec::new();
+        }
+        let levels: Vec<u8> = self
+            .cards
+            .iter()
+            .filter(|card| card.source.character == 1)
+            .filter_map(|card| card.source.reflection.as_ref())
+            .flat_map(|reflection| reflection.levels.iter().map(|row| row.level))
+            .collect();
+        let mut rows: Vec<u8> = levels
+            .iter()
+            .filter_map(|level| super::kh2_progress::level_ability(*level))
+            .filter_map(|ability| {
+                super::kh2_abilities::Ability::ALL
+                    .iter()
+                    .position(|a| *a == ability)
+                    .map(|at| at as u8 + 1)
+            })
+            .collect();
+        // A level raises AP when it holds more than the one before it (the
+        // same on either run type).
+        if levels.iter().any(|level| {
+            super::kh2_progress::level_ap(*level, false)
+                > super::kh2_progress::level_ap(level.saturating_sub(1), false)
+        }) {
+            rows.push(KH2_MAX_AP);
+        }
+        rows
+    }
     fn learning_panel(&self) -> Option<ResultsPanel> {
         [
             ResultsPanel::Link,
@@ -1853,7 +1909,8 @@ impl ResultsWindowManager {
             ResultsState::Link
             | ResultsState::Skill
             | ResultsState::Technique
-            | ResultsState::Volty => self.run_learning(confirm, sync, host)?,
+            | ResultsState::Volty
+            | ResultsState::Kh2Ability => self.run_learning(confirm, sync, host)?,
             ResultsState::ItemCaution => {
                 if self.index == 0 {
                     if !self.facts.leftovers.iter().any(|row| row.caution_eligible) {
@@ -1942,8 +1999,15 @@ impl ResultsWindowManager {
                 ResultsPanel::Volty,
                 0x104,
                 0x106,
-                ResultsState::ItemCaution,
+                ResultsState::Kh2Ability,
                 self.facts.learned_volty.clone(),
+            ),
+            ResultsState::Kh2Ability => (
+                ResultsPanel::Technique,
+                0x7e,
+                0x80,
+                ResultsState::ItemCaution,
+                self.kh2_learned(),
             ),
             _ => return Ok(()),
         };
@@ -2023,7 +2087,7 @@ impl ResultsWindowManager {
                         // change. The discard row copies only four
                         // possession bytes, preserving its own flags.
                         let rows = host.inventory()?;
-                        if rows.len() > 110 {
+                        if rows.len() > crate::inventory::TOTAL_CAPACITY {
                             return Err(invalid(
                                 "results inventory exceeds native rows after exchange",
                             ));
@@ -2391,6 +2455,7 @@ impl ResultsWindowManager {
         }));
         frames
     }
+
     fn draws(&self, panel: ResultsPanel) -> Vec<ResultDraw> {
         let mut result = Vec::new();
         let packet = |result: &mut Vec<ResultDraw>, object, source, packet| {
@@ -2534,6 +2599,36 @@ impl ResultsWindowManager {
                     packet(&mut result, 2, SKILL_TEXT, u16::from(self.learn_id - 1));
                 }
                 packet(&mut result, 3, 5, 5)
+            }
+            ResultsPanel::Technique
+                if self.state == ResultsState::Kh2Ability && self.learn_id == KH2_MAX_AP =>
+            {
+                // Max AP: one line alone, worded as the max MP card is.
+                result.push(ResultDraw {
+                    object: 2,
+                    value: ResultDrawValue::Kh2Text("card_max_ap".to_owned()),
+                    colour: None,
+                })
+            }
+            ResultsPanel::Technique if self.state == ResultsState::Kh2Ability => {
+                // A KH2 ability: its name, Radiata's own learned caption, and
+                // the card's ability icon in the weapon icon's place.
+                if let Some(ability) = usize::from(self.learn_id)
+                    .checked_sub(1)
+                    .and_then(|at| super::kh2_abilities::Ability::ALL.get(at))
+                {
+                    result.push(ResultDraw {
+                        object: 2,
+                        value: ResultDrawValue::Kh2Text(format!("{}_name", ability.key())),
+                        colour: None,
+                    });
+                }
+                packet(&mut result, 3, 5, 5);
+                result.push(ResultDraw {
+                    object: 4,
+                    value: ResultDrawValue::Kh2Icon("ability".to_owned()),
+                    colour: None,
+                })
             }
             ResultsPanel::Technique => {
                 let weapon = self.learn_id & 15;
@@ -3089,6 +3184,8 @@ fn glyph_pose(pose: Paf, draws: &[ResultDraw]) -> Paf {
                 // authored icon object.
                 | ResultDrawValue::Weapon(_)
                 | ResultDrawValue::ItemIcon { .. }
+                | ResultDrawValue::Kh2Text(_)
+                | ResultDrawValue::Kh2Icon(_)
         ) && let Some(primitive) = draw
             .object
             .checked_sub(1)

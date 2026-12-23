@@ -9,7 +9,7 @@ use lycoris_formats::{
 };
 use std::{collections::BTreeMap, io, mem::size_of, sync::Arc};
 
-const MAX_ITEMS: usize = 110;
+const MAX_ITEMS: usize = crate::inventory::TOTAL_CAPACITY;
 const MAX_TACTICS: usize = 50;
 
 fn native_word(bytes: &[u8], offset: usize, detail: &'static str) -> io::Result<u32> {
@@ -963,6 +963,15 @@ pub struct TacticsWindowManager {
     active_formation: i32,
     can_formations: [bool; 15],
     source_party: Vec<TacticsCharacterRow>,
+    /// The next item request opens the item list even with orders learned.
+    #[serde(default)]
+    items_only: bool,
+    /// A link chosen outside the quick menu, taken on the next Run.
+    #[serde(default)]
+    chosen_formation: Option<i32>,
+    /// Items used and orders given from the window so far.
+    #[serde(default, alias = "items_used")]
+    played: u32,
 }
 
 impl Default for TacticsWindowManager {
@@ -1022,6 +1031,9 @@ impl Default for TacticsWindowManager {
             active_formation: 0,
             can_formations: [false; 15],
             source_party: Vec::new(),
+            items_only: false,
+            chosen_formation: None,
+            played: 0,
         }
     }
 }
@@ -1109,6 +1121,37 @@ impl TacticsWindowManager {
         self.descriptors = bytes;
         Ok(())
     }
+    /// Opens the item list as the item request does, without the orders.
+    pub fn request_items(&mut self) {
+        self.item_request = true;
+        self.items_only = true;
+    }
+
+    /// Whether an item request waits for the next Run.
+    pub fn item_requested(&self) -> bool {
+        self.item_request
+    }
+
+    /// Items used and orders given from the window so far.
+    pub fn played(&self) -> u32 {
+        self.played
+    }
+
+    /// Takes link `number` on the next Run as a quick-menu pick.
+    pub fn choose_formation(&mut self, number: i32) {
+        self.chosen_formation = Some(number);
+    }
+
+    /// Whether a link chosen outside the quick menu waits for the next Run.
+    pub fn formation_chosen(&self) -> bool {
+        self.chosen_formation.is_some()
+    }
+
+    /// A text member the window was given.
+    pub fn text(&self, member: u16) -> Option<Arc<[u8]>> {
+        self.text.get(&member).cloned()
+    }
+
     pub fn request(&mut self, message: u32) {
         match message {
             0x3ea => self.item_request = true,
@@ -1639,10 +1682,11 @@ impl TacticsWindowManager {
         sync: f32,
         host: &mut impl TacticsPresentationHost,
     ) -> io::Result<()> {
+        let items_only = std::mem::take(&mut self.items_only);
         if !facts.can_pause {
             return Self::sound(host, TacticsSound::Warning);
         }
-        if facts.item_restriction != 0 && !facts.order_list {
+        if facts.item_restriction != 0 && (!facts.order_list || items_only) {
             return Ok(());
         }
         self.set_pause(true, host)?;
@@ -1654,7 +1698,7 @@ impl TacticsWindowManager {
             sync,
             host,
         )?);
-        self.mode = if facts.order_list {
+        self.mode = if facts.order_list && !items_only {
             TacticsMode::Tactics
         } else {
             TacticsMode::Items
@@ -1694,6 +1738,8 @@ impl TacticsWindowManager {
             }
         } else if self.item_request {
             self.open_pause(facts, sync, host)?;
+        } else if let Some(number) = self.chosen_formation.take() {
+            self.pick_formation(number, facts, sync, host)?;
         }
         Ok(())
     }
@@ -1719,7 +1765,22 @@ impl TacticsWindowManager {
                 .iter()
                 .position(|mask| pressed & mask != 0)
         {
-            let mut number = self.shortcuts[slot];
+            self.pick_formation(self.shortcuts[slot], facts, sync, host)?;
+        }
+        // Source processes the item request even when QuickMenu just closed.
+        if self.item_request {
+            self.open_pause(facts, sync, host)?;
+        }
+        Ok(())
+    }
+    fn pick_formation(
+        &mut self,
+        mut number: i32,
+        facts: &TacticsWindowFacts,
+        sync: f32,
+        host: &mut impl TacticsPresentationHost,
+    ) -> io::Result<()> {
+        {
             if number == facts.active_formation {
                 number = 0;
             }
@@ -1742,10 +1803,6 @@ impl TacticsWindowManager {
                     self.show_announce(number, 3, f32::MAX, sync, host)?;
                 }
             }
-        }
-        // Source processes the item request even when QuickMenu just closed.
-        if self.item_request {
-            self.open_pause(facts, sync, host)?;
         }
         Ok(())
     }
@@ -1997,6 +2054,7 @@ impl TacticsWindowManager {
                     marker: self.marker,
                 })?;
             }
+            self.played = self.played.wrapping_add(1);
         }
         self.show_announce(self.selected, if item { 1 } else { 2 }, 180.0, sync, host)?;
         if !item {
@@ -2550,6 +2608,10 @@ impl TacticsWindowManager {
             self.selected as u32,
             u32::from(self.item_request),
             u32::from(self.formation_request),
+            u32::from(self.items_only),
+            self.chosen_formation
+                .map_or(u32::MAX, |number| number as u32),
+            self.played,
             self.formation_time.to_bits(),
             self.last_sync.to_bits(),
             self.announce_time.to_bits(),

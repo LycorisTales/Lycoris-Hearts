@@ -19,11 +19,13 @@ impl World {
         let primitives = self.battle_floating_frames();
         let menus = self.battle_tactics_menu_frames();
         let results = self.battle_results_frames();
+        let kh2_menu = self.kh2_menu_frame();
         if huds.is_empty()
             && fence.is_none()
             && primitives.is_empty()
             && menus.is_empty()
             && results.is_empty()
+            && kh2_menu.is_none()
         {
             return None;
         }
@@ -37,6 +39,7 @@ impl World {
             }
         }
         textures.sort_unstable_by_key(|texture| texture.slot);
+        let fence_right = fence.is_some() && self.kh2_fence_right();
         Some(BattleWindowFrame {
             huds,
             fence,
@@ -44,6 +47,8 @@ impl World {
             menus,
             results,
             textures,
+            kh2_menu,
+            fence_right,
         })
     }
 }

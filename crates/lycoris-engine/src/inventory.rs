@@ -1,9 +1,15 @@
 use lycoris_formats::item_parameters::ItemParameters;
 use std::io;
 
-pub const SPECIAL_BANK_CAPACITY: usize = 10;
+pub const SPECIAL_BANK_CAPACITY: usize = 20;
 
-pub const NORMAL_BANK_CAPACITY: usize = 100;
+pub const NORMAL_BANK_CAPACITY: usize = 200;
+pub const TOTAL_CAPACITY: usize = SPECIAL_BANK_CAPACITY + NORMAL_BANK_CAPACITY;
+
+// Disc records have fixed offsets even when the runtime banks are larger.
+pub(crate) const NATIVE_SPECIAL: usize = 10;
+pub(crate) const NATIVE_NORMAL: usize = 100;
+pub(crate) const EXTRA_BYTES: usize = 4 * (TOTAL_CAPACITY - NATIVE_SPECIAL - NATIVE_NORMAL);
 
 pub const MAX_STACK: u32 = 99;
 
@@ -55,12 +61,71 @@ fn item_individual(table: &ItemParameters<'_>, item: u32) -> io::Result<bool> {
 #[serde_with::serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PersonalInventory {
-    pub first: [ItemInfo; 10],
-    #[serde_as(as = "[_; 100]")]
-    pub second: [ItemInfo; 100],
+    pub first: [ItemInfo; SPECIAL_BANK_CAPACITY],
+    #[serde_as(as = "[_; NORMAL_BANK_CAPACITY]")]
+    pub second: [ItemInfo; NORMAL_BANK_CAPACITY],
+}
+
+impl Default for PersonalInventory {
+    fn default() -> Self {
+        Self {
+            first: [ItemInfo::empty(); SPECIAL_BANK_CAPACITY],
+            second: [ItemInfo::empty(); NORMAL_BANK_CAPACITY],
+        }
+    }
 }
 
 impl PersonalInventory {
+    pub(crate) fn extra_slots(&self) -> impl Iterator<Item = &ItemInfo> {
+        self.first[NATIVE_SPECIAL..]
+            .iter()
+            .chain(&self.second[NATIVE_NORMAL..])
+    }
+
+    pub(crate) fn has_extra_slots(&self) -> bool {
+        self.extra_slots().any(|entry| entry.0 != [0; 4])
+    }
+
+    pub(crate) fn append_extra_slots(&self, out: &mut Vec<u8>) {
+        for entry in self.extra_slots() {
+            out.extend_from_slice(&entry.0);
+        }
+    }
+
+    pub(crate) fn restore_extra_slots(&mut self, data: &[u8]) -> io::Result<()> {
+        if data.len() != EXTRA_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid extended inventory size",
+            ));
+        }
+        for (slot, bytes) in self.first[NATIVE_SPECIAL..]
+            .iter_mut()
+            .chain(&mut self.second[NATIVE_NORMAL..])
+            .zip(data.as_chunks::<4>().0)
+        {
+            slot.0 = *bytes;
+        }
+        Ok(())
+    }
+
+    /// Character battle copies can carry extra slots after the disc layout.
+    pub(crate) fn from_battle_bytes(bytes: &[u8]) -> io::Result<Self> {
+        let mut inventory = Self::from_personal_bytes(bytes)?;
+        if bytes.len() > crate::personal::PERSONAL_BYTES {
+            inventory.restore_extra_slots(&bytes[crate::personal::PERSONAL_BYTES..])?;
+        }
+        Ok(inventory)
+    }
+
+    pub fn free_slots(&self, special: bool) -> usize {
+        if special {
+            SPECIAL_BANK_CAPACITY - self.special_count()
+        } else {
+            NORMAL_BANK_CAPACITY - self.normal_count()
+        }
+    }
+
     /// Copy only the inventory banks, retaining every byte in each record.
     /// The caller keeps the surrounding personal-data record and source identity.
     pub fn from_personal_bytes(bytes: &[u8]) -> io::Result<Self> {
@@ -70,18 +135,15 @@ impl PersonalInventory {
                 "personal inventory banks truncated",
             )
         })?;
-        let entry = |index: usize| {
-            ItemInfo([
-                banks[index * 4],
-                banks[index * 4 + 1],
-                banks[index * 4 + 2],
-                banks[index * 4 + 3],
-            ])
-        };
-        Ok(Self {
-            first: std::array::from_fn(entry),
-            second: std::array::from_fn(|index| entry(index + 10)),
-        })
+        let mut inventory = Self::default();
+        for (slot, bytes) in inventory.first[..NATIVE_SPECIAL]
+            .iter_mut()
+            .chain(&mut inventory.second[..NATIVE_NORMAL])
+            .zip(banks.as_chunks::<4>().0)
+        {
+            slot.0 = *bytes;
+        }
+        Ok(inventory)
     }
 
     pub fn entries(&self) -> impl Iterator<Item = &ItemInfo> {
@@ -128,6 +190,28 @@ impl PersonalInventory {
 
     pub fn normal_count(&self) -> usize {
         self.second.iter().take_while(|e| e.item() != 0).count()
+    }
+
+    /// Puts `info` right after entry `index` (counted as [`Self::entries`]
+    /// counts) in that entry's bank, the later entries moving down one; fails
+    /// when there is no such entry or the bank is full.
+    pub fn insert_after(&mut self, index: usize, info: ItemInfo) -> io::Result<()> {
+        let special = self.special_count();
+        let (bank, at) = if index < special {
+            (&mut self.first[..], index)
+        } else {
+            (&mut self.second[..], index - special)
+        };
+        let count = bank.iter().take_while(|e| e.item() != 0).count();
+        if at >= count || count >= bank.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "no entry to insert after, or the bank is full",
+            ));
+        }
+        bank.copy_within(at + 1..count, at + 2);
+        bank[at + 1] = info;
+        Ok(())
     }
 
     fn bank_mut(&mut self, special: bool) -> &mut [ItemInfo] {
@@ -489,3 +573,50 @@ pub fn apply_command_19(
 pub const COMMAND_19_NO_PERSON: i32 = -1;
 
 pub const COMMAND_19_RESULT_VALUE: i32 = 17;
+
+#[cfg(test)]
+mod insert_tests {
+    use super::*;
+
+    fn info(item: u16, count: u8) -> ItemInfo {
+        let [lo, hi] = item.to_le_bytes();
+        ItemInfo([lo, hi, count, 0])
+    }
+
+    #[test]
+    fn expanded_inventory_battle_copy_keeps_native_offsets() -> io::Result<()> {
+        let mut person = crate::personal::PersonalData::cleared();
+        person.inventory.first.fill(info(5, 1));
+        person.inventory.second.fill(info(823, 2));
+        person.inventory.first[19] = info(6, 3);
+        person.inventory.second[199] = info(824, 99);
+        let mut bytes = person.to_bytes().to_vec();
+        let native = PersonalInventory::from_battle_bytes(&bytes)?;
+        assert_eq!((native.special_count(), native.normal_count()), (10, 100));
+        assert_eq!(native.second[0], info(823, 2));
+        person.inventory.append_extra_slots(&mut bytes);
+        assert_eq!(
+            PersonalInventory::from_battle_bytes(&bytes)?,
+            person.inventory
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn insert_after_shifts_the_rest_of_its_bank() {
+        let mut inventory = PersonalInventory::default();
+        inventory.first[0] = info(5, 1);
+        for (slot, item) in [823u16, 826, 832].into_iter().enumerate() {
+            inventory.second[slot] = info(item, 9);
+        }
+        // Entry 2 is the normal bank's second row (826).
+        inventory.insert_after(2, info(974, 9)).unwrap();
+        let items: Vec<u16> = inventory.entries().map(ItemInfo::item).collect();
+        assert_eq!(items, [5, 823, 826, 974, 832]);
+        // Past the last entry there is nothing to follow.
+        assert!(inventory.insert_after(5, info(974, 1)).is_err());
+        // A full bank refuses.
+        inventory.first.fill(info(5, 1));
+        assert!(inventory.insert_after(0, info(6, 1)).is_err());
+    }
+}

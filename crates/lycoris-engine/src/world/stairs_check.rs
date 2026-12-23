@@ -42,6 +42,11 @@ pub(super) fn character_run(actor: &mut Actor) -> io::Result<()> {
     {
         return Ok(());
     }
+    // Mod feature `kh2-combo`: a jump hovers with the landscape follow off.
+    if actor.fall.as_ref().is_some_and(|fall| fall.section == 11) && actor.floor.attribute & 2 == 0
+    {
+        return Ok(());
+    }
     // Byte 1 of the landed collision payload the field character run copies
     // from the background. Its no-follow arm zeroes the payload; `land_normal`
     // carries that clear.

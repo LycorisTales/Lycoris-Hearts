@@ -939,6 +939,12 @@ pub enum EffectCommand {
         actor: ActorId,
         amount: f32,
     },
+    /// Mod feature `kh2-combo`: the Ether restores `share` hundredths of a
+    /// percent of the target's KH2 MP (Jack's only).
+    Kh2Mp {
+        actor: ActorId,
+        share: u32,
+    },
     SetAilmentParameter {
         actor: ActorId,
         ailment: u8,
@@ -1355,6 +1361,8 @@ fn admitted(id: u32, frame: EffectFrame) -> bool {
         0x5a => matches!(group, 0 | 11),
         0x5b => group == 0,
         0x5c => group == 9,
+        // Mod feature `kh2-combo`: the Ether.
+        0x83 => group == 9,
         0x5d..=0x5e | 0x60..=0x61 => group == 14,
         0x62..=0x70 | 0x81 => group == 12,
         0x7a..=0x7c => group == 9 && frame.in_battle,
@@ -1690,6 +1698,16 @@ fn revision_hook(revision: &mut EffectRevisions, effect: u32, value: u32, add: b
             }
         }
         _ => {}
+    }
+}
+
+/// The reward revision an equipped item with special effect word
+/// `special_effect` and value `value` adds; nothing for other effects.
+pub fn equipment_reward_delta(special_effect: u16, value: u32) -> RewardRevisions {
+    if special_effect >> 12 == 2 {
+        reward_delta(u32::from(special_effect & 0xfff), value, true)
+    } else {
+        RewardRevisions::default()
     }
 }
 
@@ -2499,6 +2517,13 @@ impl EffectManager {
                 output.push(EffectCommand::AddVolty {
                     actor: target.identity.actor,
                     amount: request.value as f32,
+                });
+                return Ok(output);
+            }
+            0x83 => {
+                output.push(EffectCommand::Kh2Mp {
+                    actor: target.identity.actor,
+                    share: request.value.saturating_mul(100),
                 });
                 return Ok(output);
             }

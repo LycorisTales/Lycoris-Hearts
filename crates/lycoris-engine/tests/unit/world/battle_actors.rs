@@ -1528,3 +1528,82 @@ fn hit_cure_deletes_a_control_with_no_effect_behind_it() -> io::Result<()> {
     }
     Ok(())
 }
+
+/// Mod feature `kh2-combo`: the battle's end takes the pad from Jack (control
+/// 0x100, plugins locked), but KH2 keeps him while a move holds him, with
+/// every button released, so a jump falls and lands instead of hanging in
+/// the air. Once nothing holds him KH2 lets go.
+#[test]
+fn kh2_jack_plays_out_his_move_after_the_battle_end_takes_the_pad() -> io::Result<()> {
+    use crate::combat::kh2_combo::{Data, Flight, Keyblades, State};
+    let (mut world, hero, _) = camp_combo_fixture()?;
+    world.set_kh2_combo(Some(Data {
+        motions: Vec::new(),
+        limit: 3,
+        defense: None,
+        air: None,
+        levels: None,
+        support: None,
+        cues: Default::default(),
+        trail: None,
+        casters: None,
+        shapes: Default::default(),
+        knock: None,
+        keyblade: Some(Keyblades {
+            class: 1,
+            set: 1,
+            outfit_set: 1,
+            first_item: 1,
+            last_item: 1,
+            base_class: 1,
+        }),
+        keyblade_sets: Default::default(),
+        magic: None,
+        limit_attack: None,
+        ether: None,
+        scan: None,
+    }));
+    world.battle.character_mut(hero).unwrap().controlled_hero = true;
+    let gliding = State {
+        flight: Some(Flight {
+            stick: [1.0, 0.0],
+            jump_held: true,
+            glide_held: true,
+            ..Flight::default()
+        }),
+        square_held: true,
+        ..State::default()
+    };
+    let plugin = world.battle.plugins.get_mut(&hero).unwrap();
+    plugin.ids[0] = 0x101;
+    plugin.kh2_combo = Some(gliding.clone());
+    assert!(world.kh2_combo_owner(hero));
+    assert!(!world.kh2_combo_settling(hero));
+    // The pad still drives him: his input stays his own.
+    world.kh2_combo_settle_input(hero);
+    assert_eq!(world.battle.plugins[&hero].kh2_combo, Some(gliding));
+
+    let plugin = world.battle.plugins.get_mut(&hero).unwrap();
+    plugin.ids[0] = 0x100;
+    plugin.activation_locked = true;
+    assert!(world.kh2_combo_owner(hero));
+    assert!(world.kh2_combo_settling(hero));
+    world.kh2_combo_settle_input(hero);
+    let state = world.battle.plugins[&hero].kh2_combo.clone().unwrap();
+    let flight = state.flight.unwrap();
+    assert_eq!(flight.stick, [0.0; 2]);
+    assert!(!flight.jump_held && !flight.glide_held && !state.square_held);
+
+    // Down and standing: nothing holds him, so KH2 lets go.
+    world.battle.plugins.get_mut(&hero).unwrap().kh2_combo = Some(State::default());
+    assert!(!world.kh2_combo_owner(hero));
+    // The pad taken away mid-battle is not the battle's end.
+    let plugin = world.battle.plugins.get_mut(&hero).unwrap();
+    plugin.activation_locked = false;
+    plugin.kh2_combo = Some(State {
+        motion: Some(0),
+        ..State::default()
+    });
+    assert!(!world.kh2_combo_owner(hero));
+    Ok(())
+}

@@ -31,10 +31,16 @@ pub fn can_receive(
     }
     let owned = person.inventory.one_item_num(table, u32::from(item))?;
     let individual = table.record(u32::from(item))?.bytes()[0x16] & 0x10 != 0;
-    Ok(owned != 99 && (!(individual || owned == 0) || person.inventory.normal_count() != 100))
+    let special = crate::inventory::special_bank(table, u32::from(item))?;
+    Ok(if individual {
+        person.inventory.free_slots(special) > 0
+    } else {
+        owned < crate::inventory::MAX_STACK
+            && (owned > 0 || person.inventory.free_slots(special) > 0)
+    })
 }
 
-/// The possession slots that count against the 100-slot bag: every entry
+/// The possession slots that count against the normal bank: every entry
 /// whose item is not in the special bank.
 pub fn carried_count(table: &ItemParameters<'_>, person: &PersonalData) -> io::Result<u32> {
     let mut count = 0u32;
@@ -53,15 +59,17 @@ pub fn purchase_maximum(
     price: u32,
 ) -> io::Result<u8> {
     let individual = table.record(u32::from(item))?.bytes()[0x16] & 0x10 != 0;
+    let special = crate::inventory::special_bank(table, u32::from(item))?;
+    let free = buyer.inventory.free_slots(special) as u32;
     let capacity = if individual {
-        100u32.saturating_sub(carried_count(table, buyer)?).min(99)
+        free.min(crate::inventory::MAX_STACK)
     } else {
-        99u32.saturating_sub(
-            buyer
-                .inventory
-                .search(u32::from(item), 0)
-                .map_or(0, |(_, entry)| u32::from(entry.quantity())),
-        )
+        let owned = buyer.inventory.one_item_num(table, u32::from(item))?;
+        if free == 0 && owned == 0 {
+            0
+        } else {
+            crate::inventory::MAX_STACK.saturating_sub(owned)
+        }
     };
     let affordable = if price == 0 {
         capacity

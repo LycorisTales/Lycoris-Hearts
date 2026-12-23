@@ -461,6 +461,10 @@ pub struct ActionState {
     pub super_armour: bool,
     pub damage_chain: u32,
     pub damage_chain_time: f32,
+    /// Mod feature `kh2-combo`: the KH2 revenge counter, raised by each KH2
+    /// hit's revenge value and drained by 1 a tick.
+    #[serde(default)]
+    pub kh2_revenge: f32,
     pub guard_chain: u32,
     pub guard_chain_time: f32,
     pub juggle_count: u32,
@@ -559,6 +563,7 @@ impl ActionState {
             super_armour: false,
             damage_chain: 0,
             damage_chain_time: 0.0,
+            kh2_revenge: 0.0,
             guard_chain: 0,
             guard_chain_time: 0.0,
             juggle_count: 0,
@@ -2083,6 +2088,9 @@ impl ActionState {
             facts.delta,
         );
         tick_chain(&mut self.juggle_time, &mut self.juggle_count, facts.delta);
+        if self.kh2_revenge > 0.0 {
+            self.kh2_revenge = (self.kh2_revenge - facts.delta).max(0.0);
+        }
         if !facts.airborne {
             self.juggle_count = 0;
             self.juggle_time = 0.0;
@@ -2293,6 +2301,12 @@ impl ActionState {
         for value in [self.damage_chain, self.guard_chain, self.juggle_count] {
             fold(value);
         }
+        // Folded only while it runs, so sessions without KH2 hits keep their
+        // digests.
+        if self.kh2_revenge > 0.0 {
+            fold(0x4b32_5256);
+            fold(self.kh2_revenge.to_bits());
+        }
         for value in [
             self.guard_counter_source,
             self.guard_counter_window,
@@ -2474,6 +2488,9 @@ fn invalid(message: &str) -> io::Error {
 fn refused(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::WouldBlock, message)
 }
+
+#[path = "kh2_combo_action.rs"]
+mod kh2_combo_action;
 
 #[cfg(test)]
 #[path = "../../tests/unit/combat/action.rs"]

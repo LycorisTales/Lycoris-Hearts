@@ -659,12 +659,50 @@ pub(crate) fn draw_laid_with_local(
         anchor,
         laid,
         message_colour,
+        false,
         bank,
         sequence,
         diagnostics,
         |laid| {
             let slots = page_slots(laid, laid.drawn, bank);
             build_atlases(font, local_tiles, &slots, key, raster)
+        },
+    )
+}
+
+/// [`draw_laid_with_local`] for text that carries button glyphs: those keep
+/// their own colours, as in the message windows, while the words take the
+/// object's colour.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_laid_with_buttons(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    plate: &paf::Paf,
+    index: usize,
+    anchor: [i16; 2],
+    laid: LaidPage,
+    key: u64,
+    bank: usize,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<usize> {
+    draw_laid_with(
+        items,
+        images,
+        plate,
+        index,
+        anchor,
+        laid,
+        None,
+        true,
+        bank,
+        sequence,
+        diagnostics,
+        |laid| {
+            let slots = page_slots(laid, laid.drawn, bank);
+            build_atlases(font, None, &slots, key, raster)
         },
     )
 }
@@ -680,6 +718,7 @@ pub(crate) fn draw_laid_with(
     anchor: [i16; 2],
     mut laid: LaidPage,
     message_colour: Option<u32>,
+    buttons_own_colour: bool,
     bank: usize,
     sequence: &mut u32,
     diagnostics: &mut Vec<String>,
@@ -707,7 +746,13 @@ pub(crate) fn draw_laid_with(
     for glyph in &glyphs {
         items.push(overlay::glyph_quad_at(
             glyph.rect,
-            reflect_glyph_colour(primitive.colour, message_colour, glyph.colour),
+            if buttons_own_colour
+                && glyph.slot.source == lycoris_formats::font::GLYPH_SOURCE_FONT_MEMBER0
+            {
+                reflect_glyph_colour(primitive.colour, Some(0x8080_8080), glyph.colour)
+            } else {
+                reflect_glyph_colour(primitive.colour, message_colour, glyph.colour)
+            },
             glyph.texture,
             u16::try_from(primitive.depth).unwrap_or(995),
             *sequence,

@@ -352,6 +352,7 @@ fn snapshot(tick: u64, actors: usize) -> TickSnapshot {
             clock: lycoris_engine::world::clock::WorldClock::default(),
 
             colour_rate: [1.0; 4],
+            background_tint: [128; 3],
             environment_colour: None,
             ambient: None,
             camp_clear: false,
@@ -371,6 +372,8 @@ fn snapshot(tick: u64, actors: usize) -> TickSnapshot {
         particles: lycoris_engine::session::ParticlePresentation::default(),
         sprites: Vec::new(),
         tails: Vec::new(),
+        kh2_trails: Vec::new(),
+        kh2_frame_history: false,
         particle_map: None,
         particle_actors: Vec::new(),
         active_slots: vec![0],

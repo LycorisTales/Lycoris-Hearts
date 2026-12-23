@@ -324,6 +324,9 @@ fn personal_facts(volty: bool) -> crate::world::camp_personal::CampPersonalPrese
         technique_requirements: Some([0, 1, 5, 5, 5, 5, 5, 5, 5, 5, 5]),
         volty_second_row: Some(false),
         ailment: 0,
+        attacks_hidden: false,
+        kh2_shortcuts: Default::default(),
+        kh2_spell_tiers: [0; 6],
     }
 }
 

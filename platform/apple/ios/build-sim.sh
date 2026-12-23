@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build Lycoris Tales for the iOS Simulator on an Apple Silicon Mac, install it
+# Build Lycoris Hearts for the iOS Simulator on an Apple Silicon Mac, install it
 # on the booted simulator and launch it. Use it to try iPad and iPhone shapes
 # (including any new model Xcode ships a simulator for) without the device.
 #
@@ -47,13 +47,13 @@ fi
 cd "$repo"
 rustup target add aarch64-apple-ios-sim > /dev/null
 export IPHONEOS_DEPLOYMENT_TARGET=16.0
-cargo build --release --locked --target aarch64-apple-ios-sim -p lycoris-app --bin LycorisTales
+cargo build --release --locked --target aarch64-apple-ios-sim -p lycoris-app --bin LycorisHearts
 
-bundle_id="com.lycoristales.LycorisTales"
+bundle_id="com.LycorisTales.LycorisHearts"
 work="$(mktemp -d)"
-app="$work/Lycoris Tales.app"
+app="$work/Lycoris Hearts.app"
 mkdir -p "$app"
-cp "$CARGO_TARGET_DIR/aarch64-apple-ios-sim/release/LycorisTales" "$app/"
+cp "$CARGO_TARGET_DIR/aarch64-apple-ios-sim/release/LycorisHearts" "$app/"
 version="$(bundle_version)"
 # The device Info.plist, naming the simulator platform instead.
 sed -e "s/@VERSION@/$version/g" \

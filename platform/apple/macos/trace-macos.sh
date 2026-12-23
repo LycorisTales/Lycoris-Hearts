@@ -27,9 +27,9 @@ fi
 # the loop ends with this script.
 memory="$logs/memory-$stamp.log"
 sample_memory() {
-  echo "Lycoris Tales memory samples, $(date), every 5 s while LycorisTales runs"
+  echo "Lycoris Hearts memory samples, $(date), every 5 s while LycorisHearts runs"
   while kill -0 "$$" 2> /dev/null; do
-    if pgrep -x LycorisTales > /dev/null; then
+    if pgrep -x LycorisHearts > /dev/null; then
       echo "== $(date +%H:%M:%S)"
       vm_stat || true
       sysctl vm.swapusage kern.memorystatus_vm_pressure_level kern.memorystatus_level || true

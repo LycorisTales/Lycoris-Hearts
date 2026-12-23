@@ -773,7 +773,7 @@ impl GameProfile {
                 && bank.len() > crate::inventory::SPECIAL_BANK_CAPACITY
             {
                 return Err(invalid(format!(
-                    "character {character}: {} special items exceed the ten-entry bank at record offset 0x84",
+                    "character {character}: {} special items exceed the 20-slot bank",
                     bank.len()
                 )));
             }
@@ -781,7 +781,7 @@ impl GameProfile {
                 && bank.len() > crate::inventory::NORMAL_BANK_CAPACITY
             {
                 return Err(invalid(format!(
-                    "character {character}: {} normal items exceed the hundred-entry bank at record offset 0xAC",
+                    "character {character}: {} normal items exceed the 200-slot bank",
                     bank.len()
                 )));
             }

@@ -96,6 +96,8 @@ pub struct TouchFacts {
     /// Event flags 891 / 892.
     pub talk_disabled: bool,
     pub kick_disabled: bool,
+    /// With a Keyblade, Square takes Kick and Cross becomes Jump.
+    pub square_kick: bool,
     /// The buttons a script prompt accepts (`PadState::decide_bits`).
     pub decide_bits: u16,
 }
@@ -229,6 +231,7 @@ pub(crate) fn facts(world: &lycoris_engine::world::World) -> TouchFacts {
         movie_skippable: movie.state_4c.then_some(movie.skippable),
         talk_disabled: flag(BUTTON_CONFIG_FLAG_A),
         kick_disabled: flag(BUTTON_CONFIG_FLAG_B),
+        square_kick: world.field_kick_button() == lycoris_engine::pad::SQUARE,
         decide_bits: world.pad.decide_bits(),
     }
 }

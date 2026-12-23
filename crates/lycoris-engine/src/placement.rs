@@ -176,6 +176,16 @@ pub struct CharacterFile {
 }
 
 pub fn character_file(entity: u32, build: GameBuild) -> Option<CharacterFile> {
+    // An equipment model a mod adds is a file of its own past the disc's.
+    if let Some(disk) = lycoris_formats::datacenter::added_equipment_disk(entity) {
+        return Some(CharacterFile {
+            entity,
+            disk,
+            group: 3,
+            category: catalog::Category::Weapon,
+            id_in_category: entity - 3000,
+        });
+    }
     let band = catalog::bands(build)
         .iter()
         .find(|band| (band.first_id..=band.last_id).contains(&entity))?;

@@ -256,6 +256,7 @@ impl HeldStep {
 
 /// Focus and page navigation are independent from the immutable committed snapshot.
 pub(crate) struct NativeSettings {
+    required_help: Option<&'static str>,
     artwork: Option<SettingsArtwork>,
     artwork_source: Option<PathBuf>,
     pub(crate) artwork_error: Option<String>,
@@ -305,6 +306,7 @@ impl Default for NativeSettings {
 impl NativeSettings {
     pub(crate) fn new() -> Self {
         Self {
+            required_help: None,
             artwork: None,
             artwork_source: None,
             artwork_error: None,
@@ -336,7 +338,18 @@ impl NativeSettings {
             flau: None,
         }
     }
+    pub(crate) fn open_required_mod(&mut self, failed: bool) {
+        self.open();
+        self.push_page(Page::Option(OptionId::Mods));
+        self.required_help = Some(if failed {
+            "mods.required_failed"
+        } else {
+            "mods.required"
+        });
+    }
+
     pub(crate) fn open(&mut self) {
+        self.required_help = None;
         crate::mods_page::discard_pending();
         self.nested.clear();
         self.root = PageFocus::root();
@@ -701,7 +714,16 @@ impl NativeSettings {
                 room: None,
             },
             Page::Option(option) => {
-                let window = screens::option_window(*option, session, devices, context);
+                let mut window = screens::option_window(*option, session, devices, context);
+                if let Some(help) = self.required_help {
+                    for (i, row) in window.rows.iter_mut().enumerate() {
+                        if i == 0 && row.enabled {
+                            row.comment = words::screen(help);
+                        } else {
+                            row.enabled = false;
+                        }
+                    }
+                }
                 NativeView {
                     kind: WindowKind::Option,
                     title: window.title,
@@ -1789,7 +1811,14 @@ impl NativeSettings {
         }
         // A touch screen has neither Escape nor a right-click, and the
         // on-screen pad hides in Settings. Deeper pages have their own Back.
+        if self.required_help.is_some() {
+            input = MenuInput {
+                confirm: input.confirm,
+                ..Default::default()
+            };
+        }
         if context.touch_back
+            && self.required_help.is_none()
             && !context.paused
             && !self.nested.is_empty()
             && self.closing_fade.is_none()
@@ -1921,7 +1950,13 @@ impl NativeSettings {
             crate::mods_page::refresh_if_older(MODS_REFRESH);
         }
         let view = self.native_view(&page, session, devices, context);
-        let count = view.rows.len();
+        // The list remains visible, but only Open Mods Folder has a hit
+        // area or accepts focus until the required archive is installed.
+        let count = if self.required_help.is_some() {
+            1
+        } else {
+            view.rows.len()
+        };
         if let Focus::Row(index) = self.current().focus
             && index >= count
         {
@@ -4453,6 +4488,31 @@ mod tests {
         harness.menu.reset = None;
         harness.open_option(OptionId::TextFont);
         assert!(harness.label_bounds(crate::VERSION_LABEL).is_none());
+    }
+
+    #[test]
+    fn required_mod_only_accepts_the_folder_command() {
+        let mut harness = UiHarness::new();
+        crate::mods_page::refresh();
+        harness.menu.open_required_mod(false);
+        harness.settle();
+        for key in [
+            egui::Key::Escape,
+            egui::Key::ArrowDown,
+            egui::Key::End,
+            egui::Key::ArrowRight,
+        ] {
+            let actions = harness.key(key);
+            assert!(close_intents(&actions).is_empty());
+            assert_eq!(harness.menu.current().page, Page::Option(OptionId::Mods));
+            assert_eq!(harness.menu.current().focus, Focus::Row(0));
+        }
+        let actions = harness.key(egui::Key::Enter);
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, NativeSettingsAction::OpenModsFolder))
+        );
     }
 
     #[test]

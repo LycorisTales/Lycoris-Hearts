@@ -1034,7 +1034,14 @@ impl World {
             .clone()
             .ok_or_else(|| invalid("selected Pad control has no prepared state"))?;
         let mut fast = self.particles.random().parts().0;
-        let input = self.battle.pad;
+        // Mod feature `kh2-combo`: Jack's face buttons are the KH2 layout's.
+        let raw = self.battle.pad;
+        let kh2 = self.kh2_combo_owner(id);
+        let input = if kh2 {
+            super::kh2_combo::radiata_pad(raw, self.kh2_reaction(id).is_some())
+        } else {
+            raw
+        };
         let frame = pad.process(
             input,
             PadFacts {
@@ -1114,6 +1121,10 @@ impl World {
                     .ok_or_else(|| invalid("battle control character was deleted"))?
                     .target = target;
             }
+        }
+        if kh2 {
+            let raw = self.kh2_menu_run(assets, id, raw, interpreter)?;
+            self.kh2_combo_buttons(assets, id, raw, frame.movement, &mut interpreter.random)?;
         }
         if let Some(action) = frame.action {
             match action {
@@ -1266,6 +1277,11 @@ impl World {
             )?;
         }
         if frame.camera_enabled {
+            let input = if kh2 {
+                super::kh2_combo::kh2_menu::camera_pad(raw, input)
+            } else {
+                input
+            };
             self.battle_player_camera_run(id, input, sync, pad.locked)?;
         }
         Ok(())
@@ -1400,6 +1416,10 @@ impl World {
             .ok_or_else(|| invalid("hit camera character absent"))?
             .action
             .chain_step;
+        // Mod feature `kh2-combo`: a KH2 string does not pull the camera in.
+        // With no chain the hit camera keeps its level at rest (and lets go of
+        // one it held).
+        let chain = if self.kh2_combo_owner(id) { 0 } else { chain };
         let hit = self
             .battle
             .plugins
@@ -1518,7 +1538,7 @@ impl World {
         Ok(())
     }
 
-    fn battle_control_sound(&mut self, id: u32) {
+    pub(crate) fn battle_control_sound(&mut self, id: u32) {
         self.push_audio_request(super::audio::AudioRequestKind::SePlay {
             bank: 0,
             id,

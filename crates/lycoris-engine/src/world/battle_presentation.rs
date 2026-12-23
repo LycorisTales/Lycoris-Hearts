@@ -737,7 +737,17 @@ impl World {
             .retiring_huds
             .iter()
             .chain(self.battle.presentation.hud.iter())
-            .filter_map(HeroHud::frame)
+            .filter_map(|hud| {
+                let mut frame = hud.frame()?;
+                frame.kh2_mp = self.kh2_mp_gauge_frame(&hud.kh2_mp);
+                // The target's gauge leaves with the HUD.
+                frame.kh2_scan = if hud.exit_requested {
+                    None
+                } else {
+                    self.kh2_scan_frame(&hud.kh2_scan)
+                };
+                Some(frame)
+            })
             .collect()
     }
     pub fn battle_fence_frame(&self) -> Option<Arc<paf::Paf>> {
@@ -1123,6 +1133,10 @@ impl World {
                 io::ErrorKind::InvalidData,
                 "non-finite battle hit-stop",
             ));
+        }
+        // KH2 combat has no hit stop, whoever lands the hit.
+        if self.kh2_keyblade_equipped() {
+            return Ok(());
         }
         if self.battle_can_pause()? {
             self.script_pause = super::script_pause::ScriptPauseFloat::from_bits(value.to_bits());

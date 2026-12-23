@@ -74,6 +74,45 @@ pub struct EntityLocation {
     pub group: usize,
     pub slot: usize,
 }
+/// Equipment entities a mod adds past the disc's band: each is one model
+/// (`#0.1`) served as a file of its own at [`added_equipment_disk`].
+pub const ADDED_EQUIPMENT_FIRST: u32 = 3187;
+pub const ADDED_EQUIPMENT_LAST: u32 = 3299;
+/// Added equipment files sit far past every disc file number.
+pub const ADDED_EQUIPMENT_DISK_BASE: u32 = 100_000;
+
+/// The file an added equipment entity's model is served as.
+pub fn added_equipment_disk(id: u32) -> Option<DiskIndex> {
+    (ADDED_EQUIPMENT_FIRST..=ADDED_EQUIPMENT_LAST)
+        .contains(&id)
+        .then(|| DiskIndex(ADDED_EQUIPMENT_DISK_BASE + id))
+}
+
+/// The added equipment entity served as `disk`.
+pub fn added_equipment_entity(disk: DiskIndex) -> Option<u32> {
+    let id = disk.0.checked_sub(ADDED_EQUIPMENT_DISK_BASE)?;
+    (ADDED_EQUIPMENT_FIRST..=ADDED_EQUIPMENT_LAST)
+        .contains(&id)
+        .then_some(id)
+}
+
+/// An added equipment file's regions: its whole bytes are model entry 1.
+fn added_equipment_regions(file_bytes: u64) -> Vec<Region> {
+    if file_bytes == 0 {
+        return Vec::new();
+    }
+    vec![Region {
+        kind: 0,
+        offset: 0,
+        bytes: file_bytes,
+        entries: vec![Entry {
+            slot: 1,
+            offset: 0,
+            bytes: file_bytes,
+        }],
+    }]
+}
+
 pub fn entity_lookup(id: u32) -> Option<EntityLocation> {
     GROUPS
         .iter()
@@ -91,10 +130,13 @@ pub fn entity_ids() -> impl Iterator<Item = u32> {
 }
 
 pub fn entity_for_disk(disk: DiskIndex) -> Option<u32> {
-    GROUPS.iter().find_map(|&(low, high, bias, base)| {
-        let id = disk.0.checked_sub(base)?.checked_add(bias)?;
-        (low..=high).contains(&id).then_some(id)
-    })
+    GROUPS
+        .iter()
+        .find_map(|&(low, high, bias, base)| {
+            let id = disk.0.checked_sub(base)?.checked_add(bias)?;
+            (low..=high).contains(&id).then_some(id)
+        })
+        .or_else(|| added_equipment_entity(disk))
 }
 #[derive(Debug, Serialize)]
 pub struct Entry {
@@ -181,6 +223,9 @@ impl DataCenter {
     /// alias. Lookup uses the stored index only; no file size or
     /// source reads are needed. The caller's loader stores the low 16 bits.
     pub fn file_alias(&mut self, entity: u32, kind: u8, list: u16) -> io::Result<Option<u16>> {
+        if added_equipment_disk(entity).is_some() {
+            return Ok(None);
+        }
         let location =
             entity_lookup(entity).ok_or_else(|| invalid("entity outside engine ranges"))?;
         if kind >= 9 {
@@ -207,6 +252,9 @@ impl DataCenter {
     /// does not fit the file is an error for the whole entity (a wrong
     /// file/entity pairing); one entry the file cannot hold is absent alone.
     pub fn regions(&mut self, entity: u32, file_bytes: u64) -> io::Result<Vec<Region>> {
+        if added_equipment_disk(entity).is_some() {
+            return Ok(added_equipment_regions(file_bytes));
+        }
         let location =
             entity_lookup(entity).ok_or_else(|| invalid("entity outside engine ranges"))?;
         let blob = self.group(location.group)?;

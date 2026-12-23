@@ -169,6 +169,77 @@ impl BattleHitGeometry {
         )
     }
 
+    /// The first of `shapes` that touches one of `victim`'s hurt volumes: a
+    /// sphere volume stands as a sphere, a box as its point nearest the
+    /// shape's centre. Answers that shape's centre.
+    pub fn kh2_touch(
+        &self,
+        victim: ActorId,
+        shapes: &[crate::combat::kh2_combo::Placed],
+    ) -> Option<[f32; 3]> {
+        self.kh2_touch_on(victim, shapes, 0x20)
+            .map(|(centre, _)| centre)
+    }
+
+    /// The first of `shapes` that touches one of `attacker`'s live attack
+    /// volumes (the channels its attack attribute opens; `use_y` as its
+    /// collision tests). Answers that shape's centre and the touched
+    /// volume's centre.
+    pub fn kh2_attack_touch(
+        &self,
+        attacker: ActorId,
+        use_y: bool,
+        shapes: &[crate::combat::kh2_combo::Placed],
+    ) -> Option<([f32; 3], [f32; 3])> {
+        let actor = self.actor(attacker)?;
+        let mask = active_channels(0x0c, actor.attribute, !use_y);
+        if mask == 0 {
+            return None;
+        }
+        self.kh2_touch_on(attacker, shapes, mask)
+    }
+
+    /// [`Self::kh2_touch`] against `actor`'s volumes on channels `mask`;
+    /// also answers the touched volume's centre.
+    fn kh2_touch_on(
+        &self,
+        actor: ActorId,
+        shapes: &[crate::combat::kh2_combo::Placed],
+        mask: u32,
+    ) -> Option<([f32; 3], [f32; 3])> {
+        use crate::combat::kh2_combo::{Placed, touches};
+        let actor = self.actor(actor)?;
+        if !actor.handler_present {
+            return None;
+        }
+        let mut found = None;
+        actor.walk_volumes(Some(mask), |node, volume| {
+            if volume.disabled() || u32::from(node.source.volume_channel) & mask == 0 {
+                return true;
+            }
+            let (Some(matrix), Some(volume_matrix)) = (node.matrix, node.volume_matrix) else {
+                return true;
+            };
+            let centre = xyz(transform(&matrix, volume.centre()));
+            for shape in shapes {
+                let target = if volume.kind() == 1 {
+                    Placed::sphere(
+                        centre,
+                        crate::vu0::mul(volume.radius(), matrix_scale(&volume_matrix)),
+                    )
+                } else {
+                    Placed::sphere(nearest_in_box(shape.centre, volume, &matrix), 0.0)
+                };
+                if touches(&target, shape) {
+                    found = Some((shape.centre, centre));
+                    return false;
+                }
+            }
+            true
+        });
+        found
+    }
+
     pub fn retained_bytes(&self) -> usize {
         self.actors
             .values()
@@ -731,6 +802,18 @@ fn boxes_intersect(
         }
     }
     true
+}
+
+/// The point of box `volume` (in `matrix`'s frame) nearest `query`, or
+/// `query` itself inside it.
+fn nearest_in_box(query: [f32; 3], volume: Volume, matrix: &Matrix) -> [f32; 3] {
+    let local = xyz(transform(&native_inverse(matrix), homogeneous(query)));
+    let centre = volume.centre();
+    let extent = volume.extent();
+    let clamped: [f32; 3] = std::array::from_fn(|axis| {
+        local[axis].clamp(centre[axis] - extent[axis], centre[axis] + extent[axis])
+    });
+    xyz(transform(matrix, homogeneous(clamped)))
 }
 
 #[expect(

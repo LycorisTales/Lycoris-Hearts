@@ -38,8 +38,12 @@ impl World {
             .fade
             .get(0)
             .is_some_and(|effect| crate::fade::FadeEffect::working(effect) != 0);
+        // Mod feature `kh2-combo`: no talk or interaction while Jack is off
+        // the ground in a KH2 move; an event's walk would start in the air.
+        let kh2_aloft = self.kh2_field_aloft(hero);
         if !talk_disabled
             && !fade_running
+            && !kh2_aloft
             && self.application.field_game.talk_wait == 0.0
             && pad.pressed & CIRCLE != 0
             && self.start_talk_interaction(assets, hero, interpreter.as_deref_mut())?

@@ -510,6 +510,13 @@ impl CampCursorLayout {
             CampCursorPoint::TecRow(row) => {
                 (180, 182, 15 + usize::from(row), child.tec?.list_clock())
             }
+            // The Abilities screen's list is the technique list window.
+            CampCursorPoint::AbilityRow(row) => {
+                (180, 182, 15 + usize::from(row), child.abilities?.clock())
+            }
+            CampCursorPoint::ShortcutRow(row) => {
+                (180, 182, 15 + usize::from(row), child.customize?.clock())
+            }
             CampCursorPoint::Volty(row) => {
                 (210, 212, if row == 2 { 8 } else { 6 }, child.entry_clock())
             }

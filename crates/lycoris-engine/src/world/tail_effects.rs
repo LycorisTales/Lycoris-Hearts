@@ -14,6 +14,13 @@ use crate::{
 use std::collections::BTreeMap;
 use std::io;
 
+#[path = "kh2_trail.rs"]
+mod kh2_trail;
+pub use kh2_trail::Kh2Trails;
+#[path = "kh2_casters.rs"]
+mod kh2_casters;
+pub use kh2_casters::Kh2Casters;
+
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct TailRuntime {
@@ -25,12 +32,20 @@ pub struct TailRuntime {
     /// Mosaic effects in creation order, and their drawables.
     pub mosaics: Vec<crate::tail_effects::CharacterMosaic>,
     pub mosaic_draws: Vec<crate::tail_effects::MosaicDraw>,
+    /// Mod feature `kh2-combo`'s weapon trail; visual only, never saved.
+    #[serde(skip)]
+    pub kh2: Kh2Trails,
+    /// Mod feature `kh2-combo`'s attack effects; visual only, never saved.
+    #[serde(skip)]
+    pub kh2_casters: Kh2Casters,
 }
 impl TailRuntime {
     pub fn retained_bytes(&self) -> usize {
         self.mosaics.capacity() * std::mem::size_of::<crate::tail_effects::CharacterMosaic>()
             + self.mosaic_draws.capacity() * std::mem::size_of::<crate::tail_effects::MosaicDraw>()
             + self.effects.retained_bytes()
+            + self.kh2.retained_bytes()
+            + self.kh2_casters.retained_bytes()
             + self.textures.retained_bytes()
             + self.registrations.len() * (std::mem::size_of::<(u64, u64)>() + 32)
             + self.draws.capacity() * std::mem::size_of::<TailDraw>()
@@ -529,6 +544,8 @@ impl World {
             }
         }
         self.run_character_mosaics(assets)?;
+        self.run_kh2_trails(assets)?;
+        self.run_kh2_casters(assets)?;
         // The modifier is a draw-preparation owner, independent of the
         // camera. Freeze keeps the last point ring and mesh intact.
         self.reconcile_tail_registrations();

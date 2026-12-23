@@ -24,7 +24,7 @@ impl ConfigProfile {
         let sequence = NEXT_PROFILE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let root = fixtures.join(format!("{}-{unique}-{sequence}", std::process::id()));
         fs::create_dir(&root).unwrap();
-        let current = root.join("Lycoris Tales");
+        let current = root.join("Lycoris Hearts");
         Self {
             root,
             fixtures,

@@ -22,6 +22,13 @@ pub struct BattleWindowFrame {
     pub menus: Vec<super::tactics_presentation::TacticsMenuFrame>,
     pub results: Vec<super::results_presentation::ResultsMenuFrame>,
     pub textures: Vec<BattleWindowTexture>,
+    /// Mod feature `kh2-combo`: Jack's battle command menu.
+    #[serde(default)]
+    pub kh2_menu: Option<super::kh2_menu::MenuFrame>,
+    /// Mod feature `kh2-combo`: the bust-up the fence frames stands on the
+    /// screen's right, so the fence is drawn mirrored.
+    #[serde(default)]
+    pub fence_right: bool,
 }
 
 impl BattleWindowFrame {
@@ -105,6 +112,13 @@ impl BattleWindowFrame {
         for texture in &self.textures {
             fold(u32::from(texture.slot));
             fold(texture.identity);
+        }
+        fold(u32::from(self.kh2_menu.is_some()));
+        if let Some(menu) = &self.kh2_menu {
+            menu.fold_digest(fold);
+        }
+        if self.fence_right {
+            fold(0x4b32_4652);
         }
     }
 }

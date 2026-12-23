@@ -107,7 +107,7 @@ impl CampItemsChild {
             }
             rows.push(CampItemRow {
                 inventory_index: u8::try_from(index).map_err(|_| {
-                    io::Error::other("camp item index exceeds native 110-entry banks")
+                    io::Error::other("camp item index exceeds expanded inventory capacity")
                 })?,
                 item,
                 quantity: entry.quantity(),

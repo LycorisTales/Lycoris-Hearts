@@ -30,7 +30,7 @@ impl Profile {
         ));
         fs::create_dir(&root).unwrap();
         Self {
-            current: root.join("Lycoris Tales"),
+            current: root.join("Lycoris Hearts"),
             root,
             fixture_root,
         }

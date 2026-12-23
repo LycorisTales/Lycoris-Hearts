@@ -9,7 +9,7 @@ on run argv
 	activate
 	try
 		if pickerKind is "folder" then
-			set pickedItem to choose folder with prompt "Open extracted Lycoris Tales game folder" default location startFolder
+			set pickedItem to choose folder with prompt "Open extracted Lycoris Hearts game folder" default location startFolder
 		else if pickerKind is "lycostate-save" then
 			set savePath to POSIX path of (choose file name with prompt "Save Lycoris state" default name suggestedName default location startFolder)
 			if savePath does not end with ".lycostate" then set savePath to savePath & ".lycostate"
@@ -19,9 +19,9 @@ on run argv
 		else if pickerKind is "message-font" then
 			set pickedItem to choose file with prompt "Choose a message font" of type {"ttf", "otf", "public.truetype-ttf-font", "public.opentype-font"} default location startFolder
 		else if pickerKind is "title-save" then
-			set pickedItem to choose file with prompt "Import extracted Lycoris Tales title payload" default location startFolder
+			set pickedItem to choose file with prompt "Import extracted Lycoris Hearts title payload" default location startFolder
 		else
-			set pickedItem to choose file with prompt "Open Lycoris Tales ISO" of type {"iso", "public.iso-image"} default location startFolder
+			set pickedItem to choose file with prompt "Open Lycoris Hearts ISO" of type {"iso", "public.iso-image"} default location startFolder
 		end if
 	on error number -128
 		return ""

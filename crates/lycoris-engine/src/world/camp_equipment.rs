@@ -155,8 +155,8 @@ impl EquipmentScrollHand {
 #[serde_with::serde_as]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PersonalEquipment {
-    #[serde_as(as = "[_; 110]")]
-    pub rows: [EquipRow; 110],
+    #[serde_as(as = "[_; crate::inventory::TOTAL_CAPACITY]")]
+    pub rows: [EquipRow; crate::inventory::TOTAL_CAPACITY],
     pub count: u8,
     pub selected: u8,
     pub top: u8,
@@ -194,7 +194,7 @@ impl PersonalEquipment {
     /// use the same navigation rules.
     pub(super) fn navigation(count: u8, selected: u8, top: u8) -> Self {
         Self {
-            rows: [EquipRow::default(); 110],
+            rows: [EquipRow::default(); crate::inventory::TOTAL_CAPACITY],
             count,
             selected,
             top,
@@ -230,7 +230,7 @@ impl PersonalEquipment {
             table.record(u32::from(old_item))?.kind()
         };
         let mut list = Self {
-            rows: [EquipRow::default(); 110],
+            rows: [EquipRow::default(); crate::inventory::TOTAL_CAPACITY],
             count: 0,
             selected: 0,
             top: 0,
@@ -251,7 +251,7 @@ impl PersonalEquipment {
             scroll: None,
             hand: EquipmentScrollHand::default(),
         };
-        for index in 0..110 {
+        for index in 0..crate::inventory::TOTAL_CAPACITY as u32 {
             if let Some(item) = inventory.get(index) {
                 if table.record(u32::from(item.item()))?.kind() == kind {
                     list.rows[usize::from(list.count)] = EquipRow {

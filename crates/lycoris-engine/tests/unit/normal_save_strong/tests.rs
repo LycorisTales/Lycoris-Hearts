@@ -40,6 +40,8 @@ fn strong_carryover_retains_only_carried_domains_and_routes_items() -> io::Resul
     assert!(!got.flags.get(458));
     assert!(got.flags.get(457) && got.flags.get(1700) && got.flags.get(4751));
     assert!(!got.flags.get(1714) && !got.flags.get(200) && !got.flags.get(1));
+    // The KH2 run-type marker.
+    assert!(got.flags.get(7643));
     assert_eq!(
         (
             got.global_values[22],

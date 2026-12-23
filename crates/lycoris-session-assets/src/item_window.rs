@@ -50,6 +50,22 @@ pub struct ItemIcon {
     pub size: [u16; 2],
 }
 
+impl ItemIcon {
+    /// An icon by tile and icon group alone, for a card that names no item
+    /// (mod feature `kh2-combo`).
+    #[must_use]
+    pub fn of_tile(tile: u16, group: u8) -> Self {
+        Self {
+            tile,
+            kind: 0,
+            group,
+            palette: law::icon_palette(group),
+            source_uv: law::icon_source_uv(tile),
+            size: [law::ICON_TILE, law::ICON_TILE],
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ItemIcons {
     table: Vec<u8>,

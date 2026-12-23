@@ -28,6 +28,11 @@ fn ribbon() -> TailDraw {
         forced_transparent: true,
         alpha: 0.5,
         sphere: [0.0, 0.0, 0.5, 1.0],
+        depth_always: false,
+        depth_write: false,
+        alpha_masked: false,
+        samples: Vec::new(),
+        drawing_frame: false,
     }
 }
 
@@ -111,5 +116,166 @@ fn mixed_particle_and_tail_registration_preserves_ordinary_births_and_tail_order
             .collect::<Vec<_>>(),
         [0x8000_0013, 7, 0x8000_002a, 0x7fff_ffff]
     );
+    Ok(())
+}
+
+#[test]
+fn effect_strips_carry_their_depth_test_and_writes() -> io::Result<()> {
+    let mut build = ParticleBuild::default();
+    append_content(&[ribbon()], SceneOptions::default(), &mut build)?;
+    assert!(!build.items[0].key.depth_always && !build.items[0].key.depth_write);
+    let mut draw = ribbon();
+    draw.depth_always = true;
+    draw.depth_write = true;
+    let mut build = ParticleBuild::default();
+    append_content(&[draw], SceneOptions::default(), &mut build)?;
+    assert_eq!(build.paint[0].zmsk, Some(false));
+    assert!(build.items[0].key.depth_always && build.items[0].key.depth_write);
+    Ok(())
+}
+
+#[test]
+fn alpha_masked_strips_keep_the_frame_alpha() -> io::Result<()> {
+    let plain = ribbon();
+    let masked = TailDraw {
+        alpha_masked: true,
+        ..ribbon()
+    };
+    let mut build = ParticleBuild::default();
+    append_content(&[plain, masked], SceneOptions::default(), &mut build)?;
+    assert!(!build.items[0].key.alpha_masked);
+    assert!(build.items[1].key.alpha_masked);
+    assert_ne!(build.items[0].key, build.items[1].key);
+    // An Alpha strip (slot 2) blends in hardware when masked, exactly when not.
+    let alpha = |alpha_masked| TailDraw {
+        transparent_mode: 2,
+        alpha_masked,
+        ..ribbon()
+    };
+    let mut build = ParticleBuild::default();
+    append_content(
+        &[alpha(false), alpha(true)],
+        SceneOptions::default(),
+        &mut build,
+    )?;
+    assert_eq!(build.items[1].key.blend, BlendMode::Alpha);
+    assert!(build.items[0].key.exact_alpha());
+    assert!(build.items[1].key.hardware_alpha && !build.items[1].key.exact_alpha());
+    Ok(())
+}
+
+#[test]
+fn drawing_frame_strips_paint_after_the_bucket_8_copy() -> io::Result<()> {
+    let draw = TailDraw {
+        transparent_mode: 2,
+        alpha_masked: true,
+        samples: vec![[0.0; 3]; 4],
+        drawing_frame: true,
+        ..ribbon()
+    };
+    let mut build = ParticleBuild::default();
+    append_content(&[draw], SceneOptions::default(), &mut build)?;
+    assert_eq!(build.tail_screens, [TailFrame::Drawing]);
+    assert_eq!(build.paint[0].bucket, bucket::SPECIAL_TEXTURE);
+    let flags = u32::from_le_bytes(build.tail_vertex_bytes[24..28].try_into().unwrap());
+    let both = FLAG_DISPLAYED_FRAME | FLAG_DRAWING_FRAME;
+    assert_eq!(flags & both, both);
+    Ok(())
+}
+
+#[test]
+fn displayed_frame_strips_carry_their_sample_points() -> io::Result<()> {
+    let samples: Vec<[f32; 3]> = (0..4).map(|i| [i as f32, 2.0, 3.0]).collect();
+    let draw = TailDraw {
+        transparent_mode: 2,
+        alpha_masked: true,
+        samples: samples.clone(),
+        ..ribbon()
+    };
+    let mut build = ParticleBuild::default();
+    append_content(&[draw.clone()], SceneOptions::default(), &mut build)?;
+    assert!(build.items[0].key.textured);
+    assert_eq!(build.tail_screens, [TailFrame::Displayed]);
+    for (bytes, sample) in build
+        .tail_vertex_bytes
+        .chunks_exact(VERTEX_STRIDE_BYTES)
+        .zip(&samples)
+    {
+        let flags = u32::from_le_bytes(bytes[24..28].try_into().unwrap());
+        assert_eq!(
+            flags & (FLAG_DISPLAYED_FRAME | FLAG_TEXTURED | FLAG_ALPHA_TEST),
+            FLAG_DISPLAYED_FRAME | FLAG_TEXTURED
+        );
+        for (lane, value) in sample.iter().enumerate() {
+            let at = 28 + lane * 4;
+            assert_eq!(
+                f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()),
+                *value
+            );
+        }
+    }
+    let short = TailDraw {
+        samples: samples[..3].to_vec(),
+        ..draw
+    };
+    assert!(
+        append_content(
+            &[short],
+            SceneOptions::default(),
+            &mut ParticleBuild::default()
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+/// Every strip the KH2 effects build (any blend slot, depth test and write,
+/// texture, fog, strength) draws with a prewarmed pipeline.
+#[test]
+fn effect_strip_pipelines_are_prewarmed() -> io::Result<()> {
+    let options = SceneOptions::default();
+    let prewarmed: Vec<PipelineKey> = pipeline_keys().chain(effect_strip_keys(options)).collect();
+    let texture = Arc::new(TailTexture {
+        bytes: vec![0; 16].into(),
+        content_digest: "t".into(),
+        fis_offset: 0,
+        csa: 0,
+        width: 2,
+        height: 2,
+        raw_rgba: true,
+        clamp: true,
+    });
+    let mut checked = 0;
+    for mode in 1..12u8 {
+        for bits in 0..32u8 {
+            let draw = TailDraw {
+                transparent_mode: mode,
+                texture: (bits & 1 != 0).then(|| Arc::clone(&texture)),
+                fog: bits & 2 != 0,
+                depth_always: bits & 4 != 0,
+                depth_write: bits & 8 != 0,
+                forced_transparent: false,
+                alpha: if bits & 16 != 0 { 1.0 } else { 0.5 },
+                alpha_masked: true,
+                ..ribbon()
+            };
+            let mut build = ParticleBuild::default();
+            if append_content(&[draw], options, &mut build).is_err() {
+                continue;
+            }
+            for item in &build.items {
+                assert!(
+                    prewarmed.contains(&item.key),
+                    "{mode} {bits}: {:?}",
+                    item.key
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 0);
+    let extra = effect_strip_keys(options);
+    assert!(extra.iter().all(|key| key.alpha_masked));
+    eprintln!("effect strip keys: {}", extra.len());
     Ok(())
 }

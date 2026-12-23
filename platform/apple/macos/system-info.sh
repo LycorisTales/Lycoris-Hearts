@@ -4,7 +4,7 @@
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 # Builds stay on this Mac's own disk, also when the checkout is a network share.
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/lycoris-target}"
-logs="$HOME/Library/Logs/Lycoris Tales"
+logs="$HOME/Library/Logs/Lycoris Hearts"
 mkdir -p "$logs"
 
 # Both bundle version fields take the numeric part. The game retains the

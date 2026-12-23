@@ -29,10 +29,7 @@ mod tests {
         }
     }
     fn empty_inventory() -> PersonalInventory {
-        PersonalInventory {
-            first: [ItemInfo([0; 4]); 10],
-            second: [ItemInfo([0; 4]); 100],
-        }
+        PersonalInventory::default()
     }
     fn participant(character: u32) -> RewardParticipant {
         RewardParticipant {

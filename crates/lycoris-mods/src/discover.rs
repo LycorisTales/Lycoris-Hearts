@@ -1,7 +1,7 @@
 //! Listing the `mods` folder.
 //!
 //! A mod is a sub-folder that holds `mod.toml` (at its top or inside its single
-//! top-level folder) or any `.zip` file (extension matched case-insensitively).
+//! top-level folder) or a .zip or .lycohearts archive (case-insensitive).
 //! Entries whose names start with `.` are ignored, as are folders without a
 //! manifest and other files.
 //!
@@ -15,6 +15,12 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
 };
+
+/// Hearts packages use the ZIP container with a distinct discovery extension.
+pub fn is_hearts_archive(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("lycohearts"))
+}
 
 /// One entry of the `mods` folder.
 #[derive(Clone, Debug)]
@@ -109,7 +115,7 @@ pub fn discover(mods_dir: &Path) -> Vec<FoundMod> {
             && Path::new(&os_name)
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
-        if !is_dir && !is_zip {
+        if !is_dir && !is_zip && !is_hearts_archive(&path) {
             continue;
         }
         if os_name.to_str().is_none() {

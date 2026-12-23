@@ -391,6 +391,8 @@ pub struct CharacterAnim {
     /// One serial per switch that armed a complement point, so the caller's
     /// render layer knows when to re-stamp its snapshot.
     serial: u64,
+    /// Clips started so far, one per switch.
+    switches: u32,
 }
 impl CharacterAnim {
     pub fn new() -> Self {
@@ -429,6 +431,10 @@ impl CharacterAnim {
     /// The switch serial; a change means "stamp a new complement snapshot".
     pub fn serial(&self) -> u64 {
         self.serial
+    }
+    /// Clips started so far; a change means a clip started.
+    pub fn switches(&self) -> u32 {
+        self.switches
     }
 
     pub fn data_attached(&self) -> bool {
@@ -877,6 +883,7 @@ impl CharacterAnim {
         if signed != 0.0 {
             self.serial += 1;
         }
+        self.switches = self.switches.wrapping_add(1);
         Ok(SwitchOutcome {
             arm,
             request,

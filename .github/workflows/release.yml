@@ -10,7 +10,7 @@
 #
 # Every download is listed in SHA256SUMS.txt. In a public repository each one
 # also gets a build provenance attestation, which anyone can check with
-# `gh attestation verify <file> -R LycorisTales/Lycoris-Tales`.
+# `gh attestation verify <file> -R LycorisTales/Lycoris-Hearts`.
 name: Release
 
 on:
@@ -21,7 +21,7 @@ on:
         required: true
         type: string
       title:
-        description: Title (leave empty for e.g. "Lycoris Tales 1.0.0 Beta 1")
+        description: Title (leave empty for e.g. "Lycoris Hearts 1.0.0 Beta 1")
         required: false
         type: string
         default: ""
@@ -91,7 +91,7 @@ jobs:
               rc) label=" Release Candidate $number" ;;
               *) label="" ;;
             esac
-            TITLE="Lycoris Tales $base$label"
+            TITLE="Lycoris Hearts $base$label"
           fi
           echo "version=${VERSION#v}" >> "$GITHUB_OUTPUT"
           echo "title=$TITLE" >> "$GITHUB_OUTPUT"
@@ -127,19 +127,19 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: lycoris-tales-*-${{ github.run_number }}
+          pattern: lycoris-hearts-*-${{ github.run_number }}
           path: artifacts
 
       - name: Package
         run: |
           set -euo pipefail
-          mkdir -p release "stage/Lycoris Tales"
-          cp -R "artifacts/lycoris-tales-windows-$RUN/." "stage/Lycoris Tales/"
-          (cd stage && zip -qrX "$GITHUB_WORKSPACE/release/Lycoris-Tales-$VERSION-windows-x64.zip" "Lycoris Tales")
-          cp "artifacts/lycoris-tales-linux-$RUN/lycoris-tales-linux-x64.tar.gz" "release/Lycoris-Tales-$VERSION-linux-x64.tar.gz"
-          cp "artifacts/lycoris-tales-macos-$RUN/Lycoris Tales macOS.zip" "release/Lycoris-Tales-$VERSION-macos-arm64.zip"
+          mkdir -p release "stage/Lycoris Hearts"
+          cp -R "artifacts/lycoris-hearts-windows-$RUN/." "stage/Lycoris Hearts/"
+          (cd stage && zip -qrX "$GITHUB_WORKSPACE/release/Lycoris-Hearts-$VERSION-windows-x64.zip" "Lycoris Hearts")
+          cp "artifacts/lycoris-hearts-linux-$RUN/lycoris-hearts-linux-x64.tar.gz" "release/Lycoris-Hearts-$VERSION-linux-x64.tar.gz"
+          cp "artifacts/lycoris-hearts-macos-$RUN/Lycoris Hearts macOS.zip" "release/Lycoris-Hearts-$VERSION-macos-arm64.zip"
           if [ "$IOS" = "true" ]; then
-            cp "artifacts/lycoris-tales-ios-$RUN/Lycoris Tales.ipa" "release/Lycoris-Tales-$VERSION-ios.ipa"
+            cp "artifacts/lycoris-hearts-ios-$RUN/Lycoris Hearts.ipa" "release/Lycoris-Hearts-$VERSION-ios.ipa"
           fi
           (cd release && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
@@ -148,7 +148,7 @@ jobs:
         if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: release/Lycoris-Tales-*
+          subject-path: release/Lycoris-Hearts-*
 
       - name: Default description
         env:
@@ -161,17 +161,17 @@ jobs:
           {
             echo "Built by GitHub Actions from commit [\`${GITHUB_SHA:0:7}\`](https://github.com/$REPO/commit/$GITHUB_SHA) ([build log]($RUN_URL))."
             echo
-            echo "Lycoris Tales plays your own copy of the game: choose **Load Game** and open your game ISO."
+            echo "Choose **Load Game**, open your US game ISO and follow the prompt to install the separate Lycoris Hearts.lycohearts package."
             echo
             echo "## Downloads"
             echo
-            echo "- **Windows** (64-bit): \`Lycoris-Tales-$VERSION-windows-x64.zip\`. Unzip it and run \`LycorisTales.exe\`. The program is not code-signed, so Windows may warn about an unknown publisher: choose **More info → Run anyway**."
+            echo "- **Windows** (64-bit): \`Lycoris-Hearts-$VERSION-windows-x64.zip\`. Unzip it and run \`LycorisHearts.exe\`. The program is not code-signed, so Windows may warn about an unknown publisher: choose **More info → Run anyway**."
             # The glibc version is the one build.yml's Linux container provides
             # (MAX_GLIBC in platform/linux/build-tarball.sh).
-            echo "- **Linux** (x86-64): \`Lycoris-Tales-$VERSION-linux-x64.tar.gz\`. It needs glibc 2.36 or newer and a Vulkan graphics driver. Extract it with \`tar xf\`, then run \`./LycorisTales\` from the \`Lycoris-Tales\` folder."
-            echo "- **macOS** (Apple silicon): \`Lycoris-Tales-$VERSION-macos-arm64.zip\`. The app is not notarized, so macOS refuses to open a downloaded copy: unzip it, then run \`xattr -dr com.apple.quarantine \"Lycoris Tales.app\"\` once in Terminal from the unzipped folder."
+            echo "- **Linux** (x86-64): \`Lycoris-Hearts-$VERSION-linux-x64.tar.gz\`. It needs glibc 2.36 or newer and a Vulkan graphics driver. Extract it with \`tar xf\`, then run \`./LycorisHearts\` from the \`Lycoris-Hearts\` folder."
+            echo "- **macOS** (Apple silicon): \`Lycoris-Hearts-$VERSION-macos-arm64.zip\`. The app is not notarized, so macOS refuses to open a downloaded copy: unzip it, then run \`xattr -dr com.apple.quarantine \"Lycoris Hearts.app\"\` once in Terminal from the unzipped folder."
             if [ "$IOS" = "true" ]; then
-              echo "- **iPhone and iPad** (iOS 16 or later): \`Lycoris-Tales-$VERSION-ios.ipa\`. It is unsigned; install it with a sideloading app such as Feather, which signs it."
+              echo "- **iPhone and iPad** (iOS 16 or later): \`Lycoris-Hearts-$VERSION-ios.ipa\`. It is unsigned; install it with a sideloading app such as Feather, which signs it."
             fi
             if [ -n "$previous" ]; then
               echo

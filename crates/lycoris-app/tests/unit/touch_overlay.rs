@@ -70,7 +70,9 @@ fn dialogue() -> TouchFacts {
 fn actions_send_their_ps2_bits() {
     for (action, bits) in [
         (Action::Talk, CIRCLE),
-        (Action::Kick, CROSS),
+        (Action::Kick(CROSS), CROSS),
+        (Action::Kick(SQUARE), SQUARE),
+        (Action::Jump, CROSS),
         (Action::Clock, L1),
         (Action::Map, R1),
         (Action::Camp, TRIANGLE),
@@ -88,6 +90,28 @@ fn actions_send_their_ps2_bits() {
         (Action::More, 0),
     ] {
         assert_eq!(action.bits(), bits, "{action:?}");
+    }
+}
+
+#[test]
+fn field_kick_leaves_cross_for_jump_with_a_keyblade() {
+    for square_kick in [false, true] {
+        let facts = TouchFacts {
+            square_kick,
+            ..TouchFacts::default()
+        };
+        let shown = buttons(TouchContext::Field, &facts, false, false);
+        let at = |slot| {
+            shown
+                .iter()
+                .find(|b| b.place == Place::Slot(slot))
+                .map(|b| b.action)
+        };
+        assert_eq!(
+            at(Slot::C),
+            Some(Action::Kick(if square_kick { SQUARE } else { CROSS }))
+        );
+        assert_eq!(at(Slot::B), square_kick.then_some(Action::Jump));
     }
 }
 

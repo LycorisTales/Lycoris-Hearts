@@ -11,6 +11,8 @@ license.workspace = true
 step2-debug = []
 
 [dependencies]
+kh2-effects.workspace = true
+kh2-magic.workspace = true
 lycoris-core.workspace = true
 lycoris-formats.workspace = true
 rapidhash = { version = "=4.5.1", default-features = false }

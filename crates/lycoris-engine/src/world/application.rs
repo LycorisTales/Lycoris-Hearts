@@ -97,6 +97,21 @@ pub struct ApplicationTasks {
     /// timers field control reads.
     #[serde(default)]
     pub field_game: FieldGame,
+    /// Mod feature `kh2-combo`: Jack's growth move in the field, while one
+    /// runs.
+    #[serde(default)]
+    pub kh2_field: Option<crate::combat::kh2_combo::State>,
+    /// Mod feature `kh2-combo`: field control let Jack act since his last
+    /// field move.
+    #[serde(default)]
+    pub kh2_field_free: bool,
+    /// Mod feature `kh2-combo`: each actor KH2 holds in the air, with the
+    /// floor attribute it left on taking off and whether the floor held the
+    /// actor's height before. Landing gives that hold back only while the
+    /// attribute is still the one left: a script that rewrote it meanwhile
+    /// (a climb) keeps its own.
+    #[serde(default)]
+    pub kh2_lifted: Vec<(crate::actors::ActorId, u32, bool)>,
 }
 
 impl Default for ApplicationTasks {
@@ -116,6 +131,9 @@ impl Default for ApplicationTasks {
             pending_1ac: false,
             reset: None,
             field_game: FieldGame::default(),
+            kh2_field: None,
+            kh2_field_free: false,
+            kh2_lifted: Vec::new(),
         }
     }
 }
@@ -154,6 +172,19 @@ impl ApplicationTasks {
     }
 
     pub fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+        if let Some(state) = &self.kh2_field {
+            fold(0x4b32_4644);
+            state.fold_digest(fold);
+        }
+        if self.kh2_field_free {
+            fold(0x4b32_4646);
+        }
+        for (id, attribute, held) in &self.kh2_lifted {
+            fold(0x4b32_464c);
+            fold(u32::from(id.index));
+            fold(*attribute);
+            fold(u32::from(*held));
+        }
         fold(u32::from(self.installed));
         fold(u32::from(self.flags_176));
         fold(u32::from(self.flags_174));

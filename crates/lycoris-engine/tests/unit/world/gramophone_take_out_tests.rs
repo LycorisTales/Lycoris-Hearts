@@ -12,10 +12,7 @@ fn gramophone_take_out_stops_only_the_last_copy_of_the_playing_record() {
     bytes[3 * 28 + 0x14] = 0x50;
     bytes[3 * 28 + 0x18] = 7;
     let table = ItemParameters::parse(&bytes, 4).unwrap();
-    let mut holder = PersonalInventory {
-        first: [ItemInfo([0; 4]); 10],
-        second: [ItemInfo([0; 4]); 100],
-    };
+    let mut holder = PersonalInventory::default();
     holder.second[0] = ItemInfo([3, 0, 1, 0]);
 
     assert!(World::gramophone_take_out_stops(&table, &holder, 3, 7).unwrap());

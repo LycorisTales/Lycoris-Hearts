@@ -3666,7 +3666,13 @@ impl Picture {
                 // shows objects.
                 let display_visible = scene.prepared.display_visible(&snapshot.map.visibility);
 
-                let colour_rate = snapshot.map.colour_rate;
+                // A limit's background tint multiplies the map's own colour
+                // and, below, the fog colour.
+                let tint = snapshot.map.background_tint;
+                let mut colour_rate = snapshot.map.colour_rate;
+                for (rate, tint) in colour_rate.iter_mut().zip(tint) {
+                    *rate *= f32::from(tint) / 128.0;
+                }
 
                 let mut environment_colour = snapshot.map.environment_colour;
 
@@ -3702,7 +3708,7 @@ impl Picture {
                     .map(crate::scene_pass::SceneFog::from_state)
                     .transpose()
                 {
-                    Ok(fog) => fog,
+                    Ok(fog) => fog.map(|fog| fog.tinted(tint)),
                     Err(error) => {
                         light_notes.push(format!(
                             "picture: live map fog could not be reduced for rendering ({error}); \
@@ -3868,7 +3874,7 @@ impl Picture {
                     .is_some_and(|entry| entry.clone_of.is_none() || entry.bustup_camera.is_some()),
             });
         }
-        if candidates.is_empty() && snapshot.tails.is_empty() {
+        if candidates.is_empty() && snapshot.tails.is_empty() && snapshot.kh2_trails.is_empty() {
             if !snapshot.sprites.is_empty() {
                 packet.diagnostics.push(format!(
                     "particles.unbound-engines: {} live element(s) have no particle presentation; not drawn",
@@ -4036,7 +4042,7 @@ impl Picture {
                 sources.len()
             ));
         }
-        if sources.is_empty() && snapshot.tails.is_empty() {
+        if sources.is_empty() && snapshot.tails.is_empty() && snapshot.kh2_trails.is_empty() {
             return;
         }
         // Every particle fact is a **picture** fact, so it reaches the run
@@ -4051,7 +4057,12 @@ impl Picture {
             // `SceneParticles::digest`.
             page: Some(std::sync::Arc::new(snapshot.sprites.clone())),
             sources,
-            tails: snapshot.tails.clone(),
+            tails: snapshot
+                .tails
+                .iter()
+                .chain(&snapshot.kh2_trails)
+                .cloned()
+                .collect(),
             notes,
         };
         // What the presenter compares. A picture's particles are part of what
@@ -4109,6 +4120,7 @@ impl Picture {
         packet.battle_in = snapshot.battle_in;
         packet.myopia = snapshot.myopia;
         packet.mosaics.clone_from(&snapshot.mosaics);
+        packet.kh2_frame_history = snapshot.kh2_frame_history;
         packet.light_filters = Some(snapshot.map.light_filters);
         packet
             .overlay

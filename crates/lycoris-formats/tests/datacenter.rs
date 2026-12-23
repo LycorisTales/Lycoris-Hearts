@@ -187,3 +187,24 @@ fn disk_files_resolve_back_to_their_global_entity_id() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn an_added_equipment_model_is_entry_one_of_its_own_file() -> io::Result<()> {
+    use lycoris_formats::datacenter::{added_equipment_disk, added_equipment_entity};
+    let disk = added_equipment_disk(3187).expect("added band");
+    assert_eq!(added_equipment_entity(disk), Some(3187));
+    assert_eq!(entity_for_disk(disk), Some(3187));
+    // The disc's own band and anything past the added one are not added.
+    assert_eq!(added_equipment_disk(3186), None);
+    assert_eq!(added_equipment_disk(3300), None);
+    assert_eq!(entity_for_disk(DiskIndex(1940)), Some(3001));
+    let mut center = DataCenter::load(&fixture(), 4096)?;
+    let regions = center.regions_of_disk(disk, 40960)?;
+    assert_eq!(regions.len(), 1);
+    assert_eq!((regions[0].kind, regions[0].bytes), (0, 40960));
+    assert_eq!(entries(&regions[0]), [(1, 0, 40960)]);
+    // A mod that does not supply it leaves it without regions or aliases.
+    assert!(center.regions(3187, 0)?.is_empty());
+    assert_eq!(center.file_alias(3187, 0, 1)?, None);
+    Ok(())
+}

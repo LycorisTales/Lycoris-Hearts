@@ -53,6 +53,7 @@ fn attack() -> RuntimeAttack {
             flags: 0,
             element: 0,
             attack_class: 0,
+            sure_hit: false,
         },
         collision_attribute: 12,
         target_filter: 3,
@@ -63,6 +64,7 @@ fn attack() -> RuntimeAttack {
         knockback: 0.0,
         rehit_lock: 10.0,
         hit_stop: 0.0,
+        blow: false,
         hit_sound: 0xffff,
         hit_effect_character: 4001,
         hit_effect_number: 1,
@@ -80,6 +82,7 @@ fn request() -> HitRequest {
         point: [1.0, 2.0, 3.0],
         volty_index: None,
         equipment_effects: Vec::new(),
+        kh2_percent: None,
     }
 }
 fn words(draws: &[u32]) -> EngineRandom {
@@ -690,4 +693,99 @@ fn cure_by_damage_lifts_a_freeze_before_the_damage_reaction() {
         )
     });
     assert!(damaged);
+}
+
+/// A small hit on a big victim: under 5 % of its max HP.
+fn big_victim_bend(kh2: Option<(u8, f32)>, counter: f32, chain: u32) -> (bool, f32) {
+    let mut rows = roster();
+    rows[1].hp_max = 100_000;
+    rows[1].hp = 100_000;
+    rows[1].action.kind = 1;
+    rows[1].action.base_status = 1;
+    rows[1].action.kh2_revenge = counter;
+    rows[1].action.damage_chain = chain;
+    let facts = HitFacts {
+        reaction_motions: ReactionMotions {
+            bend: [true, true],
+            ..ReactionMotions::default()
+        },
+        kh2_revenge: kh2,
+        ..HitFacts::default()
+    };
+    let outcome = resolve_hit(
+        &mut rows,
+        &request(),
+        facts,
+        &mut words(&[99, 0, 99, 99, 99, 99, 99, 99]),
+        &mut NoHitEffects,
+    )
+    .unwrap();
+    let bent = outcome.events.iter().any(|event| {
+        matches!(
+            event,
+            HitEvent::Motion {
+                effect: ActionEffect::MotionRequest {
+                    action_kind: 15,
+                    ..
+                },
+                ..
+            }
+        )
+    });
+    (bent, rows[1].action.kh2_revenge)
+}
+
+#[test]
+fn kh2_hits_skip_the_five_percent_rule_and_stop_flinching_at_the_revenge_limit() {
+    // Radiata's rule: too small a hit does not bend.
+    assert!(!big_victim_bend(None, 0.0, 0).0);
+    // A KH2 hit bends and raises the counter by its value.
+    assert_eq!(big_victim_bend(Some((8, 100.0)), 0.0, 0), (true, 8.0));
+    // At the limit it lands without a flinch, and still counts.
+    assert_eq!(big_victim_bend(Some((8, 100.0)), 100.0, 0), (false, 108.0));
+    assert_eq!(big_victim_bend(Some((8, 200.0)), 100.0, 0), (true, 108.0));
+    // Past Radiata's seven-hit chain cap a KH2 hit still bends.
+    assert!(big_victim_bend(Some((8, 100.0)), 0.0, 9).0);
+}
+
+#[test]
+fn keyblade_swing_resists_light_flinches_without_reducing_damage() {
+    let hit = |swing: bool, max_hp: u32, knockdown: bool| {
+        let mut rows = vec![character(0, 1000, 1), character(1, 1, 0)];
+        rows[1].hp = max_hp;
+        rows[1].hp_max = max_hp;
+        rows[1].action.kind = 4;
+        let mut strike = request();
+        strike.attack.damage.flags = u8::from(knockdown);
+        let facts = HitFacts {
+            keyblade_swing: swing,
+            reaction_motions: ReactionMotions {
+                bend: [true, true],
+                damage: [true, true],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let result = resolve_hit(
+            &mut rows,
+            &strike,
+            facts,
+            &mut words(&[99, 0, 99, 99, 99, 99, 99, 99]),
+            &mut NoHitEffects,
+        )
+        .unwrap();
+        (result, rows[1].hp, rows[1].action.kind)
+    };
+    let damage = hit(false, 100_000, false).0.damage;
+    assert!(damage > 0);
+    let hp = damage * 10;
+    let ordinary = hit(false, hp, false);
+    let swing = hit(true, hp, false);
+    assert_eq!(ordinary.0.reaction, Reaction::Bend);
+    assert_eq!(swing.0.reaction, Reaction::None);
+    assert_eq!(swing.2, 4);
+    assert_eq!(swing.1, ordinary.1);
+    assert_eq!(swing.1, hp - damage);
+    assert_eq!(hit(true, damage * 5, false).0.reaction, Reaction::Bend);
+    assert_eq!(hit(true, hp, true).0.reaction, Reaction::Damage);
 }

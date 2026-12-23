@@ -203,6 +203,7 @@ fn base_parameter_hit_uses_constant_getters_then_restores_retained_standard_stat
         point: [0.0; 3],
         volty_index: None,
         equipment_effects: Vec::new(),
+        kh2_percent: None,
     };
     // DoDamage computes victim Volty even when its Param400 AddVolty is
     // empty. A zero-filled getter view must not divide by zero here.

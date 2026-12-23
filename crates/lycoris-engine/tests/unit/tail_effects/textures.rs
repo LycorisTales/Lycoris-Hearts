@@ -20,6 +20,8 @@ fn image(digest: &str) -> Arc<TailTexture> {
         csa: 0,
         width: 64,
         height: 32,
+        raw_rgba: false,
+        clamp: false,
     })
 }
 

@@ -980,7 +980,62 @@ pub struct AudioState {
     pub title_sound_observation: Option<TitleSoundObservation>,
     pub native_sound_error: Option<String>,
     pub spatial: super::spatial_audio::State,
+    /// Mod clips (feature `kh2-combo`) requested this Run; the publication
+    /// takes them, so a retained state never holds any.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kh2_sounds: Vec<Kh2Sound>,
+    /// Motion owners' voice slots this Run; the publication takes them too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kh2_voices: Vec<Kh2Voices>,
+    /// Each motion owner's clip starts last seen.
+    #[serde(skip)]
+    pub kh2_clip_starts: Kh2ClipStarts,
 }
+
+/// One mod sound clip to start, by the clip's key in the mod's sound bank.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Kh2Sound {
+    pub clip: u32,
+    /// Picks the clip's pitch inside its random pitch range.
+    pub random: u32,
+    /// Its left and right gains from where it sounds; `None` sounds flat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain: Option<[f32; 2]>,
+    /// The motion owner whose voice slots hold it; `None` for a clip no
+    /// motion holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<u32>,
+}
+
+/// Gains hold finite values only, so equality is total.
+impl Eq for Kh2Sound {}
+
+/// A motion owner's voice slots this Run: whether its motion started anew
+/// (before this Run's clips start), then the gains where it is and
+/// whether it is stopped (after they start).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Kh2Voices {
+    pub owner: u32,
+    pub restarted: bool,
+    pub gain: [f32; 2],
+    pub stopped: bool,
+}
+
+/// Gains hold finite values only, so equality is total.
+impl Eq for Kh2Voices {}
+
+/// Each motion owner's clip starts last seen. Bookkeeping for the sound
+/// only, never part of the game state's equality.
+#[derive(Debug, Clone, Default)]
+pub struct Kh2ClipStarts(pub std::collections::BTreeMap<u32, u32>);
+
+impl PartialEq for Kh2ClipStarts {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Kh2ClipStarts {}
 
 /// Script-visible EE manager fields read from the title sound service, which
 /// holds the real state. This is a per-Run reading and never issues commands.
@@ -1032,6 +1087,15 @@ impl From<TitleSoundObservation> for [bool; 3] {
 }
 
 impl AudioState {
+    /// This Run's state for its publication: the clips requested this Run
+    /// leave the retained state.
+    pub fn publish(&mut self) -> Self {
+        let published = self.clone();
+        self.kh2_sounds.clear();
+        self.kh2_voices.clear();
+        published
+    }
+
     pub fn pending_sound_banks(&self) -> impl Iterator<Item = SoundBankRequest> + '_ {
         self.pending_battle_banks
             .iter()

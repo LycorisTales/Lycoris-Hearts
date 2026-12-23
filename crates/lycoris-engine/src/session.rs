@@ -1871,8 +1871,17 @@ pub struct MapPresentation {
     pub field_landscape_digest: Option<[u8; 32]>,
 
     pub colour_rate: [f32; 4],
+    /// Mod feature `kh2-combo`: the background's tint while a limit runs,
+    /// per channel in 128ths (128 leaves it as it is). It multiplies the
+    /// map's colour and the fog colour; characters and the HUD keep theirs.
+    #[serde(default = "neutral_tint")]
+    pub background_tint: [u8; 3],
 
     pub focus: crate::depth_of_field::FocusDepthState,
+}
+
+fn neutral_tint() -> [u8; 3] {
+    [128; 3]
 }
 
 impl MapPresentation {
@@ -2029,6 +2038,14 @@ pub struct TickSnapshot {
     pub sprites: Vec<crate::particles::SpriteElement>,
     /// Fixed world-space tail-effect meshes, with the game's ring/material ownership.
     pub tails: Vec<crate::tail_effects::TailDraw>,
+    /// Mod feature `kh2-combo`'s weapon trail and attack effect strips, drawn like [`Self::tails`].
+    /// Visual only: the digest leaves them out.
+    #[serde(default)]
+    pub kh2_trails: Vec<crate::tail_effects::TailDraw>,
+    /// Keep this picture for the next to sample: an effect that samples
+    /// the frame on display may draw then.
+    #[serde(default)]
+    pub kh2_frame_history: bool,
     /// Immutable FISP/FIS sources and one binding per map engine, separate
     /// from the dynamic sprite rows. Assets stay pinned across map retirement.
     pub particle_map: Option<MapParticlePresentation>,
@@ -2049,6 +2066,23 @@ pub struct TickSnapshot {
     pub audio: crate::world::AudioPublication,
 
     pub face: crate::face::FacePublication,
+}
+
+/// Effect strips' vertices plus each texture they share, counted once: one
+/// effect's many strips hold the same texture.
+fn kh2_trail_bytes(draws: &[crate::tail_effects::TailDraw]) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    draws
+        .iter()
+        .map(|draw| {
+            draw.vertices.capacity() * std::mem::size_of::<crate::tail_effects::TailVertex>()
+                + draw
+                    .texture
+                    .as_ref()
+                    .filter(|texture| seen.insert(std::sync::Arc::as_ptr(texture)))
+                    .map_or(0, |texture| texture.retained_bytes())
+        })
+        .sum()
 }
 
 impl TickSnapshot {
@@ -2109,6 +2143,8 @@ impl TickSnapshot {
                 .iter()
                 .map(crate::tail_effects::TailDraw::retained_bytes)
                 .sum::<usize>()
+            + self.kh2_trails.capacity() * std::mem::size_of::<crate::tail_effects::TailDraw>()
+            + kh2_trail_bytes(&self.kh2_trails)
             + self.script_sprites.len()
                 * std::mem::size_of::<crate::script_sprites::PublishedSprite>()
             + self
@@ -2734,6 +2770,10 @@ impl TickSnapshot {
             for lane in self.map.colour_rate {
                 word(lane.to_bits());
             }
+        }
+        if self.map.background_tint != neutral_tint() {
+            let [r, g, b] = self.map.background_tint;
+            word(u32::from_le_bytes([r, g, b, 0x54]));
         }
         if self.map.object_registration != 0 {
             word(self.map.object_registration as u32);
@@ -5059,6 +5099,39 @@ impl PlaybackSession {
     /// gets `percent`% of the battle's EXP (`None` is off). A host launch choice,
     /// like camp save, set before the first Run; a restored snapshot keeps the
     /// live session's choice.
+    /// Mod feature `kh2-combo` for this launch: Jack's Circle combo follows
+    /// the mod's KH2 data (`None` is off). A host launch choice, set before the
+    /// first Run; a restored snapshot keeps the live session's choice.
+    pub fn configure_kh2_combo(
+        &mut self,
+        data: Option<crate::combat::kh2_combo::Data>,
+    ) -> io::Result<()> {
+        if self.interpreter.tick() != 0
+            || self.transcript_replay
+            || matches!(self.state, SessionState::Closed | SessionState::Failed)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the KH2 combo requires a fresh playback session",
+            ));
+        }
+        self.world.set_kh2_combo(data);
+        Ok(())
+    }
+
+    /// Debug launches only: Jack casts `spell` (0–5) at `level` (1–3) from
+    /// each game tick listed, once a cast can start.
+    pub fn configure_kh2_debug_casts(&mut self, casts: Vec<(u64, u8, u8)>) {
+        self.world.set_kh2_debug_casts(casts);
+    }
+
+    /// Debug launches only: from each game tick listed, Jack starts his
+    /// limit (command 0) or answers its prompt with the command given, once
+    /// it is taken.
+    pub fn configure_kh2_debug_limits(&mut self, commands: Vec<(u64, u16)>) {
+        self.world.set_kh2_debug_limits(commands);
+    }
+
     pub fn configure_global_friend_exp(&mut self, percent: Option<u32>) -> io::Result<()> {
         if self.interpreter.tick() != 0
             || self.transcript_replay
@@ -7424,6 +7497,7 @@ impl PlaybackSession {
                     &self.world.map.landscape_runtimes,
                 ),
                 colour_rate: self.world.map.auto_rate.colour_rate_product(),
+                background_tint: self.world.kh2_background_tint(),
 
                 focus: match self.world.camera_system.frame.as_ref() {
                     Some(frame) => crate::depth_of_field::FocusDepthState::from_lens(
@@ -7453,6 +7527,16 @@ impl PlaybackSession {
             particles: particle_state.0,
             sprites: particle_state.1,
             tails: self.world.tails.draws.clone(),
+            kh2_trails: self
+                .world
+                .tails
+                .kh2
+                .draws()
+                .iter()
+                .chain(self.world.tails.kh2_casters.draws())
+                .cloned()
+                .collect(),
+            kh2_frame_history: self.world.tails.kh2_casters.frame_history(),
             particle_map: map_particles(&self.world),
             particle_actors: actor_particles(&self.world),
             active_slots: report.active.clone(),

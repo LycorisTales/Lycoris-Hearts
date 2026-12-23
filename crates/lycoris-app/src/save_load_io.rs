@@ -23,7 +23,7 @@ pub(crate) fn store_for_build(
             ));
         }
     };
-    Ok(SaveStore::new(root.join(directory)))
+    Ok(SaveStore::final_mix(root.join(directory)))
 }
 
 #[derive(Debug)]
@@ -36,6 +36,7 @@ pub(crate) enum Operation {
         slot: u8,
         bytes: Vec<u8>,
         decision: SaveDecision,
+        extras: lycoris_engine::normal_save::SlotExtras,
     },
 }
 
@@ -85,34 +86,26 @@ impl SaveLoadIo {
             ));
         }
         let store = self.store.clone();
+        let equipment = crate::mods_state::save_equipment();
         let (sender, receiver) = mpsc::sync_channel(1);
         thread::Builder::new()
             .name(format!("lycoris-save-load-{sequence}"))
             .spawn(move || {
                 let result = match operation {
-                    Operation::Catalog => store.list_slots().map(Output::Catalog),
-                    Operation::Load { slot } => store.load(slot).map(|save| {
-                        // The slot's mod list (beside it) warns about mods
-                        // that are not active now; the load continues.
-                        if let Ok(path) = store.slot_path(slot) {
-                            crate::mods_load::check_sidecar(slot, &path);
-                        }
-                        Output::Loaded(save)
-                    }),
+                    Operation::Catalog => store
+                        .list_slots_with_equipment(equipment.as_ref())
+                        .map(Output::Catalog),
+                    Operation::Load { slot } => {
+                        crate::mods_load::load_slot(&store, slot, equipment).map(Output::Loaded)
+                    }
                     Operation::SaveNative {
                         slot,
                         bytes,
                         decision,
-                    } => store.save_native(slot, &bytes, decision).map(|outcome| {
-                        // The save file keeps the game's own format; the
-                        // active mods are listed beside it.
-                        if outcome == SaveOutcome::Saved
-                            && let Ok(path) = store.slot_path(slot)
-                        {
-                            crate::mods_load::record_sidecar(&path);
-                        }
-                        Output::Saved(outcome)
-                    }),
+                        extras,
+                    } => store
+                        .save_native_with_extras(slot, &bytes, decision, &extras)
+                        .map(Output::Saved),
                 };
                 // A closed UI has no receiver. The completed write retains its
                 // normal atomic outcome and is not repeated to deliver a reply.

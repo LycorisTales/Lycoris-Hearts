@@ -50,7 +50,8 @@ fn field_effect_owned(word: u16) -> bool {
             && matches!(
                 word & 0xfff,
                 0 | 0x0a..=0x13 | 0x16 | 0x17 | 0x2c | 0x2e..=0x31 | 0x33 | 0x34 | 0x5c
-            ))
+            )
+            || word == crate::combat::kh2_ether::EFFECT_ID)
 }
 
 fn stat16(prefix: &[u8; 0x84], offset: usize) -> i32 {
@@ -279,6 +280,9 @@ impl SpecialEffectCollection {
                 // FLT_MAX duration outside battle, never starts and finishes at
                 // once, so it leaves no field writer behind.
             }
+            // Mod feature `kh2-combo`: the Ether writes Jack's MP, which the
+            // camp's item use does (`kh2_ether_camp`).
+            crate::combat::kh2_ether::EFFECT => return Ok(0),
             _ => return Err(fail("writer is unowned here")),
         }
         // Group 9 aborts the dispatched low in categories 0/1/9/B.
@@ -2042,6 +2046,8 @@ impl World {
             .items_use_sequence
             .checked_add(1)
             .ok_or_else(|| unsupported("Camp Use sequence exhausted"))?;
+        // Mod feature `kh2-combo`: an Ether only for Jack, and not at full MP.
+        let ether = self.kh2_ether_usable();
         let people = &self.session_seed.as_ref().unwrap().state.people;
         let valid = if let Some(id) = selection.book_tactic() {
             // A tactic below 0x32 that is not yet learned.
@@ -2052,6 +2058,9 @@ impl World {
             // valid. Current is the config's current character.
             let current = people.get(selection.inventory_owner).map(|p| p.prefix());
             let used = |character: u32| {
+                if selection.effect() == crate::combat::kh2_ether::EFFECT_ID {
+                    return ether && character == crate::combat::kh2_ether::JACK;
+                }
                 field_item_used(
                     people.get(character).map(|p| p.prefix()),
                     current,
@@ -2359,6 +2368,10 @@ impl World {
                 child.selection.amount(),
                 &mut staged_random,
             )?;
+            if child.selection.effect() == crate::combat::kh2_ether::EFFECT_ID {
+                let share = (child.selection.amount().max(0) as u32).saturating_mul(100);
+                self.kh2_ether_camp(&mut state, target, share);
+            }
         }
         // The before status reads the lives before the writes.
         child.set_before_status(&seed.state.people);

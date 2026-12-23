@@ -164,6 +164,14 @@ impl World {
         else {
             return Ok(());
         };
+        // Mod feature `kh2-combo`: a show-only number (2000-4999) names a
+        // grant, not an item; it has no record and takes one card a give.
+        if crate::combat::kh2_progress::card::is_shown(item) {
+            if let Some(window) = self.messages.windows.event_item_window_mut() {
+                window.queue_event_item(item, count, true);
+            }
+            return Ok(());
+        }
         let seed = self
             .session_seed
             .as_ref()
@@ -186,6 +194,14 @@ impl World {
         else {
             return Ok(());
         };
+        // A show-only card gives nothing and is always accepted, so no
+        // replacement list opens; what Jack owns comes from the beat record.
+        if crate::combat::kh2_progress::card::is_shown(item) {
+            if let Some(window) = self.messages.windows.event_item_window_mut() {
+                window.resolve_event_item_grant(true);
+            }
+            return Ok(());
+        }
         let seed = self
             .session_seed
             .as_mut()

@@ -1926,7 +1926,7 @@ pub(crate) fn ink_bounds(pixels: &[[u8; 4]]) -> Option<[usize; 4]> {
     }
     (bounds[2] > bounds[0] && bounds[3] > bounds[1]).then_some(bounds)
 }
-fn source_word(font: &Font, byte: u8) -> Option<u16> {
+pub(crate) fn source_word(font: &Font, byte: u8) -> Option<u16> {
     let code = match byte {
         b'A'..=b'Z' => 0x6082 + u16::from(byte - b'A') * 0x100,
         b'a'..=b'z' => 0x8182 + u16::from(byte - b'a') * 0x100,

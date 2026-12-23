@@ -307,6 +307,94 @@ fn apply_move_outcome(actor: &mut Actor, outcome: &crate::movement::TickOutcome)
     }
 }
 impl World {
+    /// Mod feature `kh2-combo`'s jump: taking off clears the landscape
+    /// follow and hovers a grounded fall (section 0 to 11); landing sets the
+    /// follow again and grounds the hover.
+    pub(super) fn battle_kh2_air_ground(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+        airborne: bool,
+    ) -> io::Result<()> {
+        let Some(mut candidate) = self.actors.get(id).cloned() else {
+            return Ok(());
+        };
+        // The attribute KH2 left at takeoff: landing gives the floor back
+        // only while it is unchanged, so a script that took the actor
+        // meanwhile and set its own (a climb clears the floor's hold too)
+        // keeps it.
+        // The record is only dropped once the change is committed: a refused
+        // landing keeps it, and the field retries it.
+        let lifted = self
+            .application
+            .kh2_lifted
+            .iter()
+            .find(|(actor, _, _)| *actor == id)
+            .map(|(_, left, held)| (*left, *held));
+        let result = (|| -> io::Result<Option<PreparedFallGround>> {
+            let mut context = actor_context(&candidate);
+            let mut queries = QueryLease::new(self, assets, id);
+            if let Some(c) = &mut context.collision {
+                if airborne {
+                    c.attribute &= !2;
+                } else if lifted.is_none_or(|(left, held)| held && left == c.attribute) {
+                    c.attribute |= 2;
+                }
+            }
+            if let Some(mut fall) = candidate.fall.take() {
+                // KH2 owns the air: a fall start still waiting on its motion
+                // is dropped.
+                fall.flags &= !8;
+                // Taking off hovers a grounded or falling move (a blow's arc
+                // too); landing grounds any hover, and regrounds a ground whose climb
+                // the field's own fall start had already lowered.
+                let section = if airborne {
+                    (fall.section == 0 || (2..=6).contains(&fall.section)).then_some(11)
+                } else {
+                    (fall.section == 0 || (10..=12).contains(&fall.section)).then_some(0)
+                };
+                let changed = match section {
+                    Some(section) => fall.change_section(section, &mut context, &mut queries),
+                    None => Ok(()),
+                };
+                candidate.fall = Some(fall);
+                changed?;
+            }
+            apply_context(&mut candidate, &context);
+            Ok(queries.shadow)
+        })();
+        let shadow = match result {
+            Ok(shadow) => shadow,
+            Err(error) => return self.fall_refusal(error),
+        };
+        if let Some(shadow) = shadow {
+            if let Err(error) = shadow.commit(self, id) {
+                return self.fall_refusal(error);
+            }
+        }
+        // The floor held the actor's height before this takeoff, or before an
+        // earlier one it is still in the air from.
+        let held = lifted.is_some_and(|(_, held)| held)
+            || self
+                .actors
+                .get(id)
+                .is_some_and(|actor| actor.floor.attribute & 2 != 0);
+        let actors = &self.actors;
+        self.application
+            .kh2_lifted
+            .retain(|(actor, _, _)| *actor != id && actors.get(*actor).is_some());
+        if airborne {
+            self.application
+                .kh2_lifted
+                .push((id, candidate.floor.attribute, held));
+        }
+        *self
+            .actors
+            .get_mut(id)
+            .ok_or_else(|| gap("landing actor incarnation changed before commit"))? = candidate;
+        Ok(())
+    }
+
     /// A flying move, after the request state runs: touching ground or a
     /// falling section 2..6 sets collision attribute bit 1 (landscape
     /// follow); otherwise the bit is cleared and a grounded fall (section 0)
@@ -501,6 +589,7 @@ impl World {
     ) -> io::Result<()> {
         self.collect_stage_actors(only);
         let ids = std::mem::take(&mut self.stage_ids);
+        let mut kh2_falls = Vec::new();
         for &id in &ids {
             // The gates and the Option prediction read the stored actor in place.
             let Some(actor) = self.actors.get(id) else {
@@ -550,6 +639,20 @@ impl World {
                     continue;
                 }
             };
+            // Mod feature `kh2-combo`: in the field, Jack with a Keyblade
+            // walks off a drop into KH2's fall, not the automatic one.
+            if immediate != actor.animation.field_immediate
+                && actor.number == 1
+                && self.battle.character(id).is_none()
+                && self.kh2_keyblade_equipped()
+                && !self.kh2_field_airborne()
+                // While something else holds Jack (an event), the field's
+                // own fall takes the drop, as it does without a Keyblade.
+                && self.application.kh2_field_free
+            {
+                kh2_falls.push((id, actor.floor.previous_velocity));
+                continue;
+            }
             if let Some(shadow) = shadow {
                 if let Err(error) = shadow.commit(self, id) {
                     self.fall_refusal::<()>(error)?;
@@ -565,6 +668,9 @@ impl World {
             actor.animation.field_immediate = immediate;
         }
         self.stage_ids = ids;
+        for (id, velocity) in kh2_falls {
+            self.kh2_field_ledge_fall(assets, id, [velocity[0], velocity[2]])?;
+        }
         Ok(())
     }
     pub(super) fn fall_move_actor(
@@ -593,6 +699,13 @@ impl World {
             None
         };
         let input = self.move_tick_input(id);
+        // Mod feature `kh2-combo`: a KH2 knock sets this tick's fall velocity.
+        let mut knock = self.kh2_take_knock(id);
+        // A pulling spell's hold moves it around the attack instead.
+        let tornado = self.kh2_tornado_step(id);
+        if tornado.is_some() {
+            knock = None;
+        }
         let root_local = candidate.local_position().as_array();
         let mut movement = candidate.movement.clone();
         let mut connection = movement.connection().clone();
@@ -632,6 +745,35 @@ impl World {
                     .fall
                     .take()
                     .ok_or_else(|| gap("native Move lost its Fall controller"))?;
+                if let Some((state, rules)) = knock.as_mut() {
+                    let in_air = (2..=6).contains(&fall.section);
+                    let lanes = match state.next(rules, in_air) {
+                        Some(velocity) => {
+                            // The rise counts only while the fall holds the
+                            // height.
+                            let rise = (state.lifts() && in_air).then_some(velocity[1]);
+                            Some((velocity[0], rise, velocity[2]))
+                        }
+                        // A slide stops dead; a blow ends in the landing.
+                        None => {
+                            let slide = !state.lifts();
+                            knock = None;
+                            slide.then_some((0.0, None, 0.0))
+                        }
+                    };
+                    if let Some((x, y, z)) = lanes {
+                        fall.velocity.set_lane(0, x);
+                        fall.velocity.set_lane(2, z);
+                        if let Some(y) = y {
+                            fall.velocity.set_lane(1, y);
+                        }
+                    }
+                }
+                if let Some([x, y, z]) = tornado {
+                    fall.velocity.set_lane(0, x);
+                    fall.velocity.set_lane(1, y);
+                    fall.velocity.set_lane(2, z);
+                }
                 fall.process(sync, &mut context, &mut *lease.borrow_mut())?;
                 apply_context(&mut candidate, &context);
                 publish_fall_differ(&mut candidate, &fall, &context)?;
@@ -712,6 +854,9 @@ impl World {
             .actors
             .get_mut(id)
             .ok_or_else(|| gap("Fall Move actor changed after query commit"))? = candidate;
+        if let Some((state, _)) = knock {
+            self.kh2_put_knock(id, Some(state));
+        }
         self.camera_system.system.set_noise_seed(seed);
         let fast = crate::particles::random::FastRandom::from_seed(seed);
         self.faces.set_fast_random_state(fast);

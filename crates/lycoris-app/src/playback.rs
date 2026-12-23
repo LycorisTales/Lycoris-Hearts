@@ -214,6 +214,24 @@ pub fn debug_menu_enabled() -> bool {
     DEBUG_MENU_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Debug launches: the KH2 spell casts `--kh2-cast` scripts.
+static KH2_DEBUG_CASTS: std::sync::Mutex<Vec<(u64, u8, u8)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn set_kh2_debug_casts(casts: Vec<(u64, u8, u8)>) {
+    if let Ok(mut slot) = KH2_DEBUG_CASTS.lock() {
+        *slot = casts;
+    }
+}
+
+/// Debug launches: the limit commands `--kh2-limit` scripts.
+static KH2_DEBUG_LIMITS: std::sync::Mutex<Vec<(u64, u16)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn set_kh2_debug_limits(commands: Vec<(u64, u16)>) {
+    if let Ok(mut slot) = KH2_DEBUG_LIMITS.lock() {
+        *slot = commands;
+    }
+}
+
 /// Whether sessions defer the seeded digest of ordinary live Runs
 /// ([`lycoris_engine::session::PlaybackSession::defer_unread_live_digests`]).
 /// The game reads a Run's digest only when it saves a state, so it opts in;
@@ -614,6 +632,17 @@ pub fn start_session_with_preparation(
     // Mods were resolved at game load, before the session opened.
     session.configure_camp_save(crate::mods_state::feature_enabled("camp-save"))?;
     session.configure_global_friend_exp(global_friend_exp_percent())?;
+    session.configure_kh2_combo(kh2_combo_data())?;
+    if debug_menu_enabled()
+        && let Ok(casts) = KH2_DEBUG_CASTS.lock()
+    {
+        session.configure_kh2_debug_casts(casts.clone());
+    }
+    if debug_menu_enabled()
+        && let Ok(commands) = KH2_DEBUG_LIMITS.lock()
+    {
+        session.configure_kh2_debug_limits(commands.clone());
+    }
     session.configure_entry_sound_output(request.sound_output)?;
     if let Some(angles) = request.speaker_angles {
         session.configure_entry_speaker_angles(angles)?;
@@ -628,6 +657,74 @@ pub fn start_session_with_preparation(
         session.set_config_event_flag(lycoris_engine::debug_block::DEBUG_BLOCK_FLAG, true);
     }
     Ok((session, facts))
+}
+
+/// Mod feature `kh2-combo`: the KH2 combo data its `[kh2-combo]` table
+/// carries. `None` when no active mod switches the feature on or the table
+/// does not read (the combo then stays the game's own).
+fn kh2_combo_data() -> Option<lycoris_engine::combat::kh2_combo::Data> {
+    if !crate::mods_state::feature_enabled("kh2-combo") {
+        return None;
+    }
+    let settings = crate::mods_state::feature_settings("kh2-combo")?;
+    match lycoris_engine::combat::kh2_combo::Data::from_settings(&settings) {
+        Ok(mut data) => {
+            attach_kh2_trail_effect(&mut data);
+            attach_kh2_caster_effects(&mut data);
+            attach_kh2_magic(&mut data);
+            Some(data)
+        }
+        Err(error) => {
+            eprintln!("mods: kh2-combo data refused: {error}");
+            None
+        }
+    }
+}
+
+/// The weapon trail's effect program, from the mod's effect table. Without
+/// it, or when it does not read, the attacks play without the trail.
+fn attach_kh2_trail_effect(data: &mut lycoris_engine::combat::kh2_combo::Data) {
+    let Some(trail) = lycoris_engine::combat::kh2_trail::of_mut(data) else {
+        return;
+    };
+    let Some(bytes) = crate::mods_state::kh2_effects() else {
+        eprintln!("mods: kh2-combo has a trail but no builtin/kh2/effects");
+        return;
+    };
+    if let Err(error) = trail.attach_effects(&bytes) {
+        eprintln!("mods: kh2-combo trail effect refused: {error}");
+    }
+}
+
+/// The attack effects' table and textures, from the mod's effect file.
+/// Without them the attacks play without their effects.
+fn attach_kh2_caster_effects(data: &mut lycoris_engine::combat::kh2_combo::Data) {
+    let Some(casters) = lycoris_engine::combat::kh2_casters::of_mut(data) else {
+        return;
+    };
+    let Some(bytes) = crate::mods_state::kh2_effects() else {
+        eprintln!("mods: kh2-combo has attack effects but no builtin/kh2/effects");
+        return;
+    };
+    match lycoris_engine::combat::kh2_casters::CasterEffects::parse(&bytes) {
+        Ok(effects) => casters.effects = Some(effects),
+        Err(error) => eprintln!("mods: kh2-combo attack effects refused: {error}"),
+    }
+}
+
+/// The spells' attack rows and scripts, from the mod's effect file.
+/// Without them no spell can be cast.
+fn attach_kh2_magic(data: &mut lycoris_engine::combat::kh2_combo::Data) {
+    let Some(magic) = data.magic.as_mut() else {
+        return;
+    };
+    let Some(bytes) = crate::mods_state::kh2_effects() else {
+        eprintln!("mods: kh2-combo has spells but no builtin/kh2/effects");
+        return;
+    };
+    if let Err(error) = magic.attach(&bytes) {
+        eprintln!("mods: kh2-combo spells refused: {error}");
+    }
 }
 
 /// Mod feature `global-friend-exp`: the percent its `[global-friend-exp]`
@@ -1741,6 +1838,9 @@ pub struct FramePacket {
     pub battle_in: Option<lycoris_engine::combat::presentation::BattleInFrame>,
     pub myopia: Option<lycoris_engine::combat::myopia::MyopiaFrame>,
     pub mosaics: Vec<lycoris_engine::tail_effects::MosaicDraw>,
+    /// Keep this picture for the next to sample (a strip may sample the
+    /// frame on display then).
+    pub kh2_frame_history: bool,
     /// The live light glare and light flare state.
     pub light_filters: Option<lycoris_engine::world::background_environment::LightSnapshot>,
     /// Exclusive milliseconds the preparation stage spent on this packet.
@@ -1808,6 +1908,7 @@ impl Default for FramePacket {
             battle_in: None,
             myopia: None,
             mosaics: Vec::new(),
+            kh2_frame_history: false,
             light_filters: None,
             preparation_ms: 0.0,
             buffering: 0,
@@ -1843,6 +1944,7 @@ impl FramePacket {
         self.battle_in = None;
         self.myopia = None;
         self.mosaics.clear();
+        self.kh2_frame_history = false;
         self.overlay.script_sprites.clear();
         self.overlay.unresolved_message_commands = 0;
         self.overlay.message = None;

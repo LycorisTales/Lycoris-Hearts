@@ -1,6 +1,22 @@
 use super::*;
 
 #[test]
+fn a_background_tint_multiplies_the_fog_colour_in_128ths() {
+    let fog = SceneFog {
+        enabled: true,
+        a: 1.0,
+        b: 2.0,
+        colour: [200, 100, 255],
+        always: false,
+        threshold: None,
+    };
+    assert_eq!(fog.tinted([128; 3]), fog);
+    let tinted = fog.tinted([128, 96, 64]);
+    assert_eq!(tinted.colour, [200, 75, 127]);
+    assert_eq!((tinted.a, tinted.b, tinted.enabled), (1.0, 2.0, true));
+}
+
+#[test]
 fn retained_node_visibility_is_scoped_to_its_model_and_tree() {
     let visibility = NodeVisibility {
         model: 0,
@@ -1821,6 +1837,7 @@ fn destination_alpha_keys_select_a_snapshot_reading_entry_and_keep_their_blend()
         assert!(!plain.destination_alpha, "paint items never carry DATE");
         let tested = PipelineKey {
             destination_alpha: true,
+            depth_always: false,
             ..plain
         };
         assert_ne!(plain, tested, "{blend:?}: DATE is its own pipeline");
@@ -2076,6 +2093,8 @@ fn draw_projected_layers(
         textured: false,
         destination_alpha: false,
         hardware_alpha: false,
+        depth_always: false,
+        alpha_masked: false,
     };
     let pipeline = build_pipeline(device, &layout, &shader, key, 1);
     let texture = |label: &'static str, format: wgpu::TextureFormat, usage: wgpu::TextureUsages| {

@@ -129,6 +129,34 @@ impl World {
                 Ok(())
             }
             DebugMenuCommand::AddItem(item) => self.debug_add_item(item),
+            DebugMenuCommand::AddKeyblade(number) => self.debug_add_keyblade(number),
+            DebugMenuCommand::Kh2GrantRecords(set) => {
+                for beat in crate::combat::kh2_progress::BEATS {
+                    interpreter.flags.set(beat.record, set);
+                }
+                self.sync_session_seed(&interpreter.flags, interpreter.values.global);
+                Ok(())
+            }
+            DebugMenuCommand::Kh2MaxExperience => {
+                // The EXP total the results cap at (`experience.rs`), at
+                // byte 0x50 of Jack's record; his level at 0x25 stays.
+                const EXPERIENCE_CAP: u32 = 9_999_999;
+                if let Some(jack) = self
+                    .session_seed
+                    .as_mut()
+                    .and_then(|seed| seed.state.people.get_mut(1))
+                {
+                    jack.prefix_mut()[0x50..0x54].copy_from_slice(&EXPERIENCE_CAP.to_le_bytes());
+                }
+                Ok(())
+            }
+            DebugMenuCommand::Kh2ToggleStrong => {
+                let marker = crate::combat::kh2_progress::STRONG_FROM_START;
+                let on = interpreter.flags.get(marker);
+                interpreter.flags.set(marker, !on);
+                self.sync_session_seed(&interpreter.flags, interpreter.values.global);
+                Ok(())
+            }
             native => self.apply_debug_native_action(interpreter, native),
         }
     }
@@ -146,7 +174,8 @@ impl World {
             let bytes = &seed.resources.item_parameters;
             lycoris_formats::item_parameters::ItemParameters::parse(bytes, bytes.len() / 28)
                 .is_ok_and(|table| table.record(item).is_ok())
-        });
+        }) || u16::try_from(item)
+            .is_ok_and(crate::combat::kh2_progress::card::is_shown);
         match u16::try_from(item) {
             Ok(item) if in_table && self.debug_item_get_allowed() => {
                 self.debug_runtime.item_event = Some(DebugItemEvent {
@@ -157,6 +186,39 @@ impl World {
             _ => self.play_camp_sound(CampSound::Warning),
         }
         Ok(())
+    }
+
+    /// Mod feature `kh2-combo`: Add Item for Keyblade `number` (1 is the
+    /// first Keyblade row). A row without a Keyblade, or no Keyblades, sounds
+    /// the warning.
+    pub(crate) fn debug_add_keyblade(&mut self, number: u32) -> io::Result<()> {
+        match self.debug_keyblade_row(number) {
+            Some(item) => self.debug_add_item(item),
+            None => {
+                self.play_camp_sound(crate::world::game_mode::CampSound::Warning);
+                Ok(())
+            }
+        }
+    }
+
+    /// The item of Keyblade row `number` (1 is the first), when that row
+    /// holds a weapon of the Keyblade class.
+    pub(crate) fn debug_keyblade_row(&self, number: u32) -> Option<u32> {
+        let keyblades = self.kh2_keyblades()?;
+        let item = u32::from(keyblades.first_item) + number.checked_sub(1)?;
+        if item > u32::from(keyblades.last_item) {
+            return None;
+        }
+        let seed = self.session_seed.as_ref()?;
+        let table = lycoris_formats::item_parameters::ItemParameters::parse(
+            &seed.resources.item_parameters,
+            1024,
+        )
+        .ok()?;
+        let record = table.record(item).ok()?;
+        let bytes = record.bytes();
+        let class = ((u16::from_le_bytes([bytes[0x18], bytes[0x19]]) >> 7) & 15) as u8;
+        (record.kind() == 1 && class == keyblades.class).then_some(item)
     }
 
     /// `input_context`'s overworld, without the debug menu that asked.

@@ -161,6 +161,13 @@ pub struct Classification {
 ///
 /// This never guesses: an unaddressed file number is `Other` with the reason.
 pub fn classify(disk: DiskIndex, build: GameBuild) -> Classification {
+    if let Some(entity) = crate::datacenter::added_equipment_entity(disk) {
+        return Classification {
+            category: Category::Weapon,
+            id_in_category: Some(entity - 3000),
+            evidence: "an equipment model a mod adds past the equipment band, served as a file of its own.",
+        };
+    }
     let disk = disk.0;
     if (MAP_BASE..MAP_BASE + MAP_ID_LIMIT).contains(&disk) {
         return Classification {

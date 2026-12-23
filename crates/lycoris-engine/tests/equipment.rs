@@ -55,10 +55,7 @@ fn equipment_replacement_orders_effects_and_preserves_other_flags() -> std::io::
         raw[id * 28 + 6] = id as u8;
     }
     let table = ItemParameters::parse(&raw, 4)?;
-    let mut inventory = PersonalInventory {
-        first: [ItemInfo([0; 4]); 10],
-        second: [ItemInfo([0; 4]); 100],
-    };
+    let mut inventory = PersonalInventory::default();
     inventory.first[..3].copy_from_slice(&[
         ItemInfo([1, 0, 0xaa, 0x81]),
         ItemInfo([2, 0, 0xbb, 0x80]),

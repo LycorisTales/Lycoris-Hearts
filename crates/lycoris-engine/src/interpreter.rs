@@ -512,6 +512,11 @@ pub trait ScriptHost {
         None
     }
 
+    /// Item number used only to choose the battle toss script's launch marker.
+    fn battle_item_marker(&self, item: u32) -> u32 {
+        item
+    }
+
     /// Item table getters; flag 0xDC is live interpreter state.
     fn item_parameter(&mut self, item: u32, code: u32, config_flag_dc: bool) -> Option<u32> {
         let _ = (item, code, config_flag_dc);
@@ -3278,9 +3283,22 @@ impl Interpreter {
                     ..
                 } = self;
                 let locals = slots.get(index).map(|slot| slot.values.clone());
-                i64::from(values.get(word0 as i32, locals.as_ref(), || {
+                let value = values.get(word0 as i32, locals.as_ref(), || {
                     Ok(random.next_event_value())
-                })? as i32)
+                })?;
+                // Character action 8 consumes local 1000 with opcode 19, then
+                // seeks an exact item marker. Keep the actual ID in the local
+                // and action so inventory and the spawned shot use that item.
+                let marker = if command.argument == 0x0a
+                    && word0 == 1000
+                    && slots[index].mode() == 2
+                    && slots[index].script_number == 8
+                {
+                    host.battle_item_marker(value)
+                } else {
+                    value
+                };
+                i64::from(marker as i32)
             }
             3 => i64::from(flow::clock_index(host.game_clock())),
             selector => {

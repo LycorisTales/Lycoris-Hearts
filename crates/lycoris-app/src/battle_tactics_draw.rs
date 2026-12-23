@@ -34,6 +34,9 @@ pub(crate) struct TacticsDrawPage {
     faces: FaceIcons,
 }
 impl TacticsDrawPage {
+    pub(crate) fn build(&self) -> GameBuild {
+        self.build
+    }
     pub(crate) fn load(source: &dyn AssetSource, build: GameBuild) -> io::Result<Self> {
         Ok(Self {
             build,

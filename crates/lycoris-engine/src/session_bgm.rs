@@ -564,7 +564,11 @@ impl PlaybackSession {
         audio.bgm_dispatch = BgmDispatch::NativeCommitted(committed.batch);
         // Publication copied the controller after Sound. The full source head
         // is folded separately by World's seeded digest before checkpointing.
+        let kh2_sounds = std::mem::take(&mut audio.state.kh2_sounds);
+        let kh2_voices = std::mem::take(&mut audio.state.kh2_voices);
         audio.state = self.world.audio.clone();
+        audio.state.kh2_sounds = kh2_sounds;
+        audio.state.kh2_voices = kh2_voices;
         self.bgm_staged_run = None;
         Ok(())
     }

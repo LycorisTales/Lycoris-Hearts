@@ -22,6 +22,8 @@ lycoris-engine.workspace = true
 serde.workspace = true
 serde_with.workspace = true
 lycoris-formats.workspace = true
+# Deflated mod sound clips; the version lycoris-app and lycoris-mods lock.
+flate2 = "1.1.10"
 
 [[test]]
 name = "suite"

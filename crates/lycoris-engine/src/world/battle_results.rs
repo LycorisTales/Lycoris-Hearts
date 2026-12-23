@@ -315,6 +315,7 @@ impl World {
             learned_skills: acq.revealed_skills.clone(),
             learned_attacks: acq.learned_attacks.clone(),
             learned_volty: acq.learned_volty.clone(),
+            kh2_learning: self.kh2_combo.is_some(),
         })
     }
     fn battle_results_text(

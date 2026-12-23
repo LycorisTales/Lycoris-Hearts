@@ -967,6 +967,31 @@ impl World {
         Ok(facts)
     }
 
+    /// Whether the battle window may pause for its lists: no link up, no
+    /// camp or Volty break running, no analysis, and the hero standing.
+    pub(super) fn battle_tactics_can_pause(
+        &self,
+        hero: Option<&crate::combat::character::BattleCharacter>,
+        active_formation: i32,
+    ) -> bool {
+        let phase = self.battle.runtime.as_ref().map(|runtime| runtime.phase());
+        let halting = matches!(
+            phase,
+            Some(
+                BattlePhase::CampStart
+                    | BattlePhase::CampLoop
+                    | BattlePhase::CampEnd
+                    | BattlePhase::VoltyBreakStart
+                    | BattlePhase::VoltyBreakLoop
+                    | BattlePhase::VoltyBreakEnd
+            )
+        ) || self.battle_formation_pause_running();
+        active_formation == 0
+            && !halting
+            && self.battle.presentation.analysis_result == -1
+            && hero.is_some_and(|c| matches!(c.action.public_status(), 0..=2))
+    }
+
     fn battle_tactics_facts(
         &self,
         interpreter: &Interpreter,
@@ -994,22 +1019,7 @@ impl World {
         facts.active_formation = hero
             .and_then(|c| self.battle.formations.manager(c.actor))
             .map_or(0, |manager| manager.id);
-        let phase = runtime.map(|runtime| runtime.phase());
-        let halting = matches!(
-            phase,
-            Some(
-                BattlePhase::CampStart
-                    | BattlePhase::CampLoop
-                    | BattlePhase::CampEnd
-                    | BattlePhase::VoltyBreakStart
-                    | BattlePhase::VoltyBreakLoop
-                    | BattlePhase::VoltyBreakEnd
-            )
-        ) || self.battle_formation_pause_running();
-        facts.can_pause = facts.active_formation == 0
-            && !halting
-            && facts.analysis_result == -1
-            && hero.is_some_and(|c| matches!(c.action.public_status(), 0..=2));
+        facts.can_pause = self.battle_tactics_can_pause(hero, facts.active_formation);
         // The window's can-use check asks the ailment controller alone, before use.
         facts.can_item = hero.is_some_and(|c| ailment_can_item(c.ailment));
         facts.can_tactics = hero.is_some_and(|c| {

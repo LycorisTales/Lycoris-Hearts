@@ -50,13 +50,13 @@ pub(super) fn route(
     (output, Some(path))
 }
 
-/// `%LOCALAPPDATA%\Lycoris Tales\logs`: machine-local, not roaming.
+/// `%LOCALAPPDATA%\Lycoris Hearts\logs`: machine-local, not roaming.
 pub(super) fn log_directory() -> PathBuf {
     ["LOCALAPPDATA", "APPDATA"]
         .into_iter()
         .find_map(|key| std::env::var_os(key).filter(|value| !value.is_empty()))
         .map_or_else(std::env::temp_dir, PathBuf::from)
-        .join("Lycoris Tales")
+        .join("Lycoris Hearts")
         .join("logs")
 }
 

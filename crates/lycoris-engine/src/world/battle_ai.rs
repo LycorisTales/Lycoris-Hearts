@@ -955,7 +955,10 @@ impl<'a> BattleAiHost<'a> {
                         i32::from(if held != 0 {
                             held < 99
                         } else {
-                            person.inventory.normal_count() + person.inventory.special_count() < 100
+                            person
+                                .inventory
+                                .free_slots(crate::inventory::special_bank(&table, 0x361)?)
+                                > 0
                         })
                     } else {
                         0

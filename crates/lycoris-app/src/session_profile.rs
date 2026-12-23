@@ -1297,6 +1297,9 @@ fn decode_profile_inner(
             global_values,
             config,
             people,
+            kh2_abilities: Default::default(),
+            kh2_mp: None,
+            kh2_shortcuts: Default::default(),
         },
         resources: SeedResources { item_parameters },
         entry: SeedEntry {

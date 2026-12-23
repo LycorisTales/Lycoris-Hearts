@@ -372,7 +372,7 @@ impl World {
         // skips to the rate tail and the frame keeps its own rate.
         let kick_gate = !talk_started
             && pad.connected
-            && pad.pressed & crate::pad::CROSS != 0
+            && self.field_kick_pressed(pad)
             && !self
                 .session_seed
                 .as_ref()
@@ -383,11 +383,33 @@ impl World {
                 .is_none_or(|fade| crate::fade::FadeEffect::working(fade) == 0)
             && self.application.field_game.kick_wait == 0.0;
         let kicked = self.run_field_kick(assets, id, pad, talk_started, Some(&mut *interpreter))?;
+        // Mod feature `kh2-combo`: Jack's growth moves with a Keyblade, on
+        // the kick's gate.
+        if self.kh2_keyblade_equipped() {
+            let allowed = !talk_started
+                && !kicked
+                && pad.connected
+                && !self.field_has_modal_window()
+                && !self
+                    .session_seed
+                    .as_ref()
+                    .is_some_and(|seed| seed.state.flags.get(892))
+                && self
+                    .fade
+                    .get(0)
+                    .is_none_or(|fade| crate::fade::FadeEffect::working(fade) == 0)
+                && self.application.field_game.kick_wait == 0.0;
+            self.kh2_field_control(assets, id, pad, intent.yaw, radius, allowed)?;
+        }
         if kicked {
             // Rate 1.0 and the posture freeze.
             if let Some(actor) = self.actors.get_mut(id) {
                 actor.rotate.freeze_current();
             }
+            intent.rate = 1.0;
+        } else if self.kh2_field_busy() {
+            // A KH2 air clip or landing plays at its own rate: the walk's
+            // speed would end it early.
             intent.rate = 1.0;
         } else if talk_started {
             // Motion 1, group 0; the rate stays.
@@ -407,6 +429,9 @@ impl World {
             intent.rate =
                 field_playback_rate(intent, current_motion, animation_counter, hero_percent);
         }
+        // Mod feature `kh2-combo`: the walk or idle blends in once a KH2 clip
+        // on Jack ends.
+        let kh2_return = self.kh2_field_return_blend(id);
         if let Some(actor) = self.actors.get_mut(id) {
             let resolution = EzResolution {
                 processor: EzProcessor::Field,
@@ -429,6 +454,7 @@ impl World {
                     .animation
                     .field_lasting
                     .and_then(|state| state.pending_blend)
+                    .or(kh2_return)
                     .or_else(|| previous_lasting.is_none().then_some(10.)),
             });
             actor.anim.set_play_speed(intent.rate);

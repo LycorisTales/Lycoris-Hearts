@@ -140,6 +140,21 @@ impl Draw<'_, '_> {
                     false,
                 )
             }
+            ResultDrawValue::Kh2Text(key) => {
+                // The max AP panel's line, worded as the max MP card is,
+                // unless the mod's text has its own.
+                let fallback = (key == "card_max_ap").then(|| "Maximum AP Increased".to_owned());
+                let Some(text) = crate::kh2_text::get(key).or(fallback) else {
+                    return Ok(None);
+                };
+                let packet = crate::camp_personal_draw::abilities::kh2_packet(self.font, &text);
+                let parsed = MessagePacket::parse(0, &packet, style, MAX_TOKENS)?;
+                (
+                    parsed.simple_page_with_style([0; 2], style, &metrics),
+                    None,
+                    false,
+                )
+            }
             ResultDrawValue::Description { number } => {
                 let bytes =
                     self.source.descriptions.packet(*number).ok_or_else(|| {
@@ -330,6 +345,19 @@ impl Draw<'_, '_> {
             ResultsPanel::Volty => &[4, 3, 2],
             _ => &[],
         };
+        // Only the parts drawn take part, so a line shown alone (the KH2 max
+        // AP panel, without icon or caption) is centred by itself; retail
+        // panels draw every part.
+        let row: Vec<usize> = row
+            .iter()
+            .copied()
+            .filter(|index| {
+                menu.draws
+                    .iter()
+                    .any(|draw| usize::from(draw.object) == index + 1)
+            })
+            .collect();
+        let row = row.as_slice();
         if !row.is_empty() {
             let widths = row
                 .iter()
@@ -503,6 +531,34 @@ impl Draw<'_, '_> {
                         },
                     )?;
                 }
+                ResultDrawValue::Kh2Icon(kind) => {
+                    // The tile and icon group the mod's KH2 text names
+                    // ("tile,group"); without the line no icon shows.
+                    let Some((tile, group)) = crate::kh2_text::get(&format!("card_icon_{kind}"))
+                        .and_then(|line| {
+                            let mut parts = line.split(',').map(|part| part.trim().parse::<u16>());
+                            Some((
+                                parts.next()?.ok()?,
+                                parts.next().and_then(Result::ok).unwrap_or(0),
+                            ))
+                        })
+                    else {
+                        continue;
+                    };
+                    let palette = lycoris_engine::message::item_window::icon_palette(group as u8);
+                    let page = self.icon_page(palette)?;
+                    let mut icon_pool = pose.evaluate(0.0, [0; 2]);
+                    icon_pool.primitives[index].source_uv =
+                        Some(lycoris_engine::message::item_window::icon_source_uv(tile));
+                    self.sprite(
+                        &icon_pool.snapshot(),
+                        index,
+                        paf_draw::PrimitiveOverride {
+                            page: Some(page),
+                            ..Default::default()
+                        },
+                    )?;
+                }
                 ResultDrawValue::Face { character, variant } => {
                     // A character without a portrait leaves the face sprite
                     // empty; the rest of the window still draws.
@@ -529,6 +585,8 @@ impl Draw<'_, '_> {
                         index,
                     );
                 }
+                // A KH2 line the mod's text does not have: nothing to draw.
+                ResultDrawValue::Kh2Text(_) => {}
                 _ => return Err(invalid("Results text owner was not laid")),
             }
         }

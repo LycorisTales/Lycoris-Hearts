@@ -8,7 +8,7 @@ source "$(dirname "$0")/system-info.sh"
 cd "$repo"
 log="$logs/test-$(date +%Y-%m-%d_%H-%M-%S).log"
 {
-  echo "Lycoris Tales tests, $(date)"
+  echo "Lycoris Hearts tests, $(date)"
   system_info
   echo
 } > "$log"

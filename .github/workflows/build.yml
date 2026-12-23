@@ -4,13 +4,13 @@
 # asked. Nothing here runs on push or pull request. Each platform built uploads
 # one download, kept for 7 days:
 #
-#   lycoris-tales-windows-<run>  LycorisTales.exe and the licence notices
-#   lycoris-tales-linux-<run>    lycoris-tales-linux-x64.tar.gz: the program
-#                                and the licence notices, in a Lycoris-Tales
+#   lycoris-hearts-windows-<run>  LycorisHearts.exe and the licence notices
+#   lycoris-hearts-linux-<run>    lycoris-hearts-linux-x64.tar.gz: the program
+#                                and the licence notices, in a Lycoris-Hearts
 #                                folder
-#   lycoris-tales-macos-<run>    Lycoris Tales.app (ad-hoc signed) and the
+#   lycoris-hearts-macos-<run>    Lycoris Hearts.app (ad-hoc signed) and the
 #                                licence notices, zipped
-#   lycoris-tales-ios-<run>      Lycoris Tales.ipa (unsigned; sign with
+#   lycoris-hearts-ios-<run>      Lycoris Hearts.ipa (unsigned; sign with
 #                                Feather), the notices inside the app
 #
 # The licence notices are generated for each platform's own target at build
@@ -128,7 +128,7 @@ jobs:
 
       - name: Build (${{ env.LYCORIS_DESKTOP_PROFILE }})
         shell: pwsh
-        run: cargo build --profile $env:LYCORIS_DESKTOP_PROFILE --locked -p lycoris-app --bin LycorisTales
+        run: cargo build --profile $env:LYCORIS_DESKTOP_PROFILE --locked -p lycoris-app --bin LycorisHearts
 
       # The notice tool reads every dependency's sources offline.
       - name: Licence notices
@@ -140,12 +140,12 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist/licensing | Out-Null
-          Copy-Item "target/$env:LYCORIS_DESKTOP_PROFILE/LycorisTales.exe", LICENSE, THIRD_PARTY_LICENSES.md dist/
+          Copy-Item "target/$env:LYCORIS_DESKTOP_PROFILE/LycorisHearts.exe", LICENSE, THIRD_PARTY_LICENSES.md dist/
           Copy-Item -Recurse licensing/dependencies.json, licensing/rust dist/licensing/
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: lycoris-tales-windows-${{ github.run_number }}
+          name: lycoris-hearts-windows-${{ github.run_number }}
           path: dist/
           if-no-files-found: error
           retention-days: 7
@@ -193,7 +193,7 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: lycoris-tales-linux-${{ github.run_number }}
+          name: lycoris-hearts-linux-${{ github.run_number }}
           path: dist/linux/
           if-no-files-found: error
           retention-days: 7
@@ -251,24 +251,24 @@ jobs:
 
           if [ "$MACOS" = "true" ]; then
             python3 tools/license-notices.py --target aarch64-apple-darwin
-            mkdir -p "stage/macos/Lycoris Tales" dist/macos
-            ditto "target/bundle/Lycoris Tales.app" "stage/macos/Lycoris Tales/Lycoris Tales.app"
-            notices "stage/macos/Lycoris Tales"
-            ditto -c -k --keepParent "stage/macos/Lycoris Tales" "dist/macos/Lycoris Tales macOS.zip"
+            mkdir -p "stage/macos/Lycoris Hearts" dist/macos
+            ditto "target/bundle/Lycoris Hearts.app" "stage/macos/Lycoris Hearts/Lycoris Hearts.app"
+            notices "stage/macos/Lycoris Hearts"
+            ditto -c -k --keepParent "stage/macos/Lycoris Hearts" "dist/macos/Lycoris Hearts macOS.zip"
           fi
 
           if [ "$IOS" = "true" ]; then
             python3 tools/license-notices.py --target aarch64-apple-ios
             mkdir -p dist/ios
-            cp "target/ipa/Lycoris Tales.ipa" dist/ios/
-            notices "stage/ios/Payload/Lycoris Tales.app/Licenses"
-            (cd stage/ios && zip -qry "$GITHUB_WORKSPACE/dist/ios/Lycoris Tales.ipa" "Payload/Lycoris Tales.app/Licenses")
+            cp "target/ipa/Lycoris Hearts.ipa" dist/ios/
+            notices "stage/ios/Payload/Lycoris Hearts.app/Licenses"
+            (cd stage/ios && zip -qry "$GITHUB_WORKSPACE/dist/ios/Lycoris Hearts.ipa" "Payload/Lycoris Hearts.app/Licenses")
           fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ inputs.macos }}
         with:
-          name: lycoris-tales-macos-${{ github.run_number }}
+          name: lycoris-hearts-macos-${{ github.run_number }}
           path: dist/macos/
           if-no-files-found: error
           retention-days: 7
@@ -276,7 +276,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ inputs.ios }}
         with:
-          name: lycoris-tales-ios-${{ github.run_number }}
+          name: lycoris-hearts-ios-${{ github.run_number }}
           path: dist/ios/
           if-no-files-found: error
           retention-days: 7

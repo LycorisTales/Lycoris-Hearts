@@ -978,6 +978,12 @@ impl World {
         } else {
             Vec::new()
         };
+        // Mod feature `kh2-combo`: Jack's field jump moves him first.
+        if !battle && self.kh2_keyblade_equipped() {
+            for id in &ids {
+                self.kh2_field_move(assets, *id)?;
+            }
+        }
         let mut query = AssetGround::with_background_query(
             assets,
             map,
@@ -1071,6 +1077,14 @@ impl World {
                 let mut ground = PreparedFallGround::new(self, query.assets_mut())?;
                 battle_lines = ground.battle_lines()?;
             }
+            // Mod feature `kh2-combo`: Jack in the air passes over characters
+            // below him.
+            let kh2_bodies = if battle {
+                self.kh2_air_bodies(id, &battle_bodies)
+            } else {
+                None
+            };
+            let battle_bodies = kh2_bodies.unwrap_or(battle_bodies);
             let Some(actor) = self.actors.get_mut(id) else {
                 continue;
             };

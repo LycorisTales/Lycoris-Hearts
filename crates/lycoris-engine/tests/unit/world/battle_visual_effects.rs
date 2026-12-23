@@ -503,6 +503,7 @@ fn ordinary_guarded_hit_then_followup_owns_counter_colour_effect_and_life() -> i
         flags: 0,
         element: 0,
         attack_class: 0,
+        sure_hit: false,
     };
     attack.target_filter = 3;
     let mut random_words = [0; crate::rng::TABLE_WORDS];
@@ -520,6 +521,7 @@ fn ordinary_guarded_hit_then_followup_owns_counter_colour_effect_and_life() -> i
             point: [1.0, 2.0, 3.0],
             volty_index: None,
             equipment_effects: Vec::new(),
+            kh2_percent: None,
         },
         HitFacts::default(),
         &mut interpreter.random,

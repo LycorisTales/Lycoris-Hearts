@@ -416,7 +416,7 @@ pub struct ItemSelectSnapshot {
     #[serde(default)]
     pub sinfo_switch: Option<(u32, bool)>,
     /// The shop's bag count window's number: the current character's
-    /// possession slots out of 100.
+    /// normal inventory slots out of 200.
     #[serde(default)]
     pub carried_count: Option<u32>,
     /// The top row the list's rows still show while a scroll waits for its

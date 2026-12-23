@@ -95,6 +95,27 @@ pub struct BattlePlugins {
     pub attach_pending: bool,
     pub attachment: i16,
     pub attack_parameter: i32,
+    /// Mod feature `kh2-combo`: Jack's live combo state.
+    #[serde(default)]
+    pub kh2_combo: Option<crate::combat::kh2_combo::State>,
+    /// Mod feature `kh2-combo`: Jack's spells in this battle.
+    #[serde(default)]
+    pub kh2_magic: Option<Box<crate::combat::kh2_magic::Spells>>,
+    /// Mod feature `kh2-combo`: Jack's running limit.
+    #[serde(default)]
+    pub kh2_limit: Option<Box<crate::combat::kh2_limit::Limit>>,
+    /// Mod feature `kh2-combo`: the background tint Jack's limit put on,
+    /// until it has faded back after the limit.
+    #[serde(default)]
+    pub kh2_tint: Option<crate::combat::kh2_limit::Tint>,
+    /// Mod feature `kh2-combo`: Jack's battle command menu.
+    #[serde(default)]
+    pub kh2_menu: Option<Box<crate::combat::kh2_menu::Menu>>,
+    /// Mod feature `kh2-combo`: the stop Jack's limit puts on an enemy as it
+    /// starts, in Runs left counting the Run that lets it go; 0 when none
+    /// holds it.
+    #[serde(default)]
+    pub kh2_stop: u8,
     pub attack_slot: u16,
     pub attack_keys: [u8; 3],
     /// The shot parameter's capture of the creator's resolved animation/set number.
@@ -183,6 +204,12 @@ impl Default for BattlePlugins {
             attach_pending: false,
             attachment: 0,
             attack_parameter: -1,
+            kh2_combo: None,
+            kh2_magic: None,
+            kh2_limit: None,
+            kh2_tint: None,
+            kh2_menu: None,
+            kh2_stop: 0,
             attack_slot: 0,
             attack_keys: [0; 3],
             shot_attack_motion: 0,
@@ -386,6 +413,26 @@ impl BattlePlugins {
             }
             fold(grab.controller.unwrap_or(u32::MAX));
             fold(grab.time.to_bits());
+        }
+        if let Some(state) = &self.kh2_combo {
+            state.fold_digest(fold);
+        }
+        if let Some(spells) = &self.kh2_magic {
+            spells.fold_digest(fold);
+        }
+        if let Some(limit) = &self.kh2_limit {
+            limit.fold_digest(fold);
+        }
+        if let Some(tint) = &self.kh2_tint {
+            fold(0x4b32_5449);
+            tint.fold_digest(fold);
+        }
+        if let Some(menu) = &self.kh2_menu {
+            menu.fold_digest(fold);
+        }
+        if self.kh2_stop != 0 {
+            fold(0x4b32_5354);
+            fold(u32::from(self.kh2_stop));
         }
         for value in [
             u32::from(self.activation_locked),
@@ -1411,10 +1458,13 @@ impl World {
             } else {
                 model
             },
-            self.battle
-                .parameters
-                .get(&id)
-                .map_or(0, |parameter| parameter.weapon_class),
+            // A Keyblade attacks with its base class's data.
+            self.kh2_class_alias(
+                self.battle
+                    .parameters
+                    .get(&id)
+                    .map_or(0, |parameter| parameter.weapon_class),
+            ),
         ];
         let slot = actor.number as u16;
         let tables =
@@ -1620,6 +1670,7 @@ impl World {
             .anim
             .running()
             .map_or(0, |request| request.index as u8);
+        let motion = self.kh2_combo_attack_motion(id, motion);
         let parameter = self
             .battle
             .plugins
@@ -2468,6 +2519,7 @@ impl World {
                 }
             }
             16 => -ordinary,
+            6 if let Some(blend) = self.kh2_combo_move_blend(id, motion) => blend,
             15 => compensation,
             2 => {
                 if compensation < 0.0 {
@@ -2515,6 +2567,9 @@ impl World {
             action.priority_floor = Some(kind);
             action.pending_kind = Some(1);
         } else {
+            // A KH2 roll, guard or block restarts even over the same motion,
+            // so rolls chain.
+            let kh2_restart = self.kh2_combo_quiet_motion(id, motion, kind);
             self.battle_direct_motion_request(
                 id,
                 DirectMotionRequest {
@@ -2533,7 +2588,7 @@ impl World {
                     } else {
                         0
                     },
-                    restart: matches!(kind, 4 | 16),
+                    restart: matches!(kind, 4 | 16) || kh2_restart,
                 },
                 queued,
             )?;
@@ -2612,6 +2667,7 @@ impl World {
         } else {
             request.speed
         };
+        let kh2_quiet = self.kh2_combo_quiet_motion(id, motion, request.action_kind);
         let duplicate = !queued
             && !request.restart
             && actor
@@ -2622,7 +2678,9 @@ impl World {
             let native = AnimationRequest {
                 index: u32::from(motion),
                 slot,
-                behaviour: (plugin.motion_flags & !0x80) | if queued { 0 } else { 1 },
+                behaviour: (plugin.motion_flags & !0x80)
+                    | if queued { 0 } else { 1 }
+                    | if kh2_quiet { 0x20 } else { 0 },
                 repeats: if plugin.motion_flags & 0x80 != 0 {
                     -1
                 } else {
@@ -2630,6 +2688,7 @@ impl World {
                 },
                 play_speed: speed,
                 blend: compensation,
+                start_frame: self.kh2_combo_move_start(id, motion),
                 end_frame: request.end_frame,
                 ..AnimationRequest::default()
             };
@@ -3186,6 +3245,12 @@ impl World {
                     .character_mut(id)
                     .ok_or_else(|| absent("battle character absent"))?;
                 character.hp = character.hp_max;
+                // Mod feature `kh2-combo`: a fight that starts Jack at full HP
+                // starts him at full MP too.
+                if snapshot.team == 0 && snapshot.order.character == crate::combat::kh2_ether::JACK
+                {
+                    self.kh2_mp_refill();
+                }
             }
             let live = interpreter.ok_or_else(|| {
                 io::Error::new(
@@ -3384,6 +3449,7 @@ impl World {
                 initial_idle_request: character.action.initial_idle_request,
             },
         );
+        let blend = self.kh2_combo_idle_blend(id, kind, blend);
         let Some(mut request) = self
             .battle
             .plugins
@@ -3584,6 +3650,7 @@ impl World {
                 },
             )?;
             if admitted {
+                let blend = self.kh2_combo_idle_blend(id, 1, blend);
                 self.battle_finish_motion_group(id, blend)?;
             }
             self.battle
@@ -3808,6 +3875,14 @@ impl World {
                 .ok_or_else(|| absent("battle character absent"))?
                 .apply_action_effects(&effects)?;
             self.apply_battle_action_effects_with_scripts(assets, id, &effects, live)?;
+            if self.kh2_combo_owner(id) {
+                self.kh2_combo_settle_input(id);
+                self.kh2_combo_tick(assets, id, &mut live.random)?;
+            } else if let Some(plugin) = self.battle.plugins.get_mut(&id) {
+                // A weapon changed away from a Keyblade drops its KH2 state.
+                plugin.kh2_combo = None;
+                plugin.kh2_menu = None;
+            }
             self.battle_colour_controller_run(assets, id, sync)?;
             let facts = ActionFrameFacts {
                 revive_colour_working: self.battle_revive_colour_working(id)?,
@@ -3892,6 +3967,12 @@ impl World {
             })?;
             self.battle_movement_run(assets, id, sync, &mut live.random)?;
         }
+        if self.kh2_combo_owner(id) {
+            if let Some(live) = interpreter.as_deref_mut() {
+                self.kh2_limit_run(assets, id, &mut live.random)?;
+            }
+            self.kh2_air_move(assets, id)?;
+        }
         if matches!(self.battle.plugins[&id].ids[5], 0x601 | 0x602) {
             let live = interpreter.as_deref_mut().ok_or_else(|| {
                 io::Error::new(
@@ -3900,6 +3981,11 @@ impl World {
                 )
             })?;
             self.battle_collision_run(assets, live, id)?;
+        }
+        if self.kh2_combo_owner(id)
+            && let Some(live) = interpreter.as_deref_mut()
+        {
+            self.kh2_magic_run(assets, live, id)?;
         }
         self.battle_flush_character_requests(assets, interpreter.as_deref_mut(), id)?;
         if let Some(live) = interpreter.as_deref_mut() {
@@ -4502,6 +4588,9 @@ impl World {
                 damage_down_compensation: 0.0,
             },
             owner_tactics_target: None,
+            protection: self.kh2_protection(id),
+            keyblade_swing: character.action.kind == 4 && self.kh2_combo_running(id),
+            kh2_revenge: None,
         })
     }
 
@@ -4614,6 +4703,15 @@ impl World {
             return Ok(());
         }
         let mut geometry = self.battle_prepare_hit_geometry(assets)?;
+        // A swing Jack's barrier turns away strikes nobody.
+        let use_y = self.battle.character(id).is_some_and(|c| {
+            c.collision.kind == crate::combat::collision::CollisionKind::Character
+        });
+        if self.kh2_reflect_touch(id, &geometry, use_y)? {
+            return Ok(());
+        }
+        // A KH2 window strikes with its own shapes on Jack's pose.
+        let strike = self.kh2_strike_shapes(assets, id)?;
         let character = self
             .battle
             .character(id)
@@ -4623,7 +4721,19 @@ impl World {
             state: character.collision,
             position: character.position,
         };
-        let candidates = collect_candidates(&self.battle.characters, source, &mut geometry)?;
+        let candidates = match &strike {
+            Some(shapes) => collect_candidates(
+                &self.battle.characters,
+                source,
+                &mut super::kh2_combo::Kh2Strike {
+                    geometry: &mut geometry,
+                    attacker: id,
+                    shapes,
+                    struck: Vec::new(),
+                },
+            )?,
+            None => collect_candidates(&self.battle.characters, source, &mut geometry)?,
+        };
         for candidate in candidates {
             // The hit sets the victim action's intersected point and deals
             // damage. The base action's are no-ops (damage answers -1): only
@@ -4631,7 +4741,10 @@ impl World {
             if !self.battle_victim_takes_damage(candidate.victim) {
                 continue;
             }
-            self.battle_resolve_hit(
+            if strike.is_some() && self.kh2_window_landed(id, candidate.victim) {
+                continue;
+            }
+            let outcome = self.battle_resolve_hit(
                 assets,
                 interpreter,
                 id,
@@ -4639,6 +4752,15 @@ impl World {
                 candidate.point,
                 None,
             )?;
+            if strike.is_some() {
+                self.kh2_note_test(id, candidate.victim, &outcome);
+            }
+            if outcome.disposition == crate::combat::collision::HitDisposition::Hit {
+                self.kh2_combo_hit_landed(id);
+            }
+            if outcome.guarded {
+                self.kh2_combo_blocked(assets, candidate.victim, id, &mut interpreter.random)?;
+            }
         }
         Ok(())
     }
@@ -4652,6 +4774,30 @@ impl World {
         point: [f32; 3],
         volty_index: Option<u8>,
     ) -> io::Result<crate::combat::collision::HitOutcome> {
+        self.battle_resolve_hit_as(
+            assets,
+            interpreter,
+            attacker,
+            victim,
+            point,
+            volty_index,
+            None,
+        )
+    }
+
+    /// [`Self::battle_resolve_hit`], with mod feature `kh2-combo`'s spell hit
+    /// in place of the attacker's own attack when `spell` is given.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn battle_resolve_hit_as(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        interpreter: &mut Interpreter,
+        attacker: ActorId,
+        victim: ActorId,
+        point: [f32; 3],
+        volty_index: Option<u8>,
+        spell: Option<&super::kh2_combo::kh2_magic::SpellHit>,
+    ) -> io::Result<crate::combat::collision::HitOutcome> {
         use crate::combat::{
             character::damage_owner_index,
             collision::{HitRequest, resolve_hit},
@@ -4659,6 +4805,15 @@ impl World {
         self.battle_sync_effect_attached();
         self.battle_sync_parameter_aliases()?;
         self.battle_sync_shared_volty()?;
+        // Mod feature `kh2-combo`: Reflect, Leaf Bracer and a running limit
+        // drop every hit on Jack while they last.
+        if spell.is_none()
+            && let Some(outcome) = self
+                .kh2_magic_shield(attacker, victim)
+                .or_else(|| self.kh2_limit_shield(attacker, victim))
+        {
+            return Ok(outcome);
+        }
         let original_gauges = self
             .battle
             .characters
@@ -4672,12 +4827,48 @@ impl World {
                 (owner, gauge)
             })
             .collect::<BTreeMap<_, _>>();
-        let attack = if let Some(index) = volty_index {
+        let mut attack = if let Some(index) = volty_index {
             self.battle_attack_for_motion(attacker, 12, i32::from(index))?
+        } else if let Some(spell) = spell {
+            self.kh2_spell_attack(attacker, victim, spell)?
         } else {
             self.battle_current_attack(attacker)?
         };
+        if volty_index.is_none() && spell.is_none() {
+            self.kh2_combo_adjust_attack(attacker, victim, &mut attack);
+        }
+        // Berserk Charge: a KH2 swing during MP Charge gains strength.
+        let berserk = if volty_index.is_none()
+            && spell.is_none()
+            && self.kh2_open_window(attacker).is_some()
+            && self.kh2_combo_owner(attacker)
+        {
+            self.kh2_combo
+                .as_ref()
+                .and_then(|data| data.support)
+                .map_or(0, |support| {
+                    self.kh2_abilities()
+                        .berserk_strength(&support, self.kh2_mp_charging())
+                })
+        } else {
+            0
+        };
+        let own_mark = (attack.hit_effect_character, attack.hit_effect_number);
+        let own_sound = attack.hit_sound;
         let mut facts = self.battle_hit_facts(victim)?;
+        // Mod feature `kh2-combo`: a KH2 swing or spell carries its revenge
+        // value and the victim's limit in place of Radiata's stagger rules.
+        let kh2_revenge = if let Some(spell) = spell {
+            Some(spell.hit.revenge)
+        } else if volty_index.is_none() && self.kh2_combo_owner(attacker) {
+            self.kh2_open_window(attacker).map(|hit| hit.revenge)
+        } else {
+            None
+        };
+        facts.kh2_revenge = kh2_revenge.map(|value| {
+            let character = self.actors.get(victim).map_or(0, |actor| actor.number);
+            (value, crate::combat::kh2_combo::revenge_limit(character))
+        });
         let owner = damage_owner_index(&self.battle.characters, attacker)?
             .map(|index| self.battle.characters[index].actor);
         facts.owner_tactics_target = owner
@@ -4701,6 +4892,7 @@ impl World {
             point,
             volty_index,
             equipment_effects,
+            kh2_percent: spell.and_then(|spell| self.kh2_spell_boost(spell)),
         };
         let tables = self
             .battle
@@ -4743,8 +4935,37 @@ impl World {
             personal_effects_owned,
             hero,
             item_table: &items,
+            item_boost: self.kh2_item_boost(),
+            charge_per_mp: self.kh2_magic_data().map(|magic| magic.charge_per_mp),
         };
-        let outcome = resolve_hit(&mut characters, &request, facts, &mut random, &mut host)?;
+        // Mod feature `kh2-combo`: a KH2 guard takes no damage and never breaks.
+        let kh2_guard = self.kh2_combo_guarding(victim);
+        let mut saved_revisions = None;
+        if kh2_guard && let Some(character) = characters.iter_mut().find(|c| c.actor == victim) {
+            saved_revisions = Some((
+                character.revisions.guard_damage_zero,
+                character.revisions.disable_guard_break,
+            ));
+            character.revisions.guard_damage_zero = 100;
+            character.revisions.disable_guard_break = 100;
+        }
+        if berserk > 0
+            && let Some(character) = characters.iter_mut().find(|c| c.actor == attacker)
+        {
+            character.damage_stats.attack = character.damage_stats.attack.saturating_add(berserk);
+        }
+        let mut outcome = resolve_hit(&mut characters, &request, facts, &mut random, &mut host)?;
+        if berserk > 0
+            && let Some(character) = characters.iter_mut().find(|c| c.actor == attacker)
+        {
+            character.damage_stats.attack = character.damage_stats.attack.saturating_sub(berserk);
+        }
+        if let Some((zero, unbreakable)) = saved_revisions
+            && let Some(character) = characters.iter_mut().find(|c| c.actor == victim)
+        {
+            character.revisions.guard_damage_zero = zero;
+            character.revisions.disable_guard_break = unbreakable;
+        }
         // The shot parameter borrows attack stats/revisions, while its HP
         // mutations are stubs. A hit cannot write through its captured status.
         self.battle.characters = characters;
@@ -4777,13 +4998,76 @@ impl World {
             }
         }
         interpreter.random = random;
+        // Mod feature `kh2-combo`: a KH2 hit spark takes the place of the
+        // attack's own hit mark and of the link's additional one (the red
+        // mark or surround smoke a link gives its members' hits).
+        if volty_index.is_none()
+            && outcome.disposition == crate::combat::collision::HitDisposition::Hit
+            && !outcome.guarded
+            && match spell {
+                Some(spell) => self.kh2_spell_hit_spark(attacker, victim, point, spell),
+                None => self.kh2_hit_spark(attacker, victim, point),
+            }
+        {
+            outcome.events.retain(|event| {
+                !matches!(
+                    event,
+                    crate::combat::collision::HitEvent::HitMark { character, number, .. }
+                        if (*character, *number) == own_mark
+                ) && !matches!(
+                    event,
+                    crate::combat::collision::HitEvent::AdditionalHitMark { .. }
+                )
+            });
+        }
+        // A KH2 window's or spell's own hit sound takes the place of the
+        // attack's; the guard and guard-break sounds stay.
+        if volty_index.is_none()
+            && outcome.disposition == crate::combat::collision::HitDisposition::Hit
+            && !outcome.guarded
+            && outcome.reaction != crate::combat::collision::Reaction::GuardBreak
+            && match spell {
+                Some(spell) => spell.hit.sound.is_some(),
+                None => self.kh2_window_hit_sound(attacker).is_some(),
+            }
+        {
+            outcome.events.retain(|event| {
+                !matches!(
+                    event,
+                    crate::combat::collision::HitEvent::HitSound(sound) if *sound == own_sound
+                )
+            });
+        }
+        // A KH2 window's hit moves the victim by the KH2 rules; a blow lifts
+        // it after the hit's own events.
+        let lift = if volty_index.is_none() {
+            self.kh2_start_knock(attacker, victim, &outcome, spell.map(|s| s.hit.clone()))
+        } else {
+            None
+        };
+        if outcome.disposition == crate::combat::collision::HitDisposition::Hit {
+            // A spell hit's own sound; MP Rage for a hit that hurt Jack.
+            if let Some(clip) = spell.and_then(|spell| spell.hit.sound)
+                && let Some(from) = self.battle.character(attacker).map(|c| c.position)
+            {
+                self.kh2_magic_sound(
+                    attacker,
+                    clip,
+                    from.map(|v| v / crate::combat::kh2_casters::SCALE),
+                );
+            }
+            self.kh2_mp_rage(victim, outcome.damage);
+        }
         self.battle_apply_hit_events(assets, interpreter, attacker, victim, &outcome.events)?;
+        if let Some(lift) = lift {
+            self.kh2_lift(assets, victim, lift)?;
+        }
         self.battle_flush_effects_with_scripts(assets, interpreter)?;
         self.battle_publish_effect_parameters();
         Ok(outcome)
     }
 
-    fn battle_victim_takes_damage(&self, victim: ActorId) -> bool {
+    pub(crate) fn battle_victim_takes_damage(&self, victim: ActorId) -> bool {
         self.battle
             .plugins
             .get(&victim)

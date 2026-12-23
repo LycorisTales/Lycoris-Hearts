@@ -2,7 +2,9 @@ use lycoris_core::DiskIndex;
 use lycoris_formats::{datacenter::DataCenter, kods::Kods, source::AssetSource};
 use std::io;
 
-const READ_LIMIT: usize = 16 * 1024 * 1024;
+/// Mods add motions to a character's sets, which grows them well past the
+/// disc's own sizes.
+const READ_LIMIT: usize = 64 * 1024 * 1024;
 /// Distinct `(disk, set)` answers kept for the session.
 ///
 /// A cache bound with no engine counterpart (the game re-reads each time). Fixed
@@ -140,7 +142,7 @@ fn load(
     if entry.bytes > READ_LIMIT as u64 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "motion Kods exceeds 16 MiB preparation limit",
+            "motion Kods exceeds 64 MiB preparation limit",
         ));
     }
     let bytes = source.read_range(disk, entry.offset, entry.bytes)?;

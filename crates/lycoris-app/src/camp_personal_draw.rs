@@ -21,6 +21,10 @@ use crate::{
     live_message::{GlyphRaster, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_TOKENS},
 };
 
+#[path = "camp_abilities_draw.rs"]
+pub(crate) mod abilities;
+use abilities::{draw_abilities, draw_customize};
+
 const FIRST_KEY: u64 = 0xC51A_0000_0000_0000;
 /// PAF290 objects 0x18/0x19 (primitives 23 and 24): where the Commands
 /// window's L1/R1 change icons stand.
@@ -2138,6 +2142,9 @@ pub fn draw(
         None => items.truncate(member_start),
     }
     shift_member(&mut items[member_start..], page.aliases[2], mode);
+    if facts.attacks_hidden {
+        items.truncate(member_start);
+    }
     let member_start = items.len();
     let mut commands = page.commands.clone();
     replay_paf_animation(
@@ -2177,101 +2184,118 @@ pub fn draw(
         &mut sequence,
         diagnostics,
     )?;
-    // The order list binds the generic camp heading packet 41 to object 4.
-    draw_label_pooled(
-        items,
-        images,
-        page,
-        &commands,
-        font,
-        raster,
-        mode,
-        &mut sequence,
-        diagnostics,
-        3,
-        41,
-        section(CampWindowKey::OrderList, 4).as_ref(),
-    )?;
-
-    draw_label_pooled(
-        items,
-        images,
-        page,
-        &commands,
-        font,
-        raster,
-        mode,
-        &mut sequence,
-        diagnostics,
-        4,
-        if facts.commands.page != 0 { 42 } else { 43 },
-        section(CampWindowKey::OrderList, 5).as_ref(),
-    )?;
-    let mut command_rows: Vec<_> = (usize::from(facts.commands.scroll)
-        ..usize::from(facts.commands.count))
-        .take(8)
-        .collect();
-    if let Some(list) = child.list.filter(|list| !list.skills)
-        && let Some((old_top, down, _)) = list.scroll
-    {
-        command_rows = (usize::from(old_top)..usize::from(list.count))
-            .take(8)
-            .collect();
-        command_rows.push(usize::from(if down { list.top + 7 } else { list.top }));
-    }
-    for (row, list_index) in command_rows.into_iter().enumerate() {
-        if list_index >= usize::from(facts.commands.count) {
-            break;
-        }
-        let id = facts.commands.ids[list_index];
-        if id == 0 {
-            return Err(io::Error::other(
-                "camp Commands source list contains zero ID",
-            ));
-        }
-        let raw = page
-            .tactics_names
-            .packet(u16::from(id))
-            .ok_or_else(|| io::Error::other(format!("camp tactics name ID {id} absent")))?;
-        let index = 5 + row;
-        let primitive = primitives(&commands).get(index).copied().ok_or_else(|| {
-            io::Error::other(format!("camp Commands object {} absent", index + 1))
-        })?;
-        let style = camp_text_style(primitive.scale);
-        let packet = MessagePacket::parse(usize::from(id), raw, style, MAX_TOKENS)?;
-        // The row's message as the pool left it; the OrderList makes rows
-        // only while it works.
-        let row_text = section(CampWindowKey::OrderList, index + 1);
-        if row_text.as_ref().is_some_and(|text| !text.shown()) {
-            continue;
-        }
-        let laid = match &row_text {
-            Some(text) => packet.simple_page_dropping(
-                [0, 0],
-                style,
-                &SpacingTable::new(font),
-                &text.dropped_set(),
-            ),
-            None => packet.simple_page_with_style([0, 0], style, &SpacingTable::new(font)),
-        };
-        let start = items.len();
-        camp_dynamic_draw::draw_laid_with_local(
+    // With a Keyblade, Jack's entry is Customize with his shortcut slots.
+    let customize = facts.customize_entry();
+    if customize {
+        abilities::draw_customize_entry(
             items,
             images,
             font,
-            page.tactics_names.local_tiles(),
             raster,
             &commands,
-            index,
-            [0, 0],
-            laid,
-            FIRST_KEY + 0x0600_0000 + (u64::from(id) << 4),
-            None,
-            crate::item_window_draw::camp_text_bank(),
+            &facts.kh2_shortcuts,
+            &facts.kh2_spell_tiers,
+            mode,
             &mut sequence,
             diagnostics,
         )?;
-        camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, &commands, index);
+    } else {
+        // The order list binds the generic camp heading packet 41 to object 4.
+        draw_label_pooled(
+            items,
+            images,
+            page,
+            &commands,
+            font,
+            raster,
+            mode,
+            &mut sequence,
+            diagnostics,
+            3,
+            41,
+            section(CampWindowKey::OrderList, 4).as_ref(),
+        )?;
+
+        draw_label_pooled(
+            items,
+            images,
+            page,
+            &commands,
+            font,
+            raster,
+            mode,
+            &mut sequence,
+            diagnostics,
+            4,
+            if facts.commands.page != 0 { 42 } else { 43 },
+            section(CampWindowKey::OrderList, 5).as_ref(),
+        )?;
+        let mut command_rows: Vec<_> = (usize::from(facts.commands.scroll)
+            ..usize::from(facts.commands.count))
+            .take(8)
+            .collect();
+        if let Some(list) = child.list.filter(|list| !list.skills)
+            && let Some((old_top, down, _)) = list.scroll
+        {
+            command_rows = (usize::from(old_top)..usize::from(list.count))
+                .take(8)
+                .collect();
+            command_rows.push(usize::from(if down { list.top + 7 } else { list.top }));
+        }
+        for (row, list_index) in command_rows.into_iter().enumerate() {
+            if list_index >= usize::from(facts.commands.count) {
+                break;
+            }
+            let id = facts.commands.ids[list_index];
+            if id == 0 {
+                return Err(io::Error::other(
+                    "camp Commands source list contains zero ID",
+                ));
+            }
+            let raw = page
+                .tactics_names
+                .packet(u16::from(id))
+                .ok_or_else(|| io::Error::other(format!("camp tactics name ID {id} absent")))?;
+            let index = 5 + row;
+            let primitive = primitives(&commands).get(index).copied().ok_or_else(|| {
+                io::Error::other(format!("camp Commands object {} absent", index + 1))
+            })?;
+            let style = camp_text_style(primitive.scale);
+            let packet = MessagePacket::parse(usize::from(id), raw, style, MAX_TOKENS)?;
+            // The row's message as the pool left it; the OrderList makes rows
+            // only while it works.
+            let row_text = section(CampWindowKey::OrderList, index + 1);
+            if row_text.as_ref().is_some_and(|text| !text.shown()) {
+                continue;
+            }
+            let laid = match &row_text {
+                Some(text) => packet.simple_page_dropping(
+                    [0, 0],
+                    style,
+                    &SpacingTable::new(font),
+                    &text.dropped_set(),
+                ),
+                None => packet.simple_page_with_style([0, 0], style, &SpacingTable::new(font)),
+            };
+            let start = items.len();
+            camp_dynamic_draw::draw_laid_with_local(
+                items,
+                images,
+                font,
+                page.tactics_names.local_tiles(),
+                raster,
+                &commands,
+                index,
+                [0, 0],
+                laid,
+                FIRST_KEY + 0x0600_0000 + (u64::from(id) << 4),
+                None,
+                crate::item_window_draw::camp_text_bank(),
+                &mut sequence,
+                diagnostics,
+            )?;
+            camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, &commands, index);
+        }
     }
     // L1 and R1 are two display-change icon windows at objects 0x18/0x19
     // (sides 0 and 1). The list makes them once its animations stop, deletes
@@ -2331,7 +2355,7 @@ pub fn draw(
         None => items.truncate(member_start),
     }
     shift_member(&mut items[member_start..], page.aliases[3], mode);
-    if !facts.commands_available {
+    if !facts.commands_available && !customize {
         items.truncate(member_start);
     }
     let member_start = items.len();
@@ -2343,8 +2367,10 @@ pub fn draw(
     );
 
     let hero = facts.current_hero;
+    // With a Keyblade, Jack's entry is the Abilities heading alone.
+    let abilities_entry = facts.abilities_entry();
     let mut volty_hidden = vec![2, 4, 7];
-    if !hero {
+    if !hero || abilities_entry {
         volty_hidden.extend([5, 8, 9]);
     }
     draw_shell(
@@ -2357,7 +2383,7 @@ pub fn draw(
         &mut sequence,
         diagnostics,
     )?;
-    if !hero {
+    if !hero && !abilities_entry {
         let prims = volty.evaluate(0.0, [0, 0]).primitives;
         if let (Some(six), Some(ten)) = (
             prims.get(5).and_then(|p| p.position),
@@ -2378,61 +2404,76 @@ pub fn draw(
             )?;
         }
     }
-    // The Volty window binds the generic camp heading packet 18 to object 3.
-    draw_label_pooled(
-        items,
-        images,
-        page,
-        &volty,
-        font,
-        raster,
-        mode,
-        &mut sequence,
-        diagnostics,
-        2,
-        18,
-        section(CampWindowKey::Volty, 3).as_ref(),
-    )?;
+    if abilities_entry {
+        abilities::draw_title(
+            items,
+            images,
+            font,
+            raster,
+            &volty,
+            2,
+            mode,
+            &mut sequence,
+            diagnostics,
+        )?;
+    } else {
+        // The Volty window binds the generic camp heading packet 18 to object 3.
+        draw_label_pooled(
+            items,
+            images,
+            page,
+            &volty,
+            font,
+            raster,
+            mode,
+            &mut sequence,
+            diagnostics,
+            2,
+            18,
+            section(CampWindowKey::Volty, 3).as_ref(),
+        )?;
 
-    draw_technique_text(
-        items,
-        images,
-        font,
-        raster,
-        &volty,
-        4,
-        technique_rmf,
-        if hero { 22 } else { 20 },
-        page.build,
-        false,
-        None,
-        section(CampWindowKey::Volty, 5).as_ref(),
-        mode,
-        &mut sequence,
-        diagnostics,
-    )?;
-    if hero {
-        match facts.volty_second_row {
-            Some(shown) => draw_technique_text(
-                items,
-                images,
-                font,
-                raster,
-                &volty,
-                7,
-                technique_rmf,
-                20,
-                page.build,
-                !shown,
-                None,
-                section(CampWindowKey::Volty, 8).as_ref(),
-                mode,
-                &mut sequence,
-                diagnostics,
-            )?,
-            None => diagnostics.push(
-                "[overlay.personal-volty-row2-unowned] technique selector not supplied".to_owned(),
-            ),
+        draw_technique_text(
+            items,
+            images,
+            font,
+            raster,
+            &volty,
+            4,
+            technique_rmf,
+            if hero { 22 } else { 20 },
+            page.build,
+            false,
+            None,
+            section(CampWindowKey::Volty, 5).as_ref(),
+            mode,
+            &mut sequence,
+            diagnostics,
+        )?;
+        if hero {
+            match facts.volty_second_row {
+                Some(shown) => draw_technique_text(
+                    items,
+                    images,
+                    font,
+                    raster,
+                    &volty,
+                    7,
+                    technique_rmf,
+                    20,
+                    page.build,
+                    !shown,
+                    None,
+                    section(CampWindowKey::Volty, 8).as_ref(),
+                    mode,
+                    &mut sequence,
+                    diagnostics,
+                )?,
+                None => diagnostics.push(
+                    "[overlay.personal-volty-row2-unowned] technique selector not supplied"
+                        .to_owned(),
+                ),
+            }
         }
     }
     translate_items(
@@ -2448,7 +2489,8 @@ pub fn draw(
     shift_member(&mut items[member_start..], page.aliases[4], mode);
     // A null record reads cost slot 10 as 0xFF like every other cost reader
     // (see `technique_cost`): no Volty member.
-    if technique_cost(technique.as_ref(), 10) == 0xff {
+    if !abilities_entry && (technique_cost(technique.as_ref(), 10) == 0xff || facts.attacks_hidden)
+    {
         items.truncate(member_start);
     }
 
@@ -2512,6 +2554,33 @@ pub fn draw(
             technique.as_ref(),
             &menu.text,
             mode,
+            &mut sequence,
+            diagnostics,
+        )?;
+    }
+    if let Some(screen) = child.abilities {
+        draw_abilities(
+            items,
+            images,
+            page,
+            &screen,
+            mode,
+            font,
+            raster,
+            &mut sequence,
+            diagnostics,
+        )?;
+    }
+    if let Some(screen) = child.customize {
+        draw_customize(
+            items,
+            images,
+            page,
+            &screen,
+            &facts.kh2_spell_tiers,
+            mode,
+            font,
+            raster,
             &mut sequence,
             diagnostics,
         )?;

@@ -16,7 +16,7 @@ use std::{
     },
 };
 
-const APP_FOLDER: &str = "Lycoris Tales";
+const APP_FOLDER: &str = "Lycoris Hearts";
 const CACHE_FOLDER: &str = "upscaled";
 /// The cache's version: written to its version file as a bake starts and to
 /// its stamp once the bake has reached the end. A folder of another version
@@ -25,8 +25,8 @@ const VERSION: &str = "5\n";
 const VERSION_FILE: &str = "version";
 const STAMP_FILE: &str = "complete";
 
-/// `~/Library/Caches/Lycoris Tales/upscaled` on macOS and iOS,
-/// `%LOCALAPPDATA%\Lycoris Tales\upscaled` on Windows, and the XDG cache
+/// `~/Library/Caches/Lycoris Hearts/upscaled` on macOS and iOS,
+/// `%LOCALAPPDATA%\Lycoris Hearts\upscaled` on Windows, and the XDG cache
 /// location (or `~/.cache`) elsewhere. `None` when the environment names no
 /// such place; the textures then stay as the disc has them.
 #[must_use]

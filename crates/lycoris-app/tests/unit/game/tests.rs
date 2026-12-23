@@ -1,5 +1,91 @@
 use super::movie_cycle_failure;
 
+/// Run alone with a fresh, isolated config directory and the release assets.
+#[test]
+#[ignore = "requires an isolated config directory, game disc and FinalMix ZIP"]
+fn final_mix_boot_waits_for_a_readable_archive() -> std::io::Result<()> {
+    use clap::Parser;
+    use std::{fs, path::PathBuf};
+    let iso = PathBuf::from(std::env::var_os("FINALMIX_ISO").unwrap());
+    let zip = PathBuf::from(std::env::var_os("FINALMIX_ZIP").unwrap());
+    let dir = crate::mods_state::mods_dir().unwrap();
+    assert!(dir.starts_with(PathBuf::from(
+        std::env::var_os("FINALMIX_TEST_ROOT").unwrap()
+    )));
+    let root = PathBuf::from(std::env::var_os("FINALMIX_TEST_ROOT").unwrap());
+    assert_eq!(dir, root.join("Lycoris Hearts/mods"));
+    assert!(!dir.exists());
+    let regular = root.join("Lycoris Tales/mods");
+    fs::create_dir_all(&regular)?;
+    fs::copy(&zip, regular.join("regular.zip"))?;
+    let args = super::Args::try_parse_from(["LycorisTales", "--no-mods"]).unwrap();
+    let mut game = super::Game::new(args);
+    assert_eq!(game.save_root, root.join("Lycoris Hearts/saves"));
+    game.persist_boot_source = false;
+    // No menu over the picker or before a valid disc has been identified.
+    assert!(game.required_mod_wait.is_none() && game.settings_session.is_none());
+    game.attach(root.join("invalid.iso"));
+    let (path, _) = game.pending_source_setup.take().unwrap();
+    game.finish_source_setup(path);
+    assert!(game.source.is_none() && game.required_mod_wait.is_none());
+    assert!(game.settings_session.is_none() && !dir.exists());
+    game.attach(iso.clone());
+    assert!(game.required_mod_wait.is_none() && game.settings_session.is_none());
+    let (path, _) = game.pending_source_setup.take().unwrap();
+    game.finish_source_setup(path);
+    assert_eq!(game.normal_save_build, Some(lycoris_core::GameBuild::Usa));
+    assert_eq!(
+        game.settings_session.as_ref().unwrap().caller(),
+        crate::settings_service::SettingsCaller::Application
+    );
+    assert!(
+        game.native_settings.artwork_mut().is_some(),
+        "{:?}",
+        game.native_settings.artwork_error
+    );
+    assert!(game.required_mod_wait.is_some() && game.paused && game.logo.is_none());
+    // A valid older .zip does not open the gate or conflict with the new file.
+    fs::copy(&zip, dir.join("old.zip"))?;
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    game.poll_required_mod();
+    assert!(game.required_mod_wait.is_some() && game.logo.is_none());
+    let dest = dir.join("renamed.LycoHearts");
+    fs::write(&dest, b"incomplete")?;
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    game.poll_required_mod();
+    assert!(game.required_mod_wait.is_some() && game.settings_session.is_some());
+    fs::copy(zip, &dest)?;
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    game.poll_required_mod();
+    assert!(game.required_mod_wait.is_none() && !game.paused);
+    assert!(game.settings_session.is_none());
+    let (path, _) = game.pending_source_setup.take().unwrap();
+    assert_eq!(path, iso);
+    game.finish_source_setup(path);
+    assert!(game.required_mod_wait.is_none() && game.error.is_none());
+    assert!(crate::mods_state::feature_enabled("kh2-combo"));
+    assert!(game.logo.is_some());
+    let view = crate::mods_page::view();
+    assert_eq!(view.mods.len(), 1);
+    assert_eq!(view.mods[0].file_name, "renamed.LycoHearts");
+    assert_eq!(view.mods[0].name, "Lycoris Hearts");
+    assert_eq!(
+        view.mods[0].description.as_deref(),
+        Some("Dependency mod for Lycoris Hearts")
+    );
+    assert!(!crate::settings_screens::toggle_mod(1));
+    assert!(!crate::mods_page::has_pending());
+    game.reset_source_session();
+    // With the pack already installed, the first load goes straight to the logo.
+    game.attach(iso);
+    let (path, _) = game.pending_source_setup.take().unwrap();
+    game.finish_source_setup(path);
+    assert!(game.required_mod_wait.is_none() && game.settings_session.is_none());
+    assert!(game.logo.is_some());
+    game.reset_source_session();
+    Ok(())
+}
+
 #[test]
 fn supplied_sources_transition_on_the_same_game_and_retire_old_validation() -> std::io::Result<()> {
     use crate::audio_language::AudioLanguage;

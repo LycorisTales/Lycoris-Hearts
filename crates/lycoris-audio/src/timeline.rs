@@ -193,6 +193,8 @@ pub struct AudioTimeline {
     speaker_mode: u8,
     diagnostics: AudioDiagnostics,
     reports: Vec<Diagnostic>,
+    /// Mod sound clips (feature `kh2-combo`), outside checkpoints.
+    kh2_sounds: crate::kh2_sounds::Player,
 }
 
 #[derive(Debug)]
@@ -241,6 +243,7 @@ impl AudioTimeline {
             speaker_mode: 0,
             diagnostics: AudioDiagnostics::default(),
             reports: Vec::new(),
+            kh2_sounds: crate::kh2_sounds::Player::default(),
         })
     }
 
@@ -514,6 +517,41 @@ impl AudioTimeline {
         late
     }
 
+    /// Mod sound clips the Run of `tick` requested.
+    pub fn submit_kh2_sounds(
+        &mut self,
+        tick: u64,
+        sounds: &[lycoris_engine::world::audio::Kh2Sound],
+        voices: &[lycoris_engine::world::audio::Kh2Voices],
+    ) {
+        self.kh2_sounds.submit(tick, sounds, voices);
+    }
+
+    /// Adds the sounding mod clips to this block's effects bus, and to a
+    /// recording lane whose block stands in for the effects.
+    fn mix_kh2_sounds(&mut self, tick: Option<u64>, samples: usize, source_sound: bool) {
+        if self.kh2_sounds.is_idle() {
+            return;
+        }
+        let rate = self.clock.sample_rate();
+        let Self {
+            kh2_sounds,
+            se_block,
+            secondary,
+            ..
+        } = self;
+        let mut effects: Vec<&mut [i16]> = vec![&mut se_block[..samples]];
+        if source_sound {
+            effects.extend(
+                secondary
+                    .iter_mut()
+                    .flatten()
+                    .map(|lane| &mut lane.block[..samples]),
+            );
+        }
+        kh2_sounds.render(tick, rate, &mut effects);
+    }
+
     /// Frames the next tick occupies, capped at the configured block.
     pub fn frames_in_next_tick(&self) -> usize {
         let frames = self.clock.frames_in_tick(self.clock.tick()).unwrap_or(0);
@@ -563,6 +601,8 @@ impl AudioTimeline {
         self.apply_tick_state(tick);
         let (se, voice) = self.step_sound(samples, true)?;
         let bgm = self.step_bgm_pcm(frames);
+        let source_sound = self.native_sound_delivery();
+        self.mix_kh2_sounds(Some(tick), samples, source_sound);
         let mix = self.mix(samples, out);
         self.mix_secondary(samples, seconds)?;
         self.clock
@@ -603,6 +643,8 @@ impl AudioTimeline {
         }
         let (se, voice) = self.step_sound(samples, false)?;
         let bgm = self.step_bgm_pcm(frames);
+        let source_sound = self.native_sound_delivery();
+        self.mix_kh2_sounds(None, samples, source_sound);
         let mix = self.mix(samples, out);
         self.mix_secondary(samples, seconds)?;
         Ok(BlockReport {

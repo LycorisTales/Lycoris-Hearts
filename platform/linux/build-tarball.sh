@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Builds the Linux release and packs it as a tarball:
 #
-#   dist/linux/lycoris-tales-linux-x64.tar.gz
-#     Lycoris-Tales/LycorisTales
-#     Lycoris-Tales/LICENSE, THIRD_PARTY_LICENSES.md
-#     Lycoris-Tales/licensing/dependencies.json, licensing/rust/
+#   dist/linux/lycoris-hearts-linux-x64.tar.gz
+#     Lycoris-Hearts/LycorisHearts
+#     Lycoris-Hearts/LICENSE, THIRD_PARTY_LICENSES.md
+#     Lycoris-Hearts/licensing/dependencies.json, licensing/rust/
 #
 # Run it from anywhere; it works from the repository root. The Rust toolchain
 # and the system libraries must already be installed (install-deps.sh).
@@ -25,9 +25,9 @@ export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
 MAX_GLIBC="${MAX_GLIBC:-2.36}"
 OUT_DIR="${OUT_DIR:-$ROOT/dist/linux}"
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-NAME="Lycoris-Tales"
-BIN="LycorisTales"
-TARBALL="$OUT_DIR/lycoris-tales-linux-x64.tar.gz"
+NAME="Lycoris-Hearts"
+BIN="LycorisHearts"
+TARBALL="$OUT_DIR/lycoris-hearts-linux-x64.tar.gz"
 
 log() { printf '==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }

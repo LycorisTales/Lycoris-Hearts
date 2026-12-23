@@ -95,6 +95,7 @@ struct ScenePassProbe {
     alpha_records: usize,
     additive_records: usize,
     subtract_records: usize,
+    source_records: usize,
     source_triangles: usize,
     ranges: usize,
     triangle_passes: usize,
@@ -241,6 +242,8 @@ fn pipeline_keys() -> impl Iterator<Item = PipelineKey> {
                             // are built when such a node is first prepared.
                             destination_alpha: false,
                             hardware_alpha,
+                            depth_always: false,
+                            alpha_masked: false,
                         })
                     })
                 })
@@ -288,6 +291,13 @@ const FLAG_FRAMEBUFFER_ALPHA: u32 = 256;
 // The screen-UV shader over the filter texture: the texel is the bucket-8
 // capture's pixel under the fragment.
 const FLAG_SCREEN_CAPTURE: u32 = 512;
+/// The strip samples the frame on display at its sample point's place on
+/// screen (carried in the normal lanes), through the display buffer's
+/// geometry; the texture gives colour only.
+const FLAG_DISPLAYED_FRAME: u32 = 32768;
+/// With [`FLAG_DISPLAYED_FRAME`]: the texture is the frame being drawn, read
+/// at the sample point's own place.
+const FLAG_DRAWING_FRAME: u32 = 65536;
 /// TEST_1 DATE=1, DATM=1: draw only where the destination alpha's bit 7 is
 /// set. A polygon object ORs 0x4000 into TEST_1 when its destination-alpha
 /// mode is nonzero and 0x8000 when it is 2; the scene tree sets mode 2 for
@@ -314,7 +324,7 @@ const FLAG_PROJECTOR: u32 = 8192;
 /// texels of its UV island (`uv_islands`). Texture coordinates only; the
 /// footprint and every other test are the triangle's as before.
 const FLAG_UV_ISLAND: u32 = 16384;
-const FLAG_DESTINATION_ADD: u32 = 32768;
+const FLAG_DESTINATION_ADD: u32 = 131072;
 /// FSS node `+0x1C` (`ssf::Node::attributes`) bit that selects the test.
 const NODE_DESTINATION_ALPHA_TEST: u32 = 0x400;
 
@@ -500,6 +510,16 @@ impl SceneFog {
             threshold: culling.threshold(),
         })
     }
+
+    /// The fog with its colour multiplied by a background tint given per
+    /// channel in 128ths, in whole bytes.
+    #[must_use]
+    pub fn tinted(mut self, tint: [u8; 3]) -> Self {
+        for (colour, tint) in self.colour.iter_mut().zip(tint) {
+            *colour = ((u32::from(*colour) * u32::from(tint)) >> 7).min(255) as u8;
+        }
+        self
+    }
 }
 
 /// Whether a single-sided record is culled, and which way round.
@@ -576,6 +596,11 @@ pub struct PipelineKey {
     /// equation. It differs only by rounding while the coefficient stays at
     /// or below 1.0; a record known to pass that takes the exact path.
     pub hardware_alpha: bool,
+    /// The depth test always passes (effect strips that ask for no test).
+    pub depth_always: bool,
+    /// The frame's alpha byte is kept: only colour is written (effect strips
+    /// whose frame mask covers alpha).
+    pub alpha_masked: bool,
 }
 
 impl PipelineKey {
@@ -614,6 +639,8 @@ impl PipelineKey {
             hardware_alpha: matches!(item.blend, BlendMode::Alpha | BlendMode::DestinationAdd)
                 && !item.shadow
                 && fast_alpha(),
+            depth_always: false,
+            alpha_masked: false,
         }
     }
 
@@ -625,11 +652,15 @@ impl PipelineKey {
             flags |= FLAG_TEXTURED;
         }
         // Alpha computes the complete signed GS equation using a destination
-        // snapshot. Add/Subtract supply a quantized source term to hardware.
-        if matches!(self.blend, BlendMode::Add | BlendMode::Subtract) {
+        // snapshot. Add/Subtract/Source supply a quantized source term to
+        // hardware.
+        if matches!(
+            self.blend,
+            BlendMode::Add | BlendMode::Subtract | BlendMode::Source
+        ) {
             flags |= FLAG_PREMULTIPLY;
         }
-        if self.blend == BlendMode::Add {
+        if matches!(self.blend, BlendMode::Add | BlendMode::Source) {
             flags |= FLAG_GS_ADD_TRUNCATE;
         }
         if self.blend == BlendMode::DestinationAdd {
@@ -1117,6 +1148,8 @@ struct ParticleBuild {
     /// Tail mesh bytes are independent of the picture camera.
     tail_vertex_bytes: Vec<u8>,
     tail_textures: Vec<Option<Arc<lycoris_engine::tail_effects::TailTexture>>>,
+    /// Per tail item, the frame it samples, if any.
+    tail_screens: Vec<tails::TailFrame>,
     /// Package-local: `vertex_base` and every triangle index start at zero.
     items: Vec<SceneItem>,
     paint: Vec<DrawItem>,
@@ -1150,6 +1183,7 @@ impl ParticleBuild {
         self.vertex_bytes.clear();
         self.tail_vertex_bytes.clear();
         self.tail_textures.clear();
+        self.tail_screens.clear();
         self.items.clear();
         self.paint.clear();
         self.images.clear();
@@ -1172,6 +1206,7 @@ impl ParticleBuild {
         self.vertex_bytes.clone_from(&source.vertex_bytes);
         self.tail_vertex_bytes.clone_from(&source.tail_vertex_bytes);
         self.tail_textures.clone_from(&source.tail_textures);
+        self.tail_screens.clone_from(&source.tail_screens);
         self.items.clone_from(&source.items);
         self.paint.clone_from(&source.paint);
         self.images.clone_from(&source.images);
@@ -3673,16 +3708,22 @@ impl ScenePass {
             .map(RefCell::new);
         let resource_time = probe.mark();
         let mut pipelines = BTreeMap::new();
+        // The effect strips' own pipelines only when a mod draws them.
+        let effect_strips = if prepared.is_some() && crate::mods_state::feature_enabled("kh2-combo")
+        {
+            tails::effect_strip_keys(options)
+        } else {
+            Vec::new()
+        };
         // Playback's first-picture hold stops the producer while this
         // initial pass is uploaded, including an authored empty first scene.
         // Prepare the finite set now so the first map/actor cannot compile a
         // new scene pipeline after the audio clock has begun advancing.
         if prepared.is_some() {
-            for key in pipeline_keys() {
-                pipelines.insert(
-                    key,
-                    build_pipeline(device, &layout, &shader, key, sample_count),
-                );
+            for key in pipeline_keys().chain(effect_strips.iter().copied()) {
+                pipelines
+                    .entry(key)
+                    .or_insert_with(|| build_pipeline(device, &layout, &shader, key, sample_count));
             }
         }
         for item in &assembled.items {
@@ -3759,8 +3800,15 @@ impl ScenePass {
                 )
             })
             .collect::<io::Result<Vec<_>>>()?;
-        let fetch_pipelines =
-            fetch_pipelines(device, queue, admission, &layout, &shader, sample_count);
+        let fetch_pipelines = fetch_pipelines(
+            device,
+            queue,
+            admission,
+            &layout,
+            &shader,
+            sample_count,
+            &effect_strips,
+        );
         let mut scene = Self {
             lens_flares: lights.map_or_else(Vec::new, materials::LightBindings::lens_flare_sources),
             pipelines,
@@ -5578,6 +5626,57 @@ impl ScenePass {
         self.materials.filter_texture_pending()
     }
 
+    /// A strip samples the frame on display and no copy is registered.
+    pub(crate) fn displayed_frame_pending(&self) -> bool {
+        self.materials.displayed_frame_pending()
+    }
+
+    pub(crate) fn register_displayed_frame(
+        &mut self,
+        device: &wgpu::Device,
+        view: &wgpu::TextureView,
+    ) -> io::Result<()> {
+        self.materials.register_displayed_frame(device, view)
+    }
+
+    /// The registered copy was replaced: the slot is pending again.
+    pub(crate) fn forget_displayed_frame(&mut self) {
+        self.materials.forget_displayed_frame();
+    }
+
+    /// A strip samples the frame being drawn and no copy is registered.
+    pub(crate) fn drawing_frame_pending(&self) -> bool {
+        self.materials.drawing_frame_pending()
+    }
+
+    pub(crate) fn register_drawing_frame(
+        &mut self,
+        device: &wgpu::Device,
+        view: &wgpu::TextureView,
+    ) -> io::Result<()> {
+        self.materials.register_drawing_frame(device, view)
+    }
+
+    /// The registered copy was replaced: the slot is pending again.
+    pub(crate) fn forget_drawing_frame(&mut self) {
+        self.materials.forget_drawing_frame();
+    }
+
+    /// Whether this frame's paint list draws a strip over the frame being
+    /// drawn, so the bucket-8 copy is taken only for frames that read it.
+    pub(crate) fn draws_drawing_frame(&self) -> bool {
+        let Some(slot) = self.materials.drawing_frame_index() else {
+            return false;
+        };
+        self.clip.borrow().draws.iter().any(|&(index, _, count)| {
+            count != 0
+                && self
+                    .items
+                    .get(index)
+                    .is_some_and(|item| item.material == slot)
+        })
+    }
+
     pub(crate) fn register_filter_texture(
         &mut self,
         device: &wgpu::Device,
@@ -6406,7 +6505,7 @@ impl ScenePass {
         if let Some(probe) = &self.pass_probe {
             let probe = probe.borrow();
             eprintln!(
-                "SCENEPASSTIMING picture={} spans={} submissions={} visible_records={} opaque_records={} alpha_records={} additive_records={} subtract_records={} source_triangles={} ranges={} triangle_passes={} disjoint_source_triangles={} disjoint_uncertain_triangles={} disjoint_offscreen_triangles={} disjoint_saved_passes={} disjoint_max_group={} range_build_ms={:.4} encode_calls={} encode_ms={:.4} logical_draws={} draw_calls={} pipeline_sets={} material_sets={}",
+                "SCENEPASSTIMING picture={} spans={} submissions={} visible_records={} opaque_records={} alpha_records={} additive_records={} subtract_records={} source_records={} source_triangles={} ranges={} triangle_passes={} disjoint_source_triangles={} disjoint_uncertain_triangles={} disjoint_offscreen_triangles={} disjoint_saved_passes={} disjoint_max_group={} range_build_ms={:.4} encode_calls={} encode_ms={:.4} logical_draws={} draw_calls={} pipeline_sets={} material_sets={}",
                 probe.picture,
                 probe.spans,
                 probe.submissions,
@@ -6415,6 +6514,7 @@ impl ScenePass {
                 probe.alpha_records,
                 probe.additive_records,
                 probe.subtract_records,
+                probe.source_records,
                 probe.source_triangles,
                 probe.ranges,
                 probe.triangle_passes,
@@ -6668,6 +6768,9 @@ impl ScenePass {
                     }
                     BlendMode::Subtract => {
                         probe.subtract_records = probe.subtract_records.saturating_add(1);
+                    }
+                    BlendMode::Source => {
+                        probe.source_records = probe.source_records.saturating_add(1);
                     }
                 }
             }
@@ -13638,6 +13741,8 @@ pub(crate) fn check_colour_arithmetic_on(
                     textured: false,
                     destination_alpha: false,
                     hardware_alpha: false,
+                    depth_always: false,
+                    alpha_masked: false,
                 }
                 .shader_flags(AlphaTestPolicy::Off),
             ),
@@ -13650,6 +13755,8 @@ pub(crate) fn check_colour_arithmetic_on(
                     textured: bind.is_some(),
                     destination_alpha: false,
                     hardware_alpha: false,
+                    depth_always: false,
+                    alpha_masked: false,
                 }
                 .shader_flags(AlphaTestPolicy::Off)
                     | if fog.is_some() { FLAG_FOGGED } else { 0 }
@@ -13683,6 +13790,8 @@ pub(crate) fn check_colour_arithmetic_on(
             textured: false,
             destination_alpha: false,
             hardware_alpha: false,
+            depth_always: false,
+            alpha_masked: false,
         };
         let key = PipelineKey {
             blend,
@@ -13691,6 +13800,8 @@ pub(crate) fn check_colour_arithmetic_on(
             textured: bind.is_some(),
             destination_alpha: false,
             hardware_alpha: false,
+            depth_always: false,
+            alpha_masked: false,
         };
         for wanted in [opaque, key] {
             pipelines.entry(wanted).or_insert_with(|| make(wanted));
@@ -13834,6 +13945,8 @@ pub(crate) fn check_colour_arithmetic_on(
                 BlendMode::Add => gs_blend(cs, 0, alpha, cd),
                 // (0 - Cs) * As >> 7 + Cd
                 BlendMode::Subtract => gs_blend(0, cs, alpha, cd),
+                // (Cs - 0) * As >> 7 + 0
+                BlendMode::Source => gs_blend(cs, 0, alpha, 0),
             };
         }
         let alpha = match bind {
@@ -14056,12 +14169,14 @@ fn fetch_pipelines(
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
     samples: u32,
+    extra: &[PipelineKey],
 ) -> Option<BTreeMap<PipelineKey, wgpu::RenderPipeline>> {
     #[cfg(target_vendor = "apple")]
     {
         let module = admission?.fetch_module(samples, || fetch::qualify(device, queue, samples))?;
         Some(
             pipeline_keys()
+                .chain(extra.iter().copied())
                 .filter(|key| key.exact_alpha())
                 .map(|key| {
                     let pipeline = build_pipeline_with(
@@ -14265,7 +14380,11 @@ fn build_pipeline_with(
                 } else {
                     key.blend_state()
                 },
-                write_mask: wgpu::ColorWrites::ALL,
+                write_mask: if key.alpha_masked {
+                    wgpu::ColorWrites::COLOR
+                } else {
+                    wgpu::ColorWrites::ALL
+                },
             })],
         }),
         primitive: wgpu::PrimitiveState {
@@ -14285,16 +14404,16 @@ fn build_pipeline_with(
             // Diagnostic only: map-only 731 has no other additive objects,
             // allowing cloud fragment survival to be isolated without changing
             // geometry, blending, textures or the authored no-write mask.
-            depth_compare: Some(
-                if key.blend == BlendMode::Add
-                    && !key.depth_write
-                    && std::env::var_os("LYCORIS_ADDITIVE_DEPTH_ALWAYS_PROBE").is_some()
-                {
-                    wgpu::CompareFunction::Always
-                } else {
-                    wgpu::CompareFunction::LessEqual
-                },
-            ),
+            depth_compare: Some(if key.depth_always {
+                wgpu::CompareFunction::Always
+            } else if key.blend == BlendMode::Add
+                && !key.depth_write
+                && std::env::var_os("LYCORIS_ADDITIVE_DEPTH_ALWAYS_PROBE").is_some()
+            {
+                wgpu::CompareFunction::Always
+            } else {
+                wgpu::CompareFunction::LessEqual
+            }),
             stencil,
             bias: Default::default(),
         }),

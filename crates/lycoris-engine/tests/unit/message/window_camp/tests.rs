@@ -9,10 +9,7 @@ fn replacement_child_accepts_buttons_after_reward_card_retires() -> std::io::Res
     bytes[28 + 0x15] = 0x80;
     bytes[56 + 0x15] = 0x80;
     let table = ItemParameters::parse(&bytes, 3)?;
-    let mut inv = PersonalInventory {
-        first: [ItemInfo([0; 4]); 10],
-        second: [ItemInfo([0; 4]); 100],
-    };
+    let mut inv = PersonalInventory::default();
     inv.second[0] = ItemInfo([1, 0, 1, 0]);
     let mut window = CampStyleWindow::new(None, true);
     window.event_item_replacement = Some(Replacement::new(&[(2, 1)], &inv, &table)?);

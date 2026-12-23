@@ -68,9 +68,11 @@ mod bustup_anchor;
 #[path = "../tests/unit/world/bustup_display_tests.rs"]
 mod bustup_display_tests;
 pub mod camera;
+pub mod camp_abilities;
 pub mod camp_book;
 pub mod camp_camera;
 pub mod camp_cursor_layout;
+pub mod camp_customize;
 pub mod camp_display;
 pub mod camp_equipment;
 pub mod camp_item_actions;
@@ -121,6 +123,7 @@ mod ground_type_effects;
 mod ground_water_effects;
 pub mod hero_door_hit;
 pub mod item_parameters;
+mod kh2_combo;
 mod kick_runtime;
 mod landscape_enable;
 pub mod line_of_sight;
@@ -3379,6 +3382,16 @@ pub struct World {
     /// no award of their own gets, `None` when off ([`World::set_global_friend_exp`]).
     /// Set before the first Run; checkpoints leave it with the live host session.
     pub(crate) global_friend_exp: Option<u32>,
+    /// Host launch choice, not game state: mod feature `kh2-combo`
+    /// ([`World::set_kh2_combo`]). Set before the first Run; checkpoints leave
+    /// it with the live host session.
+    pub(crate) kh2_combo: Option<std::sync::Arc<crate::combat::kh2_combo::Data>>,
+    /// Host launch choice, not game state: scripted spell casts a debug
+    /// launch asked for (game tick, spell, level).
+    pub(crate) kh2_debug_casts: Vec<(u64, u8, u8)>,
+    /// Host launch choice, not game state: scripted limit commands a debug
+    /// launch asked for (game tick, command; 0 starts the limit).
+    pub(crate) kh2_debug_limits: Vec<(u64, u16)>,
     /// Host window, not game state: how far the shown picture extends past
     /// the camera's own window, across and down ([`World::set_view_extent`]).
     /// Checkpoints leave it with the live host session.
@@ -3877,6 +3890,9 @@ impl World {
             debug_menu_enabled: true,
             camp_save: false,
             global_friend_exp: None,
+            kh2_combo: None,
+            kh2_debug_casts: Vec::new(),
+            kh2_debug_limits: Vec::new(),
             view_extent: [1.0; 2],
             confirm_swapped: false,
             application: application::ApplicationTasks::default(),
@@ -4074,6 +4090,8 @@ impl World {
             seed.state.update_world_clock(self.map.world_clock);
             self.policy.current_character = seed.state.config.current_character();
         }
+        // Mod feature `kh2-combo`: a grant given or taken back shows at once.
+        self.kh2_progress_sync();
     }
 
     fn cached_seed_provenance_digest(
@@ -7087,6 +7105,9 @@ impl World {
         let mut face_weighted = false;
         let result = (|| -> io::Result<()> {
             while let Some(id) = self.actors.next_manager_actor()? {
+                // Mod feature `kh2-combo`: an enemy the limit's start stopped
+                // is held for this Run, or let go.
+                self.kh2_limit_stop_run(id);
                 // The manager's run check (attached, drawn, not halted) is captured
                 // before the load check attaches or destroys classes; the newly
                 // attached handler runs next time.
@@ -12087,11 +12108,12 @@ impl World {
                 }
 
                 let tick = self.tick;
+                let slot = self.kh2_bustup_slot(request.bustup_slot());
                 let clone = (request.bustup_mode() == 1)
                     .then(|| {
                         self.attach_bustup_clone(
                             request.character,
-                            request.bustup_slot(),
+                            slot,
                             request.bustup_variant(),
                             script_values
                                 .as_deref_mut()
@@ -12102,7 +12124,7 @@ impl World {
                 self.messages.bustup.disp(
                     tick,
                     request.character,
-                    request.bustup_slot(),
+                    slot,
                     request.bustup_mode(),
                     request.bustup_variant(),
                     request.fade,
@@ -13145,10 +13167,10 @@ impl World {
 
     fn bustup_slot(&mut self, parameter: u8, index: usize, opcode: u8) -> u8 {
         if parameter != crate::message::bustup::SLOT_FROM_TABLE {
-            return parameter;
+            return self.kh2_bustup_slot(parameter);
         }
         match self.talk.runtime.camera_side(index) {
-            Some(side) => crate::message::bustup::slot_from_camera_side(side),
+            Some(side) => self.kh2_bustup_slot(crate::message::bustup::slot_from_camera_side(side)),
             None => {
                 self.note_once(
                     "session.bustup.camera_side_missing",
@@ -13261,7 +13283,7 @@ impl World {
     }
 
     fn configure_bustup_clone_tree(&mut self, root: ActorId, slot: u8, variant: u8) {
-        let scissor = crate::message::bustup::clone_scissor(variant);
+        let scissor = crate::message::bustup::clone_scissor(variant, slot);
         for id in self.auto_rate_targets(root, true, false) {
             if let Some(actor) = self.actors.get_mut(id) {
                 actor.fog = false;
@@ -13709,10 +13731,15 @@ impl World {
                 .people
                 .get(source)
                 .map(|person| {
+                    // Mod feature `kh2-combo`: shops that sell the Ether's
+                    // template sell the Ether too.
+                    let shop = (subtype == 8)
+                        .then(|| self.kh2_shop_with_ether(person))
+                        .flatten();
                     crate::message::item_select_data::build_rows(
                         &table,
                         crate::message::item_select_data::ItemSelectData {
-                            source: person,
+                            source: shop.as_ref().unwrap_or(person),
                             recipient: seed.state.people.get(recipient),
                             owned_by: seed
                                 .state
@@ -14681,7 +14708,7 @@ impl World {
             },
             requests,
             camp_settings_opening_order: self.audio_camp_settings_opening_order.take(),
-            state: self.audio.clone(),
+            state: self.audio.publish(),
             bgm_dispatch: crate::bgm_service::BgmDispatch::default(),
         }
     }
@@ -15975,10 +16002,14 @@ impl World {
             self.executed();
             return Ok(());
         }
+        // Mod feature `kh2-combo`: a KH2 field clip on Jack (motions 12 and
+        // up) gives way to the field's own motions, so a script's request
+        // (an event stopping him) is kept, not refused.
+        let kh2_clip = self.kh2_field_clip_on(id);
         if (resolution.processor == crate::animation_driver::EzProcessor::Field
             && resolution.group <= 6
             && resolution.motion <= 7
-            && now_motion.is_none_or(|now| now <= 11)
+            && (kh2_clip || now_motion.is_none_or(|now| now <= 11))
             && running
                 .is_none_or(|running| running.slot != resolution.slot || running.index / 30 <= 6))
             || (resolution.processor == crate::animation_driver::EzProcessor::Battle
@@ -17871,6 +17902,16 @@ impl WorldHost<'_> {
 }
 
 impl ScriptHost for WorldHost<'_> {
+    fn battle_item_marker(&self, item: u32) -> u32 {
+        if self.world.battle.active()
+            && let Some(ether) = self.world.kh2_ether()
+            && item == u32::from(ether.item)
+        {
+            return u32::from(ether.template);
+        }
+        item
+    }
+
     fn resolve_background_object(&mut self, name: Option<&[u8]>) -> Option<u32> {
         let Some(map) = self.world.map.data_map() else {
             return Some(0);
@@ -19225,7 +19266,12 @@ impl ScriptHost for WorldHost<'_> {
             self.assets.item_parameter_table().ok()??
         };
         let table = lycoris_formats::item_parameters::ItemParameters::parse(&bytes, 1024).ok()?;
-        item_parameters::read(&table, item, code, config_flag_dc).ok()
+        let value = item_parameters::read(&table, item, code, config_flag_dc).ok()?;
+        // A Keyblade answers scripts as its base class.
+        Some(match (code, u8::try_from(value)) {
+            (5, Ok(class)) => u32::from(self.world.kh2_class_alias(class)),
+            _ => value,
+        })
     }
 
     fn chara_put_life_flag(&mut self, character: u32, variant: u32) -> Option<Option<u32>> {

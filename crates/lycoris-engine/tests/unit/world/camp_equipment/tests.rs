@@ -618,7 +618,7 @@ fn empty_equip_list_cross_commits_row_zero() -> io::Result<()> {
         .equipment
         .as_mut()
         .unwrap();
-    list.rows = [EquipRow::default(); 110];
+    list.rows = [EquipRow::default(); crate::inventory::TOTAL_CAPACITY];
     list.count = 0;
     list.selected = 0;
     list.top = 0;

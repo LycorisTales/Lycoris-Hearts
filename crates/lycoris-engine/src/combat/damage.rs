@@ -136,6 +136,8 @@ pub struct DamageAttack {
     pub element: u8,
     /// The set's attack class; every nonzero class skips the physical hit check.
     pub attack_class: u8,
+    /// Skips the physical hit check (KH2 hits cannot be evaded).
+    pub sure_hit: bool,
 }
 
 impl DamageAttack {
@@ -149,6 +151,7 @@ impl DamageAttack {
             flags: parameter.flags,
             element: set.element,
             attack_class: set.attack_class,
+            sure_hit: false,
         }
     }
 }
@@ -266,6 +269,7 @@ pub fn calculate_damage(
         && input.owner.is_some_and(|owner| !owner.never_miss)
         && attack.attack_class == 0
         && attack.flags & 0x80 == 0
+        && !attack.sure_hit
     {
         let difference = (i32::from(attacker.luck) + i32::from(attacker.level))
             - (i32::from(target.avoidance) + i32::from(target.level));

@@ -9,10 +9,7 @@ fn data() -> Vec<u8> {
     bytes
 }
 fn inventory() -> PersonalInventory {
-    PersonalInventory {
-        first: [ItemInfo([0; 4]); 10],
-        second: [ItemInfo([0; 4]); 100],
-    }
+    PersonalInventory::default()
 }
 #[test]
 fn swap_preserves_displaced_stack_and_cancel_preserves_inventory() -> io::Result<()> {

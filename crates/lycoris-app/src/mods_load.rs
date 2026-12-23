@@ -1,15 +1,6 @@
-//! Mods at game load and unload, the mod set a saved state records, and the
-//! sidecar beside each save slot.
-//!
-//! A game load resolves the mods (`lycoris_mods::session::load`) and installs
-//! their layer under `lycoris_formats::source::open_source` before any of the
-//! session's readers open the disc; an unload removes the layer. The report
-//! stays in [`crate::mods_state`] for the Settings → Mods page.
-//!
-//! Save games are never modified (the original game must still load them). A
-//! `slot-NN.mods.txt` beside `slot-NN.lycorissave` lists the mods that were
-//! active when the slot was written; loading a slot whose mods are not active
-//! now shows a warning and loads anyway.
+//! Install the mods layer before game assets open. Save slots embed the active
+//! mod list and warn about missing mods on load. Version 1 keeps its list
+//! beside the slot and is upgraded on the next save.
 use crate::mods_state;
 use lycoris_formats::{
     build,
@@ -24,19 +15,16 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-/// Resolve and install the mods for the game at `game_path`. With `enabled`
-/// false (`--no-mods`, or a verification or capture run) no mod is looked at
-/// and no layer is installed. Never fails: problems go to the report and the
-/// log.
-pub fn load_for_game(game_path: &Path, enabled: bool) {
+/// Resolve the required ZIP and any enabled optional mods.
+pub fn load_for_game(game_path: &Path, optional_mods: bool) -> bool {
     let Some(mods_dir) = mods_state::mods_dir() else {
         install_layer(None);
         lycoris_formats::voice_cast::set_mod_story_speakers(Default::default());
         mods_state::set_report(None);
         eprintln!("mods: no documents folder; mods are not loaded");
-        return;
+        return false;
     };
-    let loaded = if enabled {
+    let loaded = {
         // Created even when empty, so the folder shows in the iOS Files app
         // and Settings' Open Mods Folder has somewhere to go.
         if let Err(error) = std::fs::create_dir_all(&mods_dir) {
@@ -45,23 +33,45 @@ pub fn load_for_game(game_path: &Path, enabled: bool) {
                 mods_dir.display()
             );
         }
-        let enabled = mods_state::enabled_path()
+        let mut enabled = mods_state::enabled_path()
+            .filter(|_| optional_mods)
             .map(|path| session::read_enabled(&path))
             .unwrap_or_default();
+        enabled.insert(crate::mods_page::REQUIRED_ID.to_owned());
         let limit = usize::try_from(DEFAULT_READ_LIMIT).unwrap_or(usize::MAX);
         let voices = session::VoiceDiscs {
             language_of: Arc::new(disc_voice_language),
             log: Arc::new(append_log),
         };
-        session::load(game_path, &mods_dir, &enabled, &voices, limit)
-    } else {
-        session::turned_off(&mods_dir)
+        session::load_discovered(
+            game_path,
+            &mods_dir,
+            &enabled,
+            &voices,
+            limit,
+            crate::mods_page::game_packages(&mods_dir),
+        )
     };
     let mut report = loaded.report;
+    let ready = loaded.layer.is_some()
+        && report.features.contains("kh2-combo")
+        && report.mods.iter().any(|entry| {
+            entry.key == crate::mods_page::REQUIRED_ID
+                && matches!(entry.state, session::ModState::Applied { pieces } if pieces > 0)
+                && mods_dir.join(&entry.file_name).is_file()
+        });
+    if !ready {
+        write_log(&report.summary());
+        mods_state::set_report(Some(report));
+        return false;
+    }
     // Program text: only lines the settings text already has.
     let mut text = std::collections::HashMap::new();
+    let mut kh2_text = std::collections::HashMap::new();
     for (key, line) in loaded.settings_text {
-        if crate::settings_text::has_key(&key) {
+        if let Some(kh2_key) = key.strip_prefix(crate::kh2_text::SECTION) {
+            kh2_text.insert(kh2_key.to_owned(), line);
+        } else if crate::settings_text::has_key(&key) {
             text.insert(key, line);
         } else {
             report.problems.push(format!(
@@ -70,7 +80,28 @@ pub fn load_for_game(game_path: &Path, enabled: bool) {
         }
     }
     crate::settings_text::set_overrides((!text.is_empty()).then_some(text));
+    crate::kh2_text::set(kh2_text);
+    // Mod feature `kh2-combo`: Jack's motion sets carry the mod's motions only
+    // in his character file, so no map's packed copy may stand in for them.
+    lycoris_engine::world::packing_files::set_unpacked_motions(
+        report.features.contains("kh2-combo").then_some(1),
+    );
     mods_state::set_logo_png(loaded.logo_png);
+    // Mod feature `kh2-combo`'s sound clips.
+    let kh2_sounds = loaded.kh2_sounds.and_then(
+        |bytes| match lycoris_audio::kh2_sounds::Bank::parse(&bytes) {
+            Ok(bank) => Some(Arc::new(bank)),
+            Err(error) => {
+                report.problems.push(format!("builtin/kh2/sounds: {error}"));
+                None
+            }
+        },
+    );
+    lycoris_audio::kh2_sounds::install(kh2_sounds);
+    // Mod feature `kh2-combo`'s effect table (the weapon trail).
+    mods_state::set_kh2_effects(loaded.kh2_effects);
+    // Mod feature `kh2-combo`'s battle command menu art.
+    mods_state::set_kh2_command_menu(loaded.kh2_command_menu);
     // Who speaks new story lines, for Voice Language's per-speaker choices.
     for refusal in lycoris_formats::voice_cast::set_mod_story_speakers(loaded.story_speakers) {
         report.problems.push(refusal.to_string());
@@ -86,6 +117,7 @@ pub fn load_for_game(game_path: &Path, enabled: bool) {
     }
     write_log(&lines);
     mods_state::set_report(Some(report));
+    true
 }
 
 /// The voice language of a disc's base data: what `audio_language` reads for
@@ -105,6 +137,9 @@ pub fn unload() {
     install_layer(None);
     crate::settings_text::set_overrides(None);
     mods_state::set_logo_png(None);
+    lycoris_audio::kh2_sounds::install(None);
+    mods_state::set_kh2_effects(None);
+    mods_state::set_kh2_command_menu(None);
     lycoris_formats::voice_cast::set_mod_story_speakers(Default::default());
 }
 
@@ -250,7 +285,7 @@ pub fn sidecar_path(save_path: &Path) -> PathBuf {
     save_path.with_extension("mods.txt")
 }
 
-const SIDECAR_HEADER: &str = "# Mods active when this slot was saved: mod id, a tab, its version. The save itself is unchanged.";
+const SIDECAR_HEADER: &str = "# Mods active when this slot was saved: mod id, a tab, its version.";
 
 fn sidecar_text(mods: &[ModRecord]) -> String {
     let mut text = String::from(SIDECAR_HEADER);
@@ -297,26 +332,8 @@ fn save_slot_mods() -> Vec<ModRecord> {
         .unwrap_or_default()
 }
 
-/// After a successful save to `save_path`: list the active mods that are not
-/// save-safe beside it, or remove the list when there are none. The save file
-/// is not touched.
-pub fn record_sidecar(save_path: &Path) {
-    let mods = save_slot_mods();
-    let path = sidecar_path(save_path);
-    let result = if mods.is_empty() {
-        match std::fs::remove_file(&path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            other => other,
-        }
-    } else {
-        std::fs::write(&path, sidecar_text(&mods))
-    };
-    if let Err(error) = result {
-        eprintln!(
-            "mods: could not update the save's mod list {}: {error}",
-            path.display()
-        );
-    }
+pub(crate) fn slot_mod_list() -> String {
+    sidecar_text(&save_slot_mods())
 }
 
 /// The recorded mods of a slot that are not active now (or are active in
@@ -357,11 +374,16 @@ fn missing_warning(slot: u8, missing: &[String]) -> Option<String> {
     })
 }
 
-/// After a successful load of `slot` from `save_path`: when its sidecar
-/// lists mods that are not active now, post a warning (the load continues).
-pub fn check_sidecar(slot: u8, save_path: &Path) {
-    let Ok(text) = std::fs::read_to_string(sidecar_path(save_path)) else {
-        return;
+/// Read the game data and mod list from the same atomic slot snapshot.
+pub(crate) fn load_slot(
+    store: &lycoris_engine::normal_save::SaveStore,
+    slot: u8,
+    equipment: Option<lycoris_engine::keyblade_save::SaveEquipment>,
+) -> io::Result<lycoris_engine::normal_save::SaveGame> {
+    let (save, embedded) = store.load_with_mods(slot, equipment.as_ref())?;
+    let text = match embedded {
+        Some(text) => text,
+        None => std::fs::read_to_string(sidecar_path(&store.slot_path(slot)?)).unwrap_or_default(),
     };
     let save_safe = mods_state::report()
         .map(|report| report.save_safe_keys())
@@ -371,6 +393,7 @@ pub fn check_sidecar(slot: u8, save_path: &Path) {
         eprintln!("mods: {warning}");
         post_notice(warning);
     }
+    Ok(save)
 }
 
 static NOTICE: Mutex<Option<String>> = Mutex::new(None);

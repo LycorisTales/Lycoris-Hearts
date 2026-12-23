@@ -102,6 +102,12 @@ pub const TRANSPARENT_ALPHA_TABLE: [u32; 11] = [
     0x000, 0x148, 0x044, 0x142, 0x049, 0x046, 0x009, 0x006, 0x054, 0x058, 0x052,
 ];
 
+/// The tail-strip slots: the transparent table, then `Cs*As` with the
+/// destination dropped (ALPHA 0x88), which only effect strips ask for.
+pub const TAIL_ALPHA_TABLE: [u32; 12] = [
+    0x000, 0x148, 0x044, 0x142, 0x049, 0x046, 0x009, 0x006, 0x054, 0x058, 0x052, 0x088,
+];
+
 pub fn transparent_override(mode: u8, slot_blends_already: bool) -> io::Result<Option<BlendMode>> {
     if mode == 0 || slot_blends_already {
         return Ok(None);
@@ -129,16 +135,19 @@ pub enum BlendMode {
     Subtract,
     /// Cd + ((Cd * As) >> 7), evaluated in the scene feedback shader.
     DestinationAdd,
+    /// `Cs*As`: the source term alone replaces the destination.
+    Source,
 }
 
 impl BlendMode {
     /// Every blend mode, in a stable order whose indices never change.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Opaque,
         Self::Alpha,
         Self::Add,
         Self::Subtract,
         Self::DestinationAdd,
+        Self::Source,
     ];
 
     pub fn name(self) -> &'static str {
@@ -148,6 +157,7 @@ impl BlendMode {
             Self::Add => "add",
             Self::Subtract => "subtract",
             Self::DestinationAdd => "destination_add",
+            Self::Source => "source",
         }
     }
 
@@ -170,6 +180,7 @@ impl BlendMode {
             (0, 1, 0, 1) => Self::Alpha,
             (2, 0, 0, 1) => Self::Subtract,
             (1, 2, 0, 1) => Self::DestinationAdd,
+            (0, 2, 0, 2) => Self::Source,
             _ => Self::Alpha,
         }
     }
@@ -183,6 +194,7 @@ impl BlendMode {
             (0, 1, 0, 1) => Ok(Self::Alpha),
             (2, 0, 0, 1) => Ok(Self::Subtract),
             (1, 2, 0, 1) => Ok(Self::DestinationAdd),
+            (0, 2, 0, 2) => Ok(Self::Source),
             (a, b, c, d) => Err(unsupported(format!(
                 "unnamed GS ALPHA selectors A={a} B={b} C={c} D={d} (raw {:#x})",
                 alpha.raw
@@ -223,6 +235,11 @@ impl BlendMode {
                 operation: BlendOperation::ReverseSubtract,
                 source: BlendFactor::One,
                 destination: BlendFactor::One,
+            },
+            Self::Source => BlendEquation {
+                operation: BlendOperation::Add,
+                source: BlendFactor::One,
+                destination: BlendFactor::Zero,
             },
         }
     }

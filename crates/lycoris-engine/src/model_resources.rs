@@ -26,6 +26,11 @@ pub struct Source {
 }
 pub trait Locator {
     fn locate(&mut self, character: u16, kind: u8, list: u16) -> io::Result<Option<Source>>;
+    /// A whole animation set (`selector`) read from the character's file.
+    fn character_set(&mut self, character: u16, selector: u16) -> io::Result<Option<Arc<[u8]>>> {
+        let _ = (character, selector);
+        Ok(None)
+    }
 }
 /// Production source-index/packing bridge. The session prepares metadata before
 /// loading; direct bytes are completed at the host I/O boundary afterward.
@@ -46,6 +51,17 @@ impl Locator for SourceLocator<'_> {
         };
         let packed = self.packing.character_member(character, kind, list as u8)?;
         Ok(Some(Source { span, packed }))
+    }
+    fn character_set(&mut self, character: u16, selector: u16) -> io::Result<Option<Arc<[u8]>>> {
+        let kind = (selector >> 10) as u8;
+        let Some(span) = self
+            .assets
+            .character_file_span(character, kind, selector & 0x3ff)?
+        else {
+            return Ok(None);
+        };
+        self.assets
+            .animation_set_source(lycoris_core::DiskIndex(span.disk), u32::from(selector))
     }
 }
 
@@ -767,6 +783,19 @@ impl<L: Locator> DevelopmentOwner for PacketOwner<'_, L> {
             .get_mut(i as usize)
             .ok_or_else(|| invalid("model animation index outside4"))?
             .take();
+        // Mod feature `kh2-combo`: Jack's field and battle motion sets come from
+        // his character file, which carries the mod's motions, never from the
+        // copy inside his model package.
+        let from_file = crate::world::packing_files::unpacked_motions()
+            == Some(self.node.key.character)
+            && matches!((selector >> 10) & 15, 1 | 3);
+        let data = if from_file {
+            self.locator
+                .character_set(self.node.key.character, selector)?
+                .or(data)
+        } else {
+            data
+        };
         self.pool.load_animation(
             Key {
                 character: self.node.key.character,

@@ -1,7 +1,7 @@
 //! Personal-data ownership. Initializing a person clears exactly 0x23C bytes of
 //! its personal block; subsequent save/config population is a separate
 //! operation.
-use crate::inventory::{ItemInfo, PersonalInventory};
+use crate::inventory::{NATIVE_NORMAL, NATIVE_SPECIAL, PersonalInventory};
 use lycoris_core::GameBuild;
 use lycoris_formats::save::{PERSONAL_OFFSET, SaveLayout};
 use std::{io, sync::OnceLock};
@@ -21,10 +21,7 @@ impl PersonalData {
     pub fn cleared() -> Self {
         Self {
             prefix: [0; 0x84],
-            inventory: PersonalInventory {
-                first: [ItemInfo([0; 4]); 10],
-                second: [ItemInfo([0; 4]); 100],
-            },
+            inventory: PersonalInventory::default(),
         }
     }
     pub fn from_bytes(bytes: &[u8]) -> io::Result<Self> {
@@ -124,11 +121,9 @@ impl PersonalData {
     pub fn to_bytes(&self) -> [u8; PERSONAL_BYTES] {
         let mut bytes = [0; PERSONAL_BYTES];
         bytes[..0x84].copy_from_slice(&self.prefix);
-        for (record, destination) in self
-            .inventory
-            .first
+        for (record, destination) in self.inventory.first[..NATIVE_SPECIAL]
             .iter()
-            .chain(&self.inventory.second)
+            .chain(&self.inventory.second[..NATIVE_NORMAL])
             .zip(bytes[0x84..].as_chunks_mut::<4>().0.iter_mut())
         {
             destination.copy_from_slice(&record.0);
@@ -284,7 +279,7 @@ impl PersonalStore {
         self.records.iter()
     }
 
-    /// Digest of the exact contiguous `305 * 0x23c` personal-data image.
+    /// Native image digest extended only when expanded inventory slots are used.
     ///
     /// The cache is representation only: equality ignores whether it has been
     /// populated, clones may carry it across checkpoints, and every method that
@@ -295,6 +290,15 @@ impl PersonalStore {
             let mut hasher = lycoris_core::digest::Digest::new();
             for person in &self.records {
                 hasher.update(&person.to_bytes());
+            }
+            for (id, person) in self.records.iter().enumerate() {
+                for (index, item) in person.inventory.extra_slots().enumerate() {
+                    if item.0 != [0; 4] {
+                        hasher.update(&(id as u16).to_le_bytes());
+                        hasher.update(&(index as u16).to_le_bytes());
+                        hasher.update(&item.0);
+                    }
+                }
             }
             hasher.finish()
         })

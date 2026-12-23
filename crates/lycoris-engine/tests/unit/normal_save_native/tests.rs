@@ -11,6 +11,9 @@ fn native_save_normalizes_copied_bonuses_without_clamping_original_hp() -> io::R
         global_values: config.global_values(),
         config,
         people: PersonalStore::cleared()?,
+        kh2_abilities: Default::default(),
+        kh2_mp: None,
+        kh2_shortcuts: Default::default(),
     };
     state.set_hero_speed_setting(9);
     state.set_config_event_flag(454, true);

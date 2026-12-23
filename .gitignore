@@ -51,3 +51,9 @@ Thumbs.db
 # Python research-tool caches.
 __pycache__/
 *.py[cod]
+
+# FinalMix: decomp reference and converter output.
+/reference/
+/out/
+/crates/fm-retarget/
+*.lycohearts

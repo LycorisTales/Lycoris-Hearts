@@ -61,10 +61,13 @@ impl BattleParameters {
             .map_err(|_| invalid("battle character is outside native parameter addressing"))?;
         let is_enemy = character >= 1000;
         let mut life = if character < 305 {
-            person
-                .ok_or_else(|| invalid("battle person has no live persistent parameter record"))?
-                .to_bytes()
-                .to_vec()
+            let person = person
+                .ok_or_else(|| invalid("battle person has no live persistent parameter record"))?;
+            let mut life = person.to_bytes().to_vec();
+            if person.inventory.has_extra_slots() {
+                person.inventory.append_extra_slots(&mut life);
+            }
+            life
         } else if is_enemy {
             sources
                 .enemy(character, order.flags.enemy_variant())?

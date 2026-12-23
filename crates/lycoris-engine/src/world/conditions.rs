@@ -472,18 +472,27 @@ fn pad_buttons(
         world.policy.debug_pad_auto_press,
         world.policy.debug_pad_row.unwrap_or(0),
     );
+    // Mod feature `kh2-combo`: while a KH2 move holds Jack off the ground,
+    // scripts do not see the decision buttons, so a map's own button check
+    // (a climb, a search) cannot start an event in the air.
+    let hidden = if world.kh2_field_hero_aloft() {
+        crate::world::pad::DECISION_BUTTONS
+    } else {
+        0
+    };
+    let edge = world.pad.edge & !hidden;
     // Event Skip presses confirm for a script that waits on a new press of
     // it; other buttons read as the pad gives them.
     let asks_confirm_press = word0 >> 16 & 0x02 != 0 && word1 & 1 != 0;
     let edge = if world.event_skip && asks_confirm_press {
-        world.pad.edge | crate::pad::confirm_button()
+        edge | crate::pad::confirm_button()
     } else {
-        world.pad.edge
+        edge
     };
     let test = pad::evaluate(
         word0,
         word1,
-        world.pad.held,
+        world.pad.held & !hidden,
         edge,
         flag_891,
         flag_892,

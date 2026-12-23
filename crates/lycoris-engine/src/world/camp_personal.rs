@@ -189,6 +189,18 @@ pub struct CampPersonalPresentation {
     /// Personal byte 0x54; the status card shows it as the ailment icon on
     /// object 4.
     pub ailment: u8,
+    /// Mod feature `kh2-combo` for Jack: the page has no attacks (Tec) or
+    /// Volty section.
+    #[serde(default)]
+    pub attacks_hidden: bool,
+    /// Mod feature `kh2-combo`: the L1 shortcut spells the Customize entry
+    /// lists.
+    #[serde(default)]
+    pub kh2_shortcuts: crate::combat::kh2_shortcuts::Shortcuts,
+    /// Mod feature `kh2-combo`: each spell's owned tier (0: not learned),
+    /// which names a slot's spell and leaves an unlearned one's slot empty.
+    #[serde(default)]
+    pub kh2_spell_tiers: [u8; 6],
 }
 
 pub fn admitted_attack_slots(
@@ -231,8 +243,14 @@ pub fn admitted_attack_slots(
 }
 
 pub fn personal_focus_points(facts: &CampPersonalPresentation) -> io::Result<Option<Vec<u8>>> {
-    let Some(tec) = facts.technique_rows()? else {
-        return Ok(None);
+    // A page without attacks needs no technique record.
+    let tec = if facts.attacks_hidden {
+        None
+    } else {
+        let Some(tec) = facts.technique_rows()? else {
+            return Ok(None);
+        };
+        Some(tec)
     };
     let mut points = vec![1u8, 2];
     for (row, item) in facts.equipment.iter().enumerate() {
@@ -240,15 +258,17 @@ pub fn personal_focus_points(facts: &CampPersonalPresentation) -> io::Result<Opt
             points.push(3 + row as u8);
         }
     }
-    for (row, id) in tec.iter().enumerate() {
-        if *id != 15 {
-            points.push(7 + row as u8);
+    if let Some(tec) = tec {
+        for (row, id) in tec.iter().enumerate() {
+            if *id != 15 {
+                points.push(7 + row as u8);
+            }
         }
     }
-    if facts.commands_available {
+    if facts.commands_available || facts.customize_entry() {
         points.push(12);
     }
-    if facts.volty_available() == Some(true) {
+    if facts.volty_available() == Some(true) || facts.abilities_entry() {
         points.push(13);
     }
     Ok(Some(points))
@@ -310,7 +330,22 @@ impl CampPersonalPresentation {
     /// slot 10) is not 0xFF; None while the source is unowned.
     #[must_use]
     pub fn volty_available(&self) -> Option<bool> {
-        self.technique_costs.map(|costs| costs[10] != 0xff)
+        self.technique_costs
+            .map(|costs| costs[10] != 0xff && !self.attacks_hidden)
+    }
+
+    /// Mod feature `kh2-combo`: Jack's page with a Keyblade shows Abilities
+    /// where the Volty entry stands, on point 13.
+    #[must_use]
+    pub fn abilities_entry(&self) -> bool {
+        self.attacks_hidden && self.character == 1
+    }
+
+    /// Mod feature `kh2-combo`: Jack's page with a Keyblade shows Customize
+    /// where the Commands entry stands, on point 12.
+    #[must_use]
+    pub fn customize_entry(&self) -> bool {
+        self.abilities_entry()
     }
 
     pub fn technique_rows(&self) -> io::Result<Option<[u8; 5]>> {
@@ -351,6 +386,10 @@ impl CampPersonalPresentation {
             None => fold(u32::MAX),
         }
         fold(u32::from(self.commands_available));
+        self.kh2_shortcuts.fold_digest(fold);
+        self.kh2_spell_tiers
+            .iter()
+            .for_each(|tier| fold(u32::from(*tier)));
         fold(u32::from(self.current_hero));
         fold(self.volty_second_row.map_or(u32::MAX, u32::from));
         fold(u32::from(self.ailment));
@@ -652,12 +691,19 @@ impl World {
             .map(|selector| {
                 (1..=4).contains(selector) && seed.state.flags.get(522 + u32::from(*selector))
             });
+        // A Keyblade has no technique record, whoever holds it.
+        let keyblade = self
+            .kh2_keyblades()
+            .is_some_and(|keyblades| weapon_class == keyblades.class);
         Ok(CampPersonalPresentation {
             character,
             leader: character == leader_character,
             party_count,
             technique_costs,
-            commands_available: is_current && seed.state.flags.get(319),
+            // With a Keyblade, Jack's Commands entry is Customize.
+            commands_available: is_current
+                && seed.state.flags.get(319)
+                && !(keyblade && character == 1),
             current_hero: is_current,
             equipment_greyed: seed.state.flags.get(0x212) || !is_current,
             volty_second_row,
@@ -670,6 +716,9 @@ impl World {
             experience_group: (bytes[0x11] >> 1) & 3,
             total_experience: super::party_i32(bytes, 0x50),
             ailment: bytes[0x54],
+            attacks_hidden: keyblade,
+            kh2_shortcuts: seed.state.kh2_shortcuts,
+            kh2_spell_tiers: crate::combat::kh2_progress::Owned::of_state(&seed.state).spells,
 
             equipment,
             stats,

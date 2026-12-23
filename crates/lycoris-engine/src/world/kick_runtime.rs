@@ -8,7 +8,7 @@ use crate::{
     complement::EzRequest,
     fall_control::ee,
     movement::{WalkVolume, chr_collision},
-    pad::{CROSS, Ps2PadState},
+    pad::Ps2PadState,
 };
 use std::io;
 
@@ -126,7 +126,7 @@ impl World {
             }
             return Ok(true);
         }
-        if modal || !pad.connected || pad.pressed & CROSS == 0 {
+        if modal || !pad.connected || !self.field_kick_pressed(pad) {
             return Ok(false);
         }
         let disabled = self

@@ -361,6 +361,10 @@ impl ModdedDisc {
     pub fn files(&self) -> &BTreeMap<DiskIndex, SplicedFile> {
         &self.files
     }
+    /// Serve `bytes` as the whole of `disk`, a file the disc does not have.
+    pub fn add_file(&mut self, disk: DiskIndex, bytes: Arc<[u8]>) {
+        self.files.insert(disk, SplicedFile::owned(bytes));
+    }
     /// No file changes or overrides on this source.
     pub fn is_empty(&self) -> bool {
         self.files.is_empty() && self.person_form_names.is_empty()

@@ -73,7 +73,15 @@ const FLAG_PARTICLE_FILTER: u32 = 4096u;
 const FLAG_PROJECTOR: u32 = 8192u;
 // The island lanes are live: a filtered tap stays inside the UV island.
 const FLAG_UV_ISLAND: u32 = 16384u;
-const FLAG_DESTINATION_ADD: u32 = 32768u;
+const FLAG_DESTINATION_ADD: u32 = 131072u;
+// The bound image is the last finished picture. `normal_world` carries the
+// world point whose place on screen this vertex samples it at; that place is
+// walked linearly across the screen (Q = 1) and read through the display
+// buffer's geometry. The texture gives colour only: alpha is the vertex's.
+const FLAG_DISPLAYED_FRAME: u32 = 32768u;
+// With FLAG_DISPLAYED_FRAME: the texture is the frame being drawn, read at
+// the sample point's own place.
+const FLAG_DRAWING_FRAME: u32 = 65536u;
 
 // 128 is the GS 1.0. 255 is the byte ceiling every stage clamps to.
 const GS_ONE: f32 = 128.0;
@@ -206,6 +214,12 @@ fn vs_main(
     if (flags & FLAG_PROJECTOR) != 0u && output.clip.w != 0.0 {
         output.sphere_stq = normal_world / output.clip.w;
     }
+    if (flags & FLAG_DISPLAYED_FRAME) != 0u {
+        let s = vec4(normal_world, 1.0);
+        let at = vec4(dot(camera.clip_rows[0], s), dot(camera.clip_rows[1], s),
+                      dot(camera.clip_rows[2], s), dot(camera.clip_rows[3], s));
+        output.sphere_stq = vec3(select(vec2(0.0), at.xy / at.w, at.w != 0.0), 1.0);
+    }
     output.flags = flags;
     // VU1 program 0's fog:
     //   MULAz.w ACC, vf0, vf13     ; A
@@ -258,6 +272,28 @@ fn resolved_texture_coordinate(input: VertexOutput) -> vec2<f32> {
         return select(clamp(position, low, high), position, one_cell) / size;
     }
     return input.uv;
+}
+
+// Where in the picture a displayed-frame sample at `ndc` reads, as a fraction
+// of the picture. The display buffer holds the 512x416 frame stretched to 448
+// lines, and the draw reads it with the frame's own offsets, 16 lines apart:
+// frame row r is display row r + 16. Taps are held to display columns 0..510
+// and rows 0..414.
+fn displayed_frame_source(ndc: vec2<f32>) -> vec2<f32> {
+    let frame = vec2((ndc.x * 0.5 + 0.5) * 512.0, (0.5 - ndc.y * 0.5) * 416.0);
+    let display = clamp(frame + vec2(-0.5, 15.5), vec2(0.0), vec2(510.0, 414.0));
+    // Display row b shows frame row b * 416 / 448 (texel centres).
+    let source = vec2(display.x, display.y * 416.0 / 448.0);
+    return (source + 0.5) / vec2(512.0, 416.0);
+}
+
+// Where in the picture a sample of the frame being drawn at `ndc` reads, as a
+// fraction of the picture: the 512x416 frame itself, with taps held to
+// columns 0..510 and rows 0..414.
+fn drawing_frame_source(ndc: vec2<f32>) -> vec2<f32> {
+    let frame = vec2((ndc.x * 0.5 + 0.5) * 512.0, (0.5 - ndc.y * 0.5) * 416.0);
+    let source = clamp(frame - vec2(0.5), vec2(0.0), vec2(510.0, 414.0));
+    return (source + 0.5) / vec2(512.0, 416.0);
 }
 
 // Source colour and alpha after texture, fog, and tests, still in GS bytes.
@@ -323,6 +359,24 @@ fn shade_fragment(input: VertexOutput) -> vec4<f32> {
             let last = vec2<f32>(textureDimensions(image)) - vec2(1.0);
             let texel_xy = vec2<i32>(clamp(floor(pixel), vec2(0.0), last));
             texel = round(textureLoad(image, texel_xy, 0) * GS_MAX);
+        }
+        if (input.flags & FLAG_DISPLAYED_FRAME) != 0u {
+            // The picture's place in the image: this fragment's own
+            // native-grid step gives the viewport, so any picture size,
+            // aspect or viewport maps the same way.
+            let size = vec2<f32>(textureDimensions(image));
+            var extent = size;
+            var origin = vec2(0.0);
+            if native_step.x != 0.0 && native_step.y != 0.0 {
+                extent = NATIVE_DRAW / native_step;
+                origin = input.clip.xy - native / native_step;
+            }
+            var source = displayed_frame_source(input.sphere_stq.xy);
+            if (input.flags & FLAG_DRAWING_FRAME) != 0u {
+                source = drawing_frame_source(input.sphere_stq.xy);
+            }
+            let at = (origin + source * extent) / size;
+            texel = vec4(textureSampleLevel(image, image_sampler, at, 0.0).rgb * GS_MAX, GS_ONE);
         }
         // MODULATE (TFX = 0): C = min(255, (Ct * Cf) >> 7) on every lane.
         rgb = min(vec3(GS_MAX), floor(texel.rgb * cf.rgb / GS_ONE));

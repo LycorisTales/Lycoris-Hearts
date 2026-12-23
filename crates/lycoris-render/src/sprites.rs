@@ -138,6 +138,7 @@ pub fn alpha_register(blend: BlendMode) -> u8 {
         BlendMode::Add => 0x48,
         BlendMode::Subtract => 0x42,
         BlendMode::DestinationAdd => 0x49,
+        BlendMode::Source => 0x88,
     }
 }
 

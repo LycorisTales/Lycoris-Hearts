@@ -432,6 +432,9 @@ pub fn fresh_title_seed(
         global_values: [0; GLOBAL_EVENT_VALUES],
         config: crate::game_state::ConfigState::cleared()?,
         people,
+        kh2_abilities: Default::default(),
+        kh2_mp: None,
+        kh2_shortcuts: Default::default(),
     };
     // Ordinary title selection has packed 928/929 = 0. R1/R2 are the
     // development shortcut's packed value 3; both leave progress at 1.

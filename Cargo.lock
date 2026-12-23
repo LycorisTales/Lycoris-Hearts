@@ -1475,6 +1475,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "kh2-effects"
+version = "1.0.0"
+dependencies = [
+ "kh2-formats",
+]
+
+[[package]]
+name = "kh2-formats"
+version = "1.0.0"
+
+[[package]]
+name = "kh2-magic"
+version = "1.0.0"
+dependencies = [
+ "kh2-effects",
+ "kh2-formats",
+ "serde",
+]
+
+[[package]]
+name = "kh2-motion"
+version = "1.0.0"
+dependencies = [
+ "kh2-formats",
+]
+
+[[package]]
 name = "kurbo"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1574,6 +1601,7 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "flate2",
+ "kh2-formats",
  "lycoris-assets",
  "lycoris-audio",
  "lycoris-core",
@@ -1612,6 +1640,7 @@ name = "lycoris-audio"
 version = "1.0.0"
 dependencies = [
  "cpal",
+ "flate2",
  "lycoris-core",
  "lycoris-engine",
  "lycoris-formats",
@@ -1632,6 +1661,8 @@ dependencies = [
 name = "lycoris-engine"
 version = "1.0.0"
 dependencies = [
+ "kh2-effects",
+ "kh2-magic",
  "lycoris-assets",
  "lycoris-core",
  "lycoris-formats",

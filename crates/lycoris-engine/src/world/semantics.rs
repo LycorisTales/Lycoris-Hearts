@@ -929,6 +929,7 @@ impl World {
                 {
                     field.floor.attribute &= !0xffc0_0000;
                 }
+                self.kh2_reflect_swing_over(id);
                 let recipients = self
                     .battle
                     .characters

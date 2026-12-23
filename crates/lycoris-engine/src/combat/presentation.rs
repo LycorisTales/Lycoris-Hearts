@@ -1382,6 +1382,12 @@ pub struct HeroHud {
     /// value; later PAF width writes do not reset that original width.
     pub gauge_widths: [Option<u16>; 4],
     original_colors: [Option<[u32; 4]>; 4],
+    /// Jack's MP gauge under the meters, while he holds a Keyblade.
+    #[serde(default)]
+    pub kh2_mp: super::kh2_mp_gauge::Gauge,
+    /// Scan's gauge over Jack's target, while he holds a Keyblade.
+    #[serde(default)]
+    pub kh2_scan: super::kh2_scan::Gauge,
 }
 impl HeroHud {
     pub fn new(layout: Arc<Paf>, sync: f32) -> Self {
@@ -1412,6 +1418,8 @@ impl HeroHud {
             exiting: false,
             gauge_widths: [None; 4],
             original_colors,
+            kh2_mp: Default::default(),
+            kh2_scan: Default::default(),
         }
     }
     /// The hero status window captures these colours after its entry sequence
@@ -1523,6 +1531,8 @@ impl HeroHud {
             volty_warning: self.volty_warning,
             volty_full: self.volty_full,
             gauge_widths: self.gauge_widths,
+            kh2_mp: None,
+            kh2_scan: None,
         })
     }
     pub fn update_gauge_widths(&mut self) -> io::Result<()> {
@@ -1627,6 +1637,12 @@ pub struct BattleHudFrame {
     pub volty_warning: bool,
     pub volty_full: bool,
     pub gauge_widths: [Option<u16>; 4],
+    /// Jack's MP gauge, drawn under the meters.
+    #[serde(default)]
+    pub kh2_mp: Option<super::kh2_mp_gauge::Frame>,
+    /// Scan's gauge, in the KH2 HUD screen's pixels.
+    #[serde(default)]
+    pub kh2_scan: Option<Vec<super::kh2_mp_gauge::Quad>>,
 }
 
 /// The battle colour controller: death(0), damage flash(1), rebirth(2).

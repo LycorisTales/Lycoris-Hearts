@@ -152,6 +152,24 @@ impl SplicedFile {
         Self { parts, len }
     }
 
+    /// A whole file held in memory (one a mod adds).
+    pub fn owned(data: Arc<[u8]>) -> Self {
+        let len = data.len();
+        let parts = if len == 0 {
+            Vec::new()
+        } else {
+            vec![Part::Bytes {
+                data,
+                start: 0,
+                len,
+            }]
+        };
+        Self {
+            parts,
+            len: len as u64,
+        }
+    }
+
     pub fn len(&self) -> u64 {
         self.len
     }

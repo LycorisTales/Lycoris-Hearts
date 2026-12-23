@@ -45,7 +45,7 @@ pub(super) fn route(
     (output, Some(path))
 }
 
-/// `~/Library/Logs/Lycoris Tales` (Console.app lists it) on macOS;
+/// `~/Library/Logs/Lycoris Hearts` (Console.app lists it) on macOS;
 /// `Documents/logs` on iOS, where the Files app can reach it.
 pub(super) fn log_directory() -> PathBuf {
     let home = std::env::var_os("HOME")
@@ -54,7 +54,7 @@ pub(super) fn log_directory() -> PathBuf {
     if cfg!(target_os = "ios") {
         home.join("Documents").join("logs")
     } else {
-        home.join("Library").join("Logs").join("Lycoris Tales")
+        home.join("Library").join("Logs").join("Lycoris Hearts")
     }
 }
 

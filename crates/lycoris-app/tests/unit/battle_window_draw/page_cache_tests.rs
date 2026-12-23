@@ -14,6 +14,8 @@ fn frame_with(page: &Arc<paf::TexturePageImage>) -> BattleWindowFrame {
             identity: 0xffff_0000,
             image: page.clone(),
         }],
+        kh2_menu: None,
+        fence_right: false,
     }
 }
 

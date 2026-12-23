@@ -419,6 +419,7 @@ mod captured_volty_hit {
                         flags: 128,
                         element: 0,
                         attack_class: 0,
+                        sure_hit: false,
                     },
                     collision_attribute: 4,
                     target_filter: 3,
@@ -429,6 +430,7 @@ mod captured_volty_hit {
                     knockback: 20.0,
                     rehit_lock: f32::MAX,
                     hit_stop: 3.0,
+                    blow: false,
                     hit_sound: 64,
                     hit_effect_character: 4001,
                     hit_effect_number: 1,
@@ -448,6 +450,7 @@ mod captured_volty_hit {
                 point: [402.00812, -123.461105, -368.8236],
                 volty_index: None,
                 equipment_effects: Vec::new(),
+                kh2_percent: None,
             };
             let mut rows = vec![owner, shot, victim];
             // Supply the same production effect manager/parameter owner used by
@@ -502,6 +505,8 @@ mod captured_volty_hit {
                     hero: 1,
                     item_table: &item_table,
                     revision_stage: &mut revision_stage,
+                    item_boost: None,
+                    charge_per_mp: None,
                 },
                 seen: Vec::new(),
             };
@@ -617,6 +622,7 @@ mod absorb_hp_hit {
             point: [0.0; 3],
             volty_index: volty.then_some(0),
             equipment_effects: Vec::new(),
+            kh2_percent: None,
         };
         let tables = effect_world.battle.tables.clone().unwrap();
         let item_table = ItemParameters::parse(&tables.item_parameters, 1024)?;
@@ -639,6 +645,8 @@ mod absorb_hp_hit {
                 hero: 238,
                 item_table: &item_table,
                 revision_stage: &mut revision_stage,
+                item_boost: None,
+                charge_per_mp: None,
             },
             seen: Vec::new(),
         };

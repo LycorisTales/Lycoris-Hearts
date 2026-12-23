@@ -25,6 +25,9 @@ pub struct RuntimeAttack {
     pub knockback: f32,
     pub rehit_lock: f32,
     pub hit_stop: f32,
+    /// A KH2 blow: a guard it breaks still throws the victim.
+    #[serde(default)]
+    pub blow: bool,
     pub hit_sound: u16,
     pub hit_effect_character: u16,
     pub hit_effect_number: u8,
@@ -49,6 +52,7 @@ impl RuntimeAttack {
                 flags: 0,
                 element: 0,
                 attack_class: 0,
+                sure_hit: false,
             },
             collision_attribute: 0,
             target_filter: 3,
@@ -59,6 +63,7 @@ impl RuntimeAttack {
             knockback: 20.0,
             rehit_lock: f32::MAX,
             hit_stop: 0.0,
+            blow: false,
             hit_sound: 54,
             hit_effect_character: 4001,
             hit_effect_number: 1,
@@ -113,6 +118,7 @@ impl RuntimeAttack {
                 f32::from(parameter.rehit_lock_frames)
             },
             hit_stop: f32::from(parameter.value_1a),
+            blow: false,
             hit_sound: parameter.value_18,
             hit_effect_character: parameter.hit_effect_character,
             hit_effect_number: parameter.hit_effect_number,
@@ -377,6 +383,20 @@ pub struct HitFacts {
     pub reaction_motions: ReactionMotions,
     /// The creator's active think-tactics object, whose target may be null.
     pub owner_tactics_target: Option<Option<ActorId>>,
+    /// Mod feature `kh2-combo`: the victim's Defender, Damage Control,
+    /// Second Chance and Once More.
+    #[serde(default)]
+    pub protection: Option<super::kh2_abilities::Protection>,
+    /// The victim is in an active Keyblade swing, including aerial swings.
+    #[serde(default)]
+    pub keyblade_swing: bool,
+    /// Mod feature `kh2-combo`: for a hit from a KH2 swing or spell, its
+    /// revenge value and the victim's revenge limit. Such a hit skips the
+    /// 5 % no-stagger rule and the 7-hit chain cap; it flinches only while
+    /// the victim's counter is under the limit (docs/story-integration/12,
+    /// section 4.8, D7).
+    #[serde(default)]
+    pub kh2_revenge: Option<(u8, f32)>,
 }
 impl Default for HitFacts {
     fn default() -> Self {
@@ -389,6 +409,9 @@ impl Default for HitFacts {
             can_pause: true,
             reaction_motions: ReactionMotions::default(),
             owner_tactics_target: None,
+            protection: None,
+            keyblade_swing: false,
+            kh2_revenge: None,
         }
     }
 }
@@ -402,6 +425,9 @@ pub struct HitRequest {
     /// Some selects the Volty damage path and bypasses normal action invincibility.
     pub volty_index: Option<u8>,
     pub equipment_effects: Vec<ApcAddEffect>,
+    /// Mod feature `kh2-combo`: the percentage the damage is scaled to
+    /// once the formula has run (rounded up).
+    pub kh2_percent: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -636,7 +662,10 @@ fn resolve_hit_inner(
             let broken = attack.damage.flags & 2 != 0
                 && !roll_below(random, characters[victim].revisions.disable_guard_break);
             if broken {
-                reaction = Reaction::GuardBreak;
+                // A blow keeps its thrown reaction past the broken guard.
+                if !attack.blow || reaction != Reaction::Damage {
+                    reaction = Reaction::GuardBreak;
+                }
                 outcome.hit_kind = 2;
             } else {
                 guarded = true;
@@ -658,10 +687,19 @@ fn resolve_hit_inner(
     if immune {
         outcome.disposition = HitDisposition::Immune;
     } else {
+        let mut target = characters[victim].damage_stats;
+        if let Some(protection) = facts.protection {
+            let gain = protection.abilities.defender(
+                &protection.support,
+                characters[victim].hp,
+                characters[victim].hp_max,
+            );
+            target.defence = target.defence.saturating_add(gain);
+        }
         let result = calculate_damage(
             &DamageInput {
                 attacker: characters[attacker].damage_stats,
-                target: characters[victim].damage_stats,
+                target,
                 owner: owner.map(|index| characters[index].damage_owner()),
                 attack: attack.damage,
                 mode: if guarded {
@@ -742,13 +780,27 @@ fn resolve_hit_inner(
             ))?;
         }
         if !miss {
+            // Resist ordinary flinches during a swing without changing damage,
+            // knockdowns, guard breaks, piercing hits or Volty attacks.
+            let stagger_fraction = if facts.keyblade_swing && !volty && attack.damage.flags & 1 == 0
+            {
+                0.15
+            } else {
+                0.05
+            };
             if !pierce
+                && facts.kh2_revenge.is_none()
                 && fp::cvt_s_w(damage)
-                    < fp::mul(
-                        f32::from_bits(0x3d4c_cccd),
-                        fp::cvt_s_u(characters[victim].hp_max),
-                    )
+                    < fp::mul(stagger_fraction, fp::cvt_s_u(characters[victim].hp_max))
                 && reaction == Reaction::Bend
+            {
+                reaction = Reaction::None;
+            }
+            // A KH2 hit flinches only while the victim's revenge counter is
+            // under its limit; a knock-down (a finisher) still lands.
+            if let Some((_, limit)) = facts.kh2_revenge
+                && reaction == Reaction::Bend
+                && characters[victim].action.kh2_revenge >= limit
             {
                 reaction = Reaction::None;
             }
@@ -842,6 +894,22 @@ fn resolve_hit_inner(
                         id: 0xcf,
                     });
                 }
+            }
+            if let Some(percent) = request.kh2_percent {
+                damage = ((i64::from(damage) * i64::from(percent) + 99) / 100) as i32;
+            }
+            if let Some(protection) = facts.protection {
+                let hp = characters[victim].hp;
+                damage = protection.abilities.damage_control(
+                    &protection.support,
+                    damage,
+                    hp,
+                    characters[victim].hp_max,
+                );
+                let reeling = matches!(characters[victim].action.kind, 13 | 15 | 16);
+                damage = protection
+                    .abilities
+                    .hold_one_hp(hp, damage.max(0) as u32, reeling) as i32;
             }
             if attack.damage.damage_type != 0 {
                 let was_dead = !characters[victim].live();
@@ -1112,6 +1180,9 @@ fn resolve_hit_inner(
     }
     let mut revenge = false;
     if attack.damage.damage_type != 0 {
+        if !guarded && let Some((value, _)) = facts.kh2_revenge {
+            characters[victim].action.kh2_revenge += f32::from(value);
+        }
         if !guarded {
             characters[victim].action.damage_chain_time = 75.0;
             characters[victim].action.damage_chain =
@@ -1253,9 +1324,15 @@ fn apply_reaction(
         [4.0, 9.0, 14.0],
         [3.0, 7.0, 11.0],
     ];
-    let stiffness = STIFF
-        .get(characters[victim].action.damage_chain as usize)
-        .copied();
+    // A KH2 hit is not cut off by the chain: the revenge counter stands in
+    // for the cap, and the flinch keeps the last row's length.
+    let chain = characters[victim].action.damage_chain as usize;
+    let chain = if facts.kh2_revenge.is_some() {
+        chain.min(STIFF.len() - 1)
+    } else {
+        chain
+    };
+    let stiffness = STIFF.get(chain).copied();
     let requested = match reaction {
         Reaction::None => None,
         Reaction::Bend if stiffness.is_some() => Some((15, 24 + 50 * bend_side as u8)),

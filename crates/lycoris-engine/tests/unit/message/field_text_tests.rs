@@ -397,10 +397,7 @@ fn event_item_lists_take_their_ids_in_add_order() {
         bytes[n * 28 + 0x15] = 0x80;
     }
     let table = ItemParameters::parse(&bytes, 6).expect("item table");
-    let mut inventory = PersonalInventory {
-        first: [ItemInfo([0; 4]); 10],
-        second: [ItemInfo([0; 4]); 100],
-    };
+    let mut inventory = PersonalInventory::default();
     inventory.second[0] = ItemInfo([1, 0, 7, 0]);
     let window = Replacement::new(&[(2, 3)], &inventory, &table).expect("replacement");
     let desired = event_item_windows(&window);

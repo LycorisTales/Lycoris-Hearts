@@ -93,7 +93,11 @@ impl World {
         let weapon_class = self.battle_loader_weapon_class(id)?;
         let mut selected = [0u16; 3];
         if character == 1 {
-            let list = if odd == 3 { 5 } else { u16::from(weapon_class) };
+            let list = crate::combat::kh2_combo::jack_battle_set(
+                weapon_class,
+                odd,
+                self.kh2_keyblades().as_ref(),
+            );
             if assets.character_file_span(character, 3, list)?.is_some() {
                 selected[0] = list;
             }

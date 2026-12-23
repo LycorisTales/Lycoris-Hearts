@@ -961,6 +961,16 @@ pub struct MaterialLibrary {
     filter_texture: Option<usize>,
     /// Whether that slot holds the frame owner's capture yet.
     filter_texture_registered: bool,
+    /// The slot strips sampling the frame on display bind: the frame owner
+    /// points it at its copy of the last finished picture.
+    displayed_frame: Option<usize>,
+    /// Whether that slot holds the frame owner's copy yet.
+    displayed_frame_registered: bool,
+    /// The slot strips sampling the frame being drawn bind: the frame owner
+    /// points it at its copy of the picture taken before bucket 8.
+    drawing_frame: Option<usize>,
+    /// Whether that slot holds the frame owner's copy yet.
+    drawing_frame_registered: bool,
     /// Particle images that did not decode, named once each.
     particle_unresolved: Vec<String>,
     unresolved: Vec<UnresolvedReference>,
@@ -1099,6 +1109,10 @@ impl MaterialLibrary {
             multipass_targets: BTreeMap::new(),
             filter_texture: None,
             filter_texture_registered: false,
+            displayed_frame: None,
+            displayed_frame_registered: false,
+            drawing_frame: None,
+            drawing_frame_registered: false,
             particle_unresolved: Vec::new(),
             unresolved: Vec::new(),
             decoded: 0,
@@ -1167,6 +1181,8 @@ impl MaterialLibrary {
             .values()
             .any(|&target| target == index)
             || self.filter_texture == Some(index)
+            || self.displayed_frame == Some(index)
+            || self.drawing_frame == Some(index)
         {
             return excluded("gpu_target");
         }
@@ -1221,6 +1237,8 @@ impl MaterialLibrary {
             .values()
             .copied()
             .chain(self.filter_texture)
+            .chain(self.displayed_frame)
+            .chain(self.drawing_frame)
             .chain(self.camera_scroll.borrow().keys().copied())
             .collect();
         self.alpha_uploads
@@ -1364,6 +1382,14 @@ impl MaterialLibrary {
         if let Some(index) = self.filter_texture {
             return Ok(index);
         }
+        let index = self.neutral_slot()?;
+        self.filter_texture = Some(index);
+        Ok(index)
+    }
+
+    /// A new bind slot holding the neutral material until a capture is
+    /// registered for it.
+    fn neutral_slot(&mut self) -> io::Result<usize> {
         let neutral = self
             .bind(0)
             .cloned()
@@ -1374,8 +1400,113 @@ impl MaterialLibrary {
         self.bind_pixels.push(0);
         let index = self.binds.len() - 1;
         self.record_alpha_upload(index, None);
-        self.filter_texture = Some(index);
         Ok(index)
+    }
+
+    /// The slot of the frame on display, reserved now if no strip has
+    /// named it yet.
+    pub(crate) fn displayed_frame_material(&mut self) -> io::Result<usize> {
+        if let Some(index) = self.displayed_frame {
+            return Ok(index);
+        }
+        let index = self.neutral_slot()?;
+        self.displayed_frame = Some(index);
+        Ok(index)
+    }
+
+    /// A strip samples the frame on display and no copy is registered for it.
+    pub(crate) fn displayed_frame_pending(&self) -> bool {
+        self.displayed_frame.is_some() && !self.displayed_frame_registered
+    }
+
+    /// The registered copy was replaced: the slot is pending again.
+    pub(crate) fn forget_displayed_frame(&mut self) {
+        self.displayed_frame_registered = false;
+    }
+
+    /// Point the displayed-frame slot at the frame owner's copy.
+    pub(crate) fn register_displayed_frame(
+        &mut self,
+        device: &wgpu::Device,
+        view: &wgpu::TextureView,
+    ) -> io::Result<()> {
+        let index = self.displayed_frame_material()?;
+        let bind = self.capture_bind(device, view, "displayed frame material")?;
+        *self
+            .binds
+            .get_mut(index)
+            .ok_or_else(|| io::Error::other("displayed frame bind slot is missing"))? = Some(bind);
+        self.displayed_frame_registered = true;
+        Ok(())
+    }
+
+    /// The slot of the frame being drawn, reserved now if no strip has
+    /// named it yet.
+    pub(crate) fn drawing_frame_material(&mut self) -> io::Result<usize> {
+        if let Some(index) = self.drawing_frame {
+            return Ok(index);
+        }
+        let index = self.neutral_slot()?;
+        self.drawing_frame = Some(index);
+        Ok(index)
+    }
+
+    /// The slot of the frame being drawn, once any strip names it.
+    pub(crate) fn drawing_frame_index(&self) -> Option<usize> {
+        self.drawing_frame
+    }
+
+    /// A strip samples the frame being drawn and no copy is registered for it.
+    pub(crate) fn drawing_frame_pending(&self) -> bool {
+        self.drawing_frame.is_some() && !self.drawing_frame_registered
+    }
+
+    /// The registered copy was replaced: the slot is pending again.
+    pub(crate) fn forget_drawing_frame(&mut self) {
+        self.drawing_frame_registered = false;
+    }
+
+    /// Point the drawing-frame slot at the frame owner's copy.
+    pub(crate) fn register_drawing_frame(
+        &mut self,
+        device: &wgpu::Device,
+        view: &wgpu::TextureView,
+    ) -> io::Result<()> {
+        let index = self.drawing_frame_material()?;
+        let bind = self.capture_bind(device, view, "drawing frame material")?;
+        *self
+            .binds
+            .get_mut(index)
+            .ok_or_else(|| io::Error::other("drawing frame bind slot is missing"))? = Some(bind);
+        self.drawing_frame_registered = true;
+        Ok(())
+    }
+
+    /// A material bind of a capture, filtered and clamped.
+    fn capture_bind(
+        &self,
+        device: &wgpu::Device,
+        view: &wgpu::TextureView,
+        label: &str,
+    ) -> io::Result<wgpu::BindGroup> {
+        let sampler = self
+            .samplers
+            .get(&(AddressMode::Clamp, SamplerKind::Filtered))
+            .ok_or_else(|| io::Error::other("capture sampler is missing"))?;
+        Ok(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        }))
     }
 
     /// The FilterTexture slot, reserved now if no record has named it yet:
@@ -1408,24 +1539,7 @@ impl MaterialLibrary {
         view: &wgpu::TextureView,
     ) -> io::Result<()> {
         let index = self.filter_texture_slot()?;
-        let sampler = self
-            .samplers
-            .get(&(AddressMode::Clamp, SamplerKind::Filtered))
-            .ok_or_else(|| io::Error::other("filter texture sampler is missing"))?;
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("filter texture material"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(sampler),
-                },
-            ],
-        });
+        let bind = self.capture_bind(device, view, "filter texture material")?;
         *self
             .binds
             .get_mut(index)
@@ -1520,6 +1634,8 @@ impl MaterialLibrary {
             .chain(self.projector_cache.values().copied())
             .chain(self.multipass_targets.values().copied())
             .chain(self.filter_texture)
+            .chain(self.displayed_frame)
+            .chain(self.drawing_frame)
             .chain(self.animated.values().map(|(_, index)| *index))
             .chain(std::iter::once(0))
             .collect();
@@ -1579,6 +1695,8 @@ impl MaterialLibrary {
             .chain(self.projector_cache.values().copied())
             .chain(self.multipass_targets.values().copied())
             .chain(self.filter_texture)
+            .chain(self.displayed_frame)
+            .chain(self.drawing_frame)
             .chain(self.animated.values().map(|(_, index)| *index))
             .chain(std::iter::once(0))
             .collect();
@@ -1828,6 +1946,51 @@ impl MaterialLibrary {
             .checked_sub(image.pixels.len())
             .ok_or_else(|| io::Error::other("decoded tail texture pixel budget exceeded"))?;
         let index = self.upload_loose(device, queue, &image, request.address)?;
+        self.remaining_pixels = remaining;
+        self.decoded += 1;
+        self.particle_cache.insert(key, index);
+        Ok(index)
+    }
+
+    /// A trail texture given as GS-scale RGBA rows; each distinct texture is
+    /// uploaded once and kept with the particle images.
+    pub fn resolve_tail_rgba(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        texture: &lycoris_engine::tail_effects::TailTexture,
+    ) -> io::Result<usize> {
+        let key = (
+            texture.content_digest.clone(),
+            usize::MAX,
+            u8::from(texture.clamp),
+            self.filtering,
+        );
+        if let Some(&index) = self.particle_cache.get(&key) {
+            return Ok(index);
+        }
+        let texels = usize::try_from(u64::from(texture.width) * u64::from(texture.height))
+            .map_err(io::Error::other)?;
+        if texels == 0 || texture.bytes.len() != texels * 4 {
+            return Err(io::Error::other(
+                "trail RGBA texture size does not match its bytes",
+            ));
+        }
+        let remaining = self
+            .remaining_pixels
+            .checked_sub(texels)
+            .ok_or_else(|| io::Error::other("decoded tail texture pixel budget exceeded"))?;
+        let image = fis::RgbaImage {
+            dimensions: [texture.width, texture.height],
+            pixels: texture.bytes.as_chunks::<4>().0.to_vec(),
+            alpha: fis::AlphaScale::GsStored,
+        };
+        let address = if texture.clamp {
+            AddressMode::Clamp
+        } else {
+            AddressMode::Repeat
+        };
+        let index = self.upload_console(device, queue, &image, address)?;
         self.remaining_pixels = remaining;
         self.decoded += 1;
         self.particle_cache.insert(key, index);

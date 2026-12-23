@@ -1247,6 +1247,7 @@ pub fn composite(source: [u8; 4], destination: [u8; 3], blend: BlendMode) -> [u8
             BlendMode::DestinationAdd => gs_blend(cd, 0, alpha, cd),
             BlendMode::Add => gs_blend(cs, 0, alpha, cd),
             BlendMode::Subtract => gs_blend(0, cs, alpha, cd),
+            BlendMode::Source => gs_blend(cs, 0, alpha, 0),
         };
         channel += 1;
     }

@@ -31,6 +31,7 @@ pub mod kods;
 pub mod lens_flare;
 pub mod message_text;
 pub mod model;
+pub mod ms_adpcm;
 pub mod package;
 pub mod packing;
 pub mod paf;

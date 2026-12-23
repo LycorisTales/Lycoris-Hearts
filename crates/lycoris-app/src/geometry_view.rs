@@ -680,6 +680,14 @@ pub struct GeometryView {
     wave_filter: std::cell::RefCell<Option<crate::wave_filter_pass::WaveFilterPass>>,
     /// The filter texture's bucket-8 copy, allocated only once a record names it.
     filter_texture: Option<crate::wave_filter_pass::FilterTextureCapture>,
+    /// The last finished picture, which strips sampling the frame on display
+    /// read. Allocated once a picture is kept or a strip names it.
+    displayed_frame: std::cell::OnceCell<DisplayedFrame>,
+    /// The session asks for each new picture to be kept for the next.
+    keep_displayed_frame: std::cell::Cell<bool>,
+    /// The picture as it stands before bucket 8, which strips sampling the
+    /// frame being drawn read. Allocated once a strip names it.
+    drawing_frame: std::cell::OnceCell<DisplayedFrame>,
     myopia_state: std::cell::RefCell<Option<lycoris_engine::combat::myopia::MyopiaFrame>>,
     /// Mosaic filters published by the session for this picture.
     mosaic_state: std::cell::RefCell<Vec<lycoris_engine::tail_effects::MosaicDraw>>,
@@ -865,6 +873,33 @@ impl ShadowSlot {
             Ok(Self { view, source })
         })
         .map_err(|error| io::Error::other(format!("shadow colour slot one: {error}")))
+    }
+}
+
+/// A copy of the resolved target, the size of the target.
+struct DisplayedFrame {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+}
+
+impl DisplayedFrame {
+    fn new(device: &wgpu::Device, target: CaptureTarget) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("displayed frame"),
+            size: wgpu::Extent3d {
+                width: target.width,
+                height: target.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: crate::scene_pass::COLOUR_FORMAT,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        Self { texture, view }
     }
 }
 
@@ -1703,6 +1738,8 @@ impl GeometryView {
             .rewrite_content(device, queue, packages, live, lights, prepared)?;
         self.triangles = self.scene.stats.triangles;
         self.attach_filter_texture(device)?;
+        self.attach_displayed_frame(device)?;
+        self.attach_drawing_frame(device)?;
         Ok(stats)
     }
 
@@ -1720,6 +1757,60 @@ impl GeometryView {
             )
         });
         self.scene.register_filter_texture(device, capture.view())
+    }
+
+    /// Point a newly named displayed-frame slot at this view's copy.
+    fn attach_displayed_frame(&mut self, device: &wgpu::Device) -> io::Result<()> {
+        if !self.scene.displayed_frame_pending() {
+            return Ok(());
+        }
+        let target = self.target;
+        let frame = self
+            .displayed_frame
+            .get_or_init(|| DisplayedFrame::new(device, target));
+        self.scene.register_displayed_frame(device, &frame.view)
+    }
+
+    /// Point a newly named drawing-frame slot at this view's copy.
+    fn attach_drawing_frame(&mut self, device: &wgpu::Device) -> io::Result<()> {
+        if !self.scene.drawing_frame_pending() {
+            return Ok(());
+        }
+        let target = self.target;
+        let frame = self
+            .drawing_frame
+            .get_or_init(|| DisplayedFrame::new(device, target));
+        self.scene.register_drawing_frame(device, &frame.view)
+    }
+
+    /// Whether each new picture is kept for the next to sample.
+    pub(crate) fn set_frame_history(&self, keep: bool) {
+        self.keep_displayed_frame.set(keep);
+    }
+
+    /// Keep the finished picture as the frame on display, once per new
+    /// picture while the session asks for it.
+    fn keep_finished_picture(&self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if !self.keep_displayed_frame.get() || !self.persistence_advance.get() {
+            return;
+        }
+        let target = self.target;
+        let frame = self
+            .displayed_frame
+            .get_or_init(|| DisplayedFrame::new(device, target));
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("keep displayed frame"),
+        });
+        encoder.copy_texture_to_texture(
+            self.texture.as_image_copy(),
+            frame.texture.as_image_copy(),
+            wgpu::Extent3d {
+                width: target.width,
+                height: target.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(Some(encoder.finish()));
     }
 
     /// [`Self::new_with_scene`] with a live placement and pose per package.
@@ -1756,7 +1847,9 @@ impl GeometryView {
         self.triangles = self.scene.stats.triangles;
         self.decoded_assets = self.scene.decoded_materials();
         self.unresolved_assets = self.scene.unresolved_materials().len();
-        self.attach_filter_texture(device)
+        self.attach_filter_texture(device)?;
+        self.attach_displayed_frame(device)?;
+        self.attach_drawing_frame(device)
     }
 
     /// Give the view targets of `target`'s size while keeping its scene, the
@@ -1816,6 +1909,17 @@ impl GeometryView {
         if let Err(error) = self.attach_filter_texture(device) {
             self.skip_effect("filter texture", &error);
         }
+        // The kept picture is the old size; the next one kept is the new.
+        self.displayed_frame = std::cell::OnceCell::new();
+        self.scene.forget_displayed_frame();
+        if let Err(error) = self.attach_displayed_frame(device) {
+            self.skip_effect("displayed frame", &error);
+        }
+        self.drawing_frame = std::cell::OnceCell::new();
+        self.scene.forget_drawing_frame();
+        if let Err(error) = self.attach_drawing_frame(device) {
+            self.skip_effect("drawing frame", &error);
+        }
         // The depth of field is rebound to the new targets, or left out and
         // rebuilt on its next use; it never stays bound to the old ones.
         let dof = self.dof.get_mut().take();
@@ -1864,6 +1968,8 @@ impl GeometryView {
             blend_snapshot: _,
             blend_sources: _,
             filter_texture: _,
+            displayed_frame: _,
+            drawing_frame: _,
             dof: _,
             // Independent of the target size.
             triangles: _,
@@ -1890,6 +1996,7 @@ impl GeometryView {
             picture_tick: _,
             persistence_state: _,
             persistence_advance: _,
+            keep_displayed_frame: _,
             defer_portraits: _,
             // Bound to the old targets or read at the old size.
             shadow_slot,
@@ -2074,6 +2181,9 @@ impl GeometryView {
             shadow_volumes,
             wave_filter: std::cell::RefCell::new(None),
             filter_texture: None,
+            displayed_frame: std::cell::OnceCell::new(),
+            keep_displayed_frame: std::cell::Cell::new(false),
+            drawing_frame: std::cell::OnceCell::new(),
             myopia_state: std::cell::RefCell::new(None),
             mosaic_state: std::cell::RefCell::new(Vec::new()),
             light_filters_state: std::cell::Cell::new(None),
@@ -2096,6 +2206,8 @@ impl GeometryView {
         };
         result.prime_shadow_slot(device);
         result.attach_filter_texture(device)?;
+        result.attach_displayed_frame(device)?;
+        result.attach_drawing_frame(device)?;
         // Playback immediately submits its own selected camera. The inspection
         // draw would never be shown and must not add a second full pass at
         // each layout change; standalone viewers still receive their preview.
@@ -2297,6 +2409,10 @@ impl GeometryView {
             .filter_texture
             .as_ref()
             .filter(|_| self.scene.draws_filter_texture());
+        let drawing_frame = self
+            .drawing_frame
+            .get()
+            .filter(|_| self.scene.draws_drawing_frame());
         // The bucket-8 screen filters: a Myopia or mosaic fault keeps the
         // wave filters, and a wave-filter fault leaves all of them out.
         let mut prepare_filters = || -> io::Result<crate::wave_filter_pass::Order> {
@@ -2378,7 +2494,9 @@ impl GeometryView {
             None
         };
         let filter_order = match filter_order {
-            None if filter_texture_frame.is_some() => Some(self.scene.filter_order(&[])?),
+            None if filter_texture_frame.is_some() || drawing_frame.is_some() => {
+                Some(self.scene.filter_order(&[])?)
+            }
             order => order,
         };
         #[cfg(test)]
@@ -2895,6 +3013,17 @@ impl GeometryView {
             if let Some(capture) = filter_texture_frame {
                 capture.capture(queue, &mut encoder, self.scene.filter_capture_mode()?)?;
             }
+            if let Some(frame) = drawing_frame {
+                encoder.copy_texture_to_texture(
+                    self.texture.as_image_copy(),
+                    frame.texture.as_image_copy(),
+                    wgpu::Extent3d {
+                        width: self.target.width,
+                        height: self.target.height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
             for (command_index, command) in order.after.iter().enumerate() {
                 let resolve =
                     (multisampled && command_index + 1 == order.after.len()).then_some(view);
@@ -3204,6 +3333,7 @@ impl GeometryView {
         if !filter_before_bustup && !coalesce_dof && !filtered {
             self.run_depth_of_field(device, queue, request, None, None)?;
         }
+        self.keep_finished_picture(device, queue);
         self.scene.finish_alpha_input_probe();
         // Summarization is outside both the scene phases and historical shadow
         // timers. The outer caller still observes this diagnostic overhead.

@@ -93,7 +93,8 @@ impl Default for TouchStyle {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
     Talk,
-    Kick,
+    Kick(u16),
+    Jump,
     Clock,
     Map,
     Camp,
@@ -136,7 +137,8 @@ impl Action {
     fn bits(self) -> u16 {
         match self {
             Self::Talk | Self::Attack => CIRCLE,
-            Self::Kick | Self::Guard => CROSS,
+            Self::Kick(bits) => bits,
+            Self::Jump | Self::Guard => CROSS,
             // Whichever buttons confirm and go back now, so these keep their
             // meaning with either Confirm Button setting; the full pad sends
             // its own buttons.
@@ -162,7 +164,8 @@ impl Action {
     fn glyph(self, order_list: bool) -> Glyph {
         match self {
             Self::Talk => Glyph::Tile(tile::TALK),
-            Self::Kick => Glyph::Tile(tile::KICK),
+            Self::Kick(_) => Glyph::Tile(tile::KICK),
+            Self::Jump => Glyph::Arrow(1),
             Self::Clock => Glyph::Tile(tile::CLOCK),
             Self::Map => Glyph::Tile(tile::MAP),
             Self::Camp | Self::CloseCamp => Glyph::Tile(tile::CAMP),
@@ -195,7 +198,8 @@ impl Action {
     fn name(self, order_list: bool) -> &'static str {
         match self {
             Self::Talk => "Talk",
-            Self::Kick => "Kick",
+            Self::Kick(_) => "Kick",
+            Self::Jump => "Jump",
             Self::Clock => "Clock",
             Self::Map => "Map",
             Self::Camp => "Camp",
@@ -237,7 +241,7 @@ enum Glyph {
     More,
     Skip,
     Chevron,
-    /// Link shortcut arrows: Left, Up, Right, Down.
+    /// Direction arrows: Left, Up, Right, Down.
     Arrow(u8),
     Label(&'static str),
 }
@@ -515,31 +519,38 @@ fn buttons(
     let normal = |action, place| button(action, place, Look::Normal);
     let more = normal(Action::More, Place::Top(0));
     match context {
-        TouchContext::Field => vec![
-            button(
-                Action::Talk,
-                Place::Slot(Slot::P),
-                if facts.talk_disabled {
-                    Look::Unavailable
-                } else {
-                    Look::Normal
-                },
-            ),
-            button(
-                Action::Kick,
-                Place::Slot(Slot::C),
-                if facts.kick_disabled {
-                    Look::Unavailable
-                } else {
-                    Look::Normal
-                },
-            ),
-            normal(Action::Clock, Place::Slot(Slot::A)),
-            more,
-            normal(Action::Pause, Place::Top(1)),
-            normal(Action::Camp, Place::Top(2)),
-            normal(Action::Map, Place::Top(3)),
-        ],
+        TouchContext::Field => {
+            let movement = if facts.kick_disabled {
+                Look::Unavailable
+            } else {
+                Look::Normal
+            };
+            let mut shown = vec![
+                button(
+                    Action::Talk,
+                    Place::Slot(Slot::P),
+                    if facts.talk_disabled {
+                        Look::Unavailable
+                    } else {
+                        Look::Normal
+                    },
+                ),
+                button(
+                    Action::Kick(if facts.square_kick { SQUARE } else { CROSS }),
+                    Place::Slot(Slot::C),
+                    movement,
+                ),
+                normal(Action::Clock, Place::Slot(Slot::A)),
+                more,
+                normal(Action::Pause, Place::Top(1)),
+                normal(Action::Camp, Place::Top(2)),
+                normal(Action::Map, Place::Top(3)),
+            ];
+            if facts.square_kick {
+                shown.push(button(Action::Jump, Place::Slot(Slot::B), movement));
+            }
+            shown
+        }
         TouchContext::Dialogue | TouchContext::Cutscene => {
             let mut shown = Vec::new();
             if revealed {

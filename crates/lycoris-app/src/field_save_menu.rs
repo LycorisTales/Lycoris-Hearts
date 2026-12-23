@@ -61,6 +61,7 @@ pub struct FieldSaveMenu {
     prepare: Option<Reply<SaveGame>>,
     acks: Vec<Reply<()>>,
     encoding: Option<(u64, u8, SaveDecision, Reply<Vec<u8>>)>,
+    extras: lycoris_engine::normal_save::SlotExtras,
     last_request: Option<u64>,
     saved_row: Option<RowMetadata>,
     io_kind: Option<SaveLoadHostRequestKind>,
@@ -126,6 +127,7 @@ impl FieldSaveMenu {
             close_sent: false,
             closed: false,
             seen: false,
+            extras: Default::default(),
             loaded: None,
             fade_corners,
             glyphs: None,
@@ -157,7 +159,11 @@ impl FieldSaveMenu {
             && let Some(result) = receive(receiver)?
         {
             self.prepare = None;
-            result.map_err(io::Error::other)?;
+            let save = result.map_err(io::Error::other)?;
+            self.extras = lycoris_engine::normal_save::SlotExtras::from_state(
+                &save.state,
+                crate::mods_load::slot_mod_list(),
+            );
             self.prepared = true;
         }
         if let Some((sequence, slot, decision, receiver)) = &self.encoding
@@ -192,6 +198,7 @@ impl FieldSaveMenu {
                             slot,
                             bytes,
                             decision,
+                            extras: self.extras.clone(),
                         },
                     )?;
                 }

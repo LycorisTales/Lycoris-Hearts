@@ -1,4 +1,4 @@
-# Lycoris Tales on macOS and iOS
+# Lycoris Hearts on macOS and iOS
 
 Apple Silicon (M1 and later) only. The game renders through Metal. Code is
 edited and type-checked on Windows (`cargo check --target aarch64-apple-darwin`
@@ -32,11 +32,13 @@ and `--target aarch64-apple-ios`); linking and running need a Mac.
      `smb://<PC name>/C` and sign in with the Windows account. The checkout
      is then `/Volumes/C/Users/<user>/Desktop/<checkout>`. Builds still go to
      the Mac's own disk (`~/lycoris-target`).
-   - *A clone*: `git clone https://github.com/LycorisTales/Lycoris-Tales.git`
+   - *A clone*: `git clone https://github.com/LycorisTales/Lycoris-Hearts.git`
      (sees only pushed commits).
 
 4. **The game ISO** copied onto the Mac, for example `~/Games/game.iso`.
    Reading it over the network works but is slower.
+
+5. **The required package**. Keep `Lycoris Hearts.lycohearts` intact. When prompted, use **Open Mods Folder** and place the package there.
 
 ## Run the game
 
@@ -47,9 +49,9 @@ bash platform/apple/macos/run-macos.sh --game-path ~/Games/game.iso
 ```
 
 The first build takes a while. Everything the game prints is also saved to
-`~/Library/Logs/Lycoris Tales/run-<date_time>.log`, with a header naming the
+`~/Library/Logs/Lycoris Hearts/run-<date_time>.log`, with a header naming the
 Mac, its GPU and the commit. Settings and saves live in
-`~/Library/Application Support/Lycoris Tales/`.
+`~/Library/Application Support/Lycoris Hearts/`.
 
 Controllers go through Apple's GameController framework (Xbox, DualSense,
 DualShock 4, MFi), rumble included (each handle's motor on pads that have
@@ -73,10 +75,10 @@ the numbers change, in battle too. Holding fn shows the F-keys as usual.
 bash platform/apple/macos/bundle-macos.sh --install
 ```
 
-Builds `Lycoris Tales.app` with its icon into `~/lycoris-target/bundle/` and,
+Builds `Lycoris Hearts.app` with its icon into `~/lycoris-target/bundle/` and,
 with `--install`, copies it to `~/Applications` (open it from Finder,
 Launchpad or Spotlight). Started that way it shows no terminal: everything
-it prints goes to `~/Library/Logs/Lycoris Tales/lycoris-<date_time>.log`
+it prints goes to `~/Library/Logs/Lycoris Hearts/lycoris-<date_time>.log`
 (the newest 10 are kept), and an error that stops the game shows an alert
 naming that log. Run the script again after each update.
 
@@ -146,12 +148,12 @@ LYCORIS_FRAMEBUFFER_FETCH=0 bash platform/apple/macos/trace-macos.sh --game-path
 bash platform/apple/ios/build-ipa.sh
 ```
 
-Builds an unsigned `Lycoris Tales.ipa` into `~/lycoris-target/ipa/` (and the
+Builds an unsigned `Lycoris Hearts.ipa` into `~/lycoris-target/ipa/` (and the
 checkout's `artifacts/apple/`). The first run downloads the iOS standard
 library for Rust. Send the IPA to the device (AirDrop, or Files over iCloud
 Drive), open it in Feather, and sign and install it there with your
 certificate. Reinstalling an update keeps your games and saves, as long as
-the bundle ID (`com.lycoristales.LycorisTales`) stays the same.
+the bundle ID (`com.LycorisTales.LycorisHearts`) stays the same.
 
 ### Try it in the iOS Simulator (on the Mac)
 
@@ -178,7 +180,7 @@ the system file picker: choose the ISO from Files, iCloud Drive, a USB drive
 or a server you added in Files. iOS copies it into the app (a 4.3 GB ISO
 takes a while) and the game starts. Next time, tap its name in the list;
 **✕** then **Sure?** removes the app's copy. You can also drop ISOs into the
-app's folder from the Files app (On My iPhone › Lycoris Tales) or from Finder
+app's folder from the Files app (On My iPhone › Lycoris Hearts) or from Finder
 on a Mac (the device's Files tab); they join the list the next time it opens.
 Games are kept out of iCloud backups.
 
@@ -186,7 +188,7 @@ Games are kept out of iCloud backups.
 
 Settings › Game › Text Font › Smooth draws the dialogue with Tekton Pro. iOS
 apps cannot use fonts other apps install, so the game reads the font files
-you copy into its own storage: Files › On My iPhone › Lycoris Tales › Fonts
+you copy into its own storage: Files › On My iPhone › Lycoris Hearts › Fonts
 (or loose beside the games). Until a Tekton Pro file is there, Smooth is
 greyed out and says so. The game never ships the font.
 
@@ -201,7 +203,7 @@ follows the ring/silent switch.
 ### Logs and options
 
 Every run writes `lycoris-<date_time>.log` into the app's `logs` folder
-(Files › On My iPhone › Lycoris Tales › logs). Playtests go into its
+(Files › On My iPhone › Lycoris Hearts › logs). Playtests go into its
 `playtests` folder. An installed app has no command line, so options go into
 a text file `lycoris-args.txt` in that same top folder, one per line:
 
@@ -237,7 +239,7 @@ GPU passes: picture 3456x2160 x4; 38 frames in 2.0 s (18.7 fps); GPU ms per fram
 bash platform/apple/macos/test-macos.sh
 ```
 
-Writes `~/Library/Logs/Lycoris Tales/test-<date_time>.log`. To include the
+Writes `~/Library/Logs/Lycoris Hearts/test-<date_time>.log`. To include the
 tests that read the ISO, set `LYCORIS_GAME_PATH` (and `LYCORIS_USA_ISO`,
 `LYCORIS_JAPAN_ISO`) first, as on Windows.
 
@@ -245,7 +247,7 @@ tests that read the ISO, set `LYCORIS_GAME_PATH` (and `LYCORIS_USA_ISO`,
 
 Copy the newest logs (`run-…` from the scripts, `lycoris-…` from the app),
 and anything in
-`~/Library/Application Support/Lycoris Tales/diagnostics/` or `playtests/`,
+`~/Library/Application Support/Lycoris Hearts/diagnostics/` or `playtests/`,
 to `artifacts/apple/` in the Windows checkout. From the root of the mounted checkout, run
 
 ```sh
@@ -261,13 +263,13 @@ workflow**, pick the branch and tick the platforms to build. Nothing is ticked
 to begin with. Each platform ticked runs as its own job side by side (macOS
 and iOS share one) and leaves its download on the run's page for 7 days:
 
-- `lycoris-tales-windows-<run>`: `LycorisTales.exe`.
-- `lycoris-tales-linux-<run>`: `lycoris-tales-linux-x64.tar.gz`.
-- `lycoris-tales-macos-<run>`: `Lycoris Tales macOS.zip` holding the app,
+- `lycoris-hearts-windows-<run>`: `LycorisHearts.exe`.
+- `lycoris-hearts-linux-<run>`: `lycoris-hearts-linux-x64.tar.gz`.
+- `lycoris-hearts-macos-<run>`: `Lycoris Hearts macOS.zip` holding the app,
   ad-hoc signed like `bundle-macos.sh` makes it. A downloaded app is
   quarantined, so macOS refuses to open it; clear that once after unzipping:
-  `xattr -dr com.apple.quarantine "Lycoris Tales.app"`.
-- `lycoris-tales-ios-<run>`: `Lycoris Tales.ipa`, unsigned, for Feather as
+  `xattr -dr com.apple.quarantine "Lycoris Hearts.app"`.
+- `lycoris-hearts-ios-<run>`: `Lycoris Hearts.ipa`, unsigned, for Feather as
   usual.
 
 **Build** and **Release** default to the standard Cargo `release` profile.

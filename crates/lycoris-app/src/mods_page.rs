@@ -1,8 +1,8 @@
 //! Settings → Mods: the list the page shows and its Open Mods Folder button.
 //!
 //! The page lists the mods in the folder now (found again when it opens and
-//! every few seconds while it is up, so mods added meanwhile show). A mod is
-//! on only when the on-list names it, so a new mod starts off. Switches made
+//! every few seconds while it is up, so mods added meanwhile show). Lycoris Hearts
+//! is always on. New optional mods start switched off. Switches made
 //! on the page are pending until the player leaves it: with a game loaded
 //! Settings asks to restart the game (Yes writes them and restarts, No drops
 //! them); with none they are written as the page closes. The wording is in
@@ -18,6 +18,28 @@ use std::{
     sync::{Arc, PoisonError, RwLock},
     time::{Duration, Instant},
 };
+
+pub(crate) const REQUIRED_ID: &str = "finalmix-combo";
+
+/// Allow renamed Lycoris Hearts packages while keeping ordinary ZIPs optional.
+fn required_zip(found: &FoundMod) -> bool {
+    discover::is_hearts_archive(&found.path)
+        && matches!(
+            &found.package,
+            Ok(lycoris_mods::package::ModPackage::Zip(_))
+        )
+        && found.manifest.as_ref().is_ok_and(|manifest| {
+            manifest.id == REQUIRED_ID && manifest.features.iter().any(|f| f == "kh2-combo")
+        })
+}
+
+/// Use the same candidates for the UI and the disc layer. Ignore obsolete
+/// copies of the dependency so a leftover ZIP cannot shadow its replacement.
+pub(crate) fn game_packages(dir: &Path) -> Vec<FoundMod> {
+    let mut found = discover::discover(dir);
+    found.retain(|entry| session::mod_key(entry) != REQUIRED_ID || required_zip(entry));
+    found
+}
 
 /// One mod in the folder, as the page lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +66,7 @@ pub struct ModRow {
 pub struct ModsView {
     /// The mods folder; `None` when the platform gives no documents folder.
     pub dir: Option<PathBuf>,
+    pub(crate) has_required_zip: bool,
     /// The mods in the folder now, by name.
     pub mods: Vec<ModRow>,
 }
@@ -56,6 +79,7 @@ pub fn build(
     enabled: &BTreeSet<String>,
     report: Option<&ModsReport>,
 ) -> ModsView {
+    let has_required_zip = found.iter().any(required_zip);
     let mut mods: Vec<ModRow> = found
         .into_iter()
         .map(|found| {
@@ -73,7 +97,7 @@ pub fn build(
                 ),
                 Err(error) => (found.file_name.clone(), None, Some(error.clone())),
             };
-            let on = enabled.contains(&key);
+            let on = key == REQUIRED_ID || enabled.contains(&key);
             // The same mod in the same file; else the same mod renamed.
             let entry = report.and_then(|report| {
                 report
@@ -102,10 +126,71 @@ pub fn build(
         .collect();
     // Listed by name; the mods still apply in file-name order.
     mods.sort_by(|a, b| {
-        discover::compare_names(&a.name, &b.name)
+        (b.key == REQUIRED_ID)
+            .cmp(&(a.key == REQUIRED_ID))
+            .then_with(|| discover::compare_names(&a.name, &b.name))
             .then_with(|| discover::compare_names(&a.file_name, &b.file_name))
     });
-    ModsView { dir, mods }
+    ModsView {
+        dir,
+        mods,
+        has_required_zip,
+    }
+}
+
+/// Watch directory entries rather than reopening every archive each frame.
+/// A partial copy is retried when its length or write time changes.
+pub(crate) struct InstallWait {
+    next: Instant,
+    failed: bool,
+    files: Vec<(PathBuf, u64, Option<std::time::SystemTime>)>,
+}
+
+impl InstallWait {
+    pub(crate) fn new(failed: bool) -> Self {
+        let mut wait = Self {
+            next: Instant::now(),
+            failed,
+            files: Vec::new(),
+        };
+        if let Some(dir) = crate::mods_state::mods_dir() {
+            wait.changed(&dir);
+        }
+        wait
+    }
+
+    pub(crate) fn ready(&mut self, dir: &Path) -> bool {
+        if self.changed(dir) {
+            self.failed = false;
+            return refresh().has_required_zip;
+        }
+        // The page also refreshes periodically. A writer can release a lock
+        // without changing the ZIP's timestamp or length.
+        !self.failed && view().has_required_zip
+    }
+
+    fn changed(&mut self, dir: &Path) -> bool {
+        let now = Instant::now();
+        if now < self.next {
+            return false;
+        }
+        self.next = now + Duration::from_millis(350);
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let meta = entry.metadata().ok()?;
+                Some((entry.path(), meta.len(), meta.modified().ok()))
+            })
+            .collect();
+        files.sort();
+        if files == self.files {
+            return false;
+        }
+        self.files = files;
+        true
+    }
 }
 
 struct Cached {
@@ -133,7 +218,7 @@ fn pending() -> Option<BTreeSet<String>> {
 /// Look at the mods folder again (the page opening, or a switch changed).
 pub fn refresh() -> Arc<ModsView> {
     let dir = crate::mods_state::mods_dir();
-    let found = dir.as_deref().map(discover::discover).unwrap_or_default();
+    let found = dir.as_deref().map(game_packages).unwrap_or_default();
     let enabled = pending().unwrap_or_else(saved);
     let report = crate::mods_state::report();
     let view = Arc::new(build(dir, found, &enabled, report.as_deref()));
@@ -178,6 +263,9 @@ fn switched(mut list: BTreeSet<String>, key: &str) -> BTreeSet<String> {
 /// the switch is pending until [`apply_pending`] or [`discard_pending`].
 /// Switching it back leaves nothing pending.
 pub fn switch(key: &str) {
+    if key == REQUIRED_ID {
+        return;
+    }
     let saved = saved();
     {
         let mut pending = PENDING.write().unwrap_or_else(PoisonError::into_inner);
@@ -363,6 +451,23 @@ mod tests {
 
         let no_load = build(None, vec![found("c", Some("c"), None)], &enabled, None);
         assert_eq!(no_load.mods[0].not_applied, None);
+    }
+
+    #[test]
+    fn required_mod_is_pinned_and_on_even_without_preferences() {
+        let view = build(
+            None,
+            vec![
+                found("aaa.zip", Some("aaa"), None),
+                found("renamed.lycohearts", Some(REQUIRED_ID), None),
+            ],
+            &BTreeSet::new(),
+            None,
+        );
+        assert_eq!(view.mods[0].key, REQUIRED_ID);
+        assert!(view.mods[0].enabled);
+        assert!(!view.mods[1].enabled);
+        assert!(!view.has_required_zip, "an ID alone is not a valid ZIP");
     }
 
     /// Switching twice is no switch.

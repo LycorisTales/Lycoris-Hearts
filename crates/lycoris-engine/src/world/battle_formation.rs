@@ -888,13 +888,47 @@ impl World {
             .formations
             .manager(leader.identity.actor)
             .is_none_or(FormationManager::can_finish);
+        let flags = self.battle_formation_flags(id, leader.identity.actor)?;
+        Ok(eligible_members(id, leader, &actors, &flags, allowed)?.is_some())
+    }
+
+    /// The flags a link reads its members' places from. With a Keyblade, a
+    /// link with any member left unplaced uses the starting layout: each
+    /// party member at its own party place.
+    fn battle_formation_flags(
+        &self,
+        id: i32,
+        leader: ActorId,
+    ) -> io::Result<std::borrow::Cow<'_, crate::flags::EventFlags>> {
         let flags = &self
             .session_seed
             .as_ref()
             .ok_or_else(|| invalid("formation config flags absent"))?
             .state
             .flags;
-        Ok(eligible_members(id, leader, &actors, flags, allowed)?.is_some())
+        let Some(row) = usize::try_from(id - 1)
+            .ok()
+            .and_then(|at| SLOT_FLAGS.get(at))
+        else {
+            return Ok(std::borrow::Cow::Borrowed(flags));
+        };
+        if !self.kh2_combo_owner(leader) {
+            return Ok(std::borrow::Cow::Borrowed(flags));
+        }
+        let mut unplaced = false;
+        for index in 0..row.len() as i16 {
+            unplaced |= formation_slot(id, index, flags)?.is_none();
+        }
+        if !unplaced {
+            return Ok(std::borrow::Cow::Borrowed(flags));
+        }
+        let mut flags = flags.clone();
+        for (place, &first) in row.iter().enumerate() {
+            for bit in 0..3 {
+                flags.set(first + bit, place & (1 << bit) != 0);
+            }
+        }
+        Ok(std::borrow::Cow::Owned(flags))
     }
     pub(super) fn battle_start_formation(
         &mut self,
@@ -941,13 +975,8 @@ impl World {
             return Ok(true);
         }
         let actors = self.battle_formation_actors()?;
-        let flags = &self
-            .session_seed
-            .as_ref()
-            .ok_or_else(|| invalid("formation config owner absent"))?
-            .state
-            .flags;
-        let output = self.battle.formations.start(id, leader, &actors, flags)?;
+        let flags = self.battle_formation_flags(id, leader)?.into_owned();
+        let output = self.battle.formations.start(id, leader, &actors, &flags)?;
         let accepted = output.accepted;
         self.battle_apply_formation_output_runtime(assets, output, runtime)?;
         Ok(accepted)

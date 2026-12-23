@@ -37,6 +37,8 @@ fn shows_line(point: CampCursorPoint) -> bool {
             | CampCursorPoint::ItemsRow(_)
             | CampCursorPoint::ItemsAction(_)
             | CampCursorPoint::TopSaveLoad(_)
+            | CampCursorPoint::AbilityRow(_)
+            | CampCursorPoint::ShortcutRow(_)
             | CampCursorPoint::ItemsAsk(_)
             // The character and party status windows hide the line on Use's
             // target cards.

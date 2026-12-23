@@ -163,6 +163,16 @@ pub enum DebugMenuCommand {
     /// Give this item as an item event does (window 24, its icon and
     /// "Obtained", the player held throughout), in the overworld only.
     AddItem(u32),
+    /// Mod feature `kh2-combo`: Add Item for the `n`th Keyblade row.
+    AddKeyblade(u32),
+    /// Mod feature `kh2-combo`: sets (true) or clears every story beat's
+    /// grant record, so everything is owned or nothing is.
+    Kh2GrantRecords(bool),
+    /// Mod feature `kh2-combo`: flips the Strong from Start marker.
+    Kh2ToggleStrong,
+    /// Mod feature `kh2-combo`: Jack's EXP total to the cap, his level kept,
+    /// so the next battle's results level him to 99 one level at a time.
+    Kh2MaxExperience,
 }
 
 /// Add Item's event: window 24 driven step by step as the disc's item

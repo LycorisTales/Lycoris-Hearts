@@ -132,6 +132,11 @@ impl World {
             // status is not the HP view this panel is allowed to restore.
             return Ok(());
         }
+        // Mod feature `kh2-combo`: the level-up's recovery fills Jack's MP
+        // with his HP.
+        if character == crate::combat::kh2_ether::JACK {
+            self.kh2_mp_refill();
+        }
         let live = self
             .battle
             .character(actor)

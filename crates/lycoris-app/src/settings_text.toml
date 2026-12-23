@@ -351,7 +351,7 @@ smooth = "Enhanced"
 smooth_help = "Higher quality text."
 unavailable_help = "Only available on the English version."
 missing_help = "Tekton Pro Bold is required to be installed for this feature."
-missing_ios_help = "Copy the Tekton Pro font files into the Fonts folder of Lycoris Tales in the Files app."
+missing_ios_help = "Copy the Tekton Pro font files into the Fonts folder of Lycoris Hearts in the Files app."
 
 # The place line of each save in the save and load lists.
 [save_place_names]
@@ -375,13 +375,16 @@ no_port_help = "No free port; other copies of the game may be using them."
 title = "Mods"
 folder = "Open Mods Folder"
 folder_ios = "Mods Folder"
-folder_ios_help = "Files app > Lycoris Tales > mods"
+folder_ios_help = "Files app > Lycoris Hearts > mods"
 no_folder_help = "The mods folder is unavailable."
 on = "On"
 off = "Off"
 unreadable = "Cannot be read: {error}"
 not_applied = "Not applied: {reason}"
 none = "No Mods Found"
+required = "Place Lycoris Hearts.lycohearts in the mods folder. Do not extract it. The game will start automatically."
+required_failed = "Lycoris Hearts could not load. Check that the package matches your game version and remove duplicate copies."
+required_on = "Required by Lycoris Hearts."
 
 # ---------------------------------------------------------------- Prompts
 

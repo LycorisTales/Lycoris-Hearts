@@ -216,11 +216,14 @@ impl ConversationHost for ConversationBridge<'_> {
             .interpreter
             .as_deref_mut()
             .map(|interpreter| &mut interpreter.random);
-        let clone = self.world.attach_bustup_clone(identity, 0, flags, random);
+        let slot = self.world.kh2_bustup_slot(0);
+        let clone = self
+            .world
+            .attach_bustup_clone(identity, slot, flags, random);
         if self.world.messages.bustup.disp(
             self.world.tick,
             identity,
-            0,
+            slot,
             1,
             flags,
             fade,

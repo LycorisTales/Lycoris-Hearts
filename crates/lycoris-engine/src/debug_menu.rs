@@ -38,6 +38,19 @@ pub enum DebugMenuItem {
     /// Not in the game's menu: gives an item through the item-get message, as a
     /// field pickup does.
     AddItem,
+    /// Not in the game's menu: Add Item for a Keyblade, by its number among
+    /// the Keyblade rows (mod feature `kh2-combo`).
+    AddKeyblade,
+    /// Not in the game's menu (mod feature `kh2-combo`): sets every story
+    /// beat's grant record.
+    Kh2SetRecords,
+    /// Clears every story beat's grant record.
+    Kh2ClearRecords,
+    /// Turns the Strong from Start marker on or off.
+    Kh2ToggleStrong,
+    /// Sets Jack's EXP total to the cap with his level kept, so the next
+    /// battle's results level him to 99.
+    Kh2MaxExperience,
 }
 impl DebugMenuItem {
     pub const fn label(self) -> &'static str {
@@ -65,6 +78,11 @@ impl DebugMenuItem {
             Self::EventFlags => "イベントフラグチェック",
             Self::EventValues => "イベントへんすうチェック",
             Self::AddItem => "Add Item",
+            Self::AddKeyblade => "Add Keyblade",
+            Self::Kh2SetRecords => "Set All Grant Records",
+            Self::Kh2ClearRecords => "Clear Grant Records",
+            Self::Kh2ToggleStrong => "Toggle Strong from Start",
+            Self::Kh2MaxExperience => "Max Jack EXP (Keep Level)",
         }
     }
     /// The menu's Shift-JIS label pairs (records 95 and 96).
@@ -84,8 +102,10 @@ impl DebugMenuItem {
     const fn number(self) -> Option<(i32, i32, u8)> {
         match self {
             Self::ChangeMap | Self::LoadScript | Self::ExecuteScript => Some((0, 999, 3)),
-            // The item parameter table stays under 1024 records.
-            Self::AddItem => Some((1, 1023, 4)),
+            // The item parameter table stays under 1024 records; 2000-4999
+            // are the KH2 grants' show-only card numbers.
+            Self::AddItem => Some((1, 4999, 4)),
+            Self::AddKeyblade => Some((1, 48, 2)),
             Self::Day => Some((0, 364, 3)),
             Self::Hour => Some((0, 23, 2)),
             Self::Minute | Self::Second => Some((0, 59, 2)),
@@ -134,7 +154,12 @@ pub const DEBUG_MENU_PAGES: [&[DebugMenuItem]; 2] = [
         DebugMenuItem::FriendList,
         DebugMenuItem::EventFlags,
         DebugMenuItem::EventValues,
+        DebugMenuItem::Kh2SetRecords,
+        DebugMenuItem::Kh2ClearRecords,
+        DebugMenuItem::Kh2ToggleStrong,
+        DebugMenuItem::Kh2MaxExperience,
         DebugMenuItem::AddItem,
+        DebugMenuItem::AddKeyblade,
     ],
 ];
 
@@ -190,6 +215,9 @@ pub struct DebugMenuState {
     /// with the menu's opening id.
     #[serde(default = "opening_item_number")]
     item_number: i32,
+    /// Add Keyblade's last number.
+    #[serde(default = "opening_item_number")]
+    keyblade_number: i32,
     number: i32,
     clock_numbers: [i32; 4],
     stand: u8,
@@ -217,6 +245,7 @@ impl Default for DebugMenuState {
             script_file: 0,
             script_number: 0,
             item_number: opening_item_number(),
+            keyblade_number: opening_item_number(),
             number: 0,
             clock_numbers: [0; 4],
             stand: 0,
@@ -280,6 +309,7 @@ impl DebugMenuState {
             self.script_file as u32,
             self.script_number as u32,
             self.item_number as u32,
+            self.keyblade_number as u32,
             self.number as u32,
             self.stand.into(),
             self.repeat.held.into(),
@@ -312,6 +342,7 @@ impl DebugMenuState {
             DebugMenuItem::LoadScript => self.script_file,
             DebugMenuItem::ExecuteScript => self.script_number,
             DebugMenuItem::AddItem => self.item_number,
+            DebugMenuItem::AddKeyblade => self.keyblade_number,
             DebugMenuItem::Day => self.clock_numbers[0],
             DebugMenuItem::Hour => self.clock_numbers[1],
             DebugMenuItem::Minute => self.clock_numbers[2],
@@ -328,6 +359,7 @@ impl DebugMenuState {
             DebugMenuItem::LoadScript => self.script_file = self.number,
             DebugMenuItem::ExecuteScript => self.script_number = self.number,
             DebugMenuItem::AddItem => self.item_number = self.number,
+            DebugMenuItem::AddKeyblade => self.keyblade_number = self.number,
             _ => {}
         }
     }
@@ -453,6 +485,9 @@ impl DebugMenuState {
                             DebugMenuItem::AddItem => {
                                 DebugMenuCommand::AddItem(self.item_number as u32)
                             }
+                            DebugMenuItem::AddKeyblade => {
+                                DebugMenuCommand::AddKeyblade(self.keyblade_number as u32)
+                            }
                             _ => unreachable!(),
                         }
                     };
@@ -463,6 +498,7 @@ impl DebugMenuState {
                         DebugMenuItem::ChangeMap
                             | DebugMenuItem::ExecuteScript
                             | DebugMenuItem::AddItem
+                            | DebugMenuItem::AddKeyblade
                     ) {
                         Mode::Closed
                     } else {
@@ -487,6 +523,12 @@ impl DebugMenuState {
                     DebugMenuItem::StartNewDay => Some(DebugMenuCommand::StartNewDay),
                     DebugMenuItem::StopTime => Some(DebugMenuCommand::SetTimeRunning(false)),
                     DebugMenuItem::ShowAllFriends => Some(DebugMenuCommand::ToggleShowAllFriends),
+                    DebugMenuItem::Kh2SetRecords => Some(DebugMenuCommand::Kh2GrantRecords(true)),
+                    DebugMenuItem::Kh2ClearRecords => {
+                        Some(DebugMenuCommand::Kh2GrantRecords(false))
+                    }
+                    DebugMenuItem::Kh2ToggleStrong => Some(DebugMenuCommand::Kh2ToggleStrong),
+                    DebugMenuItem::Kh2MaxExperience => Some(DebugMenuCommand::Kh2MaxExperience),
                     _ => None,
                 };
                 if let Some(command) = command {

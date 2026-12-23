@@ -144,10 +144,7 @@ pub fn replace_inventory_item(
 mod tests {
     use super::*;
     fn inventory() -> PersonalInventory {
-        PersonalInventory {
-            first: [ItemInfo([0; 4]); 10],
-            second: [ItemInfo([0; 4]); 100],
-        }
+        PersonalInventory::default()
     }
     fn table() -> Vec<u8> {
         let mut bytes = vec![0; 4 * 28];

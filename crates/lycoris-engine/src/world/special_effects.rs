@@ -301,6 +301,11 @@ impl World {
             },
             "D5 effect writer",
         )?;
+        // Mod feature `kh2-combo`: a script effect that heals Jack brings his
+        // MP back with his HP.
+        let jack_before = (!abort && target.0 == crate::combat::kh2_ether::JACK)
+            .then(|| self.kh2_jack_life().map(|(hp, _)| hp))
+            .flatten();
         let mut staged = self.clone();
         if let Some(seed) = staged.session_seed.as_mut() {
             seed.state.config.set_world_clock(staged.map.world_clock);
@@ -346,6 +351,9 @@ impl World {
             }
         }
         *self = staged;
+        if let Some(before) = jack_before {
+            self.kh2_mp_follow_hp(before);
+        }
         self.executed();
         Ok(true)
     }

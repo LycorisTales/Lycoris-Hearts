@@ -72,6 +72,24 @@ pub struct PackingFiles {
     next_generation: u64,
 }
 
+/// Mod feature `kh2-combo`: the character whose field and battle motion sets
+/// the mod extends, so they come from its character file and never from a
+/// packing file's unmodified copy (`u32::MAX`: none). Set when the mods load,
+/// before any session builds its world.
+static UNPACKED_MOTIONS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+
+/// Sets the character whose motion sets skip packing files.
+pub fn set_unpacked_motions(character: Option<u16>) {
+    UNPACKED_MOTIONS.store(
+        character.map_or(u32::MAX, u32::from),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+pub(crate) fn unpacked_motions() -> Option<u16> {
+    u16::try_from(UNPACKED_MOTIONS.load(std::sync::atomic::Ordering::Relaxed)).ok()
+}
+
 impl Default for PackingFiles {
     fn default() -> Self {
         Self {
@@ -322,6 +340,9 @@ impl PackingFiles {
         category: u8,
         variant: u8,
     ) -> io::Result<Option<Arc<[u8]>>> {
+        if unpacked_motions() == Some(character) && matches!(category & 15, 1 | 3) {
+            return Ok(None);
+        }
         let alias =
             (u32::from(category & 15) << 28) | (u32::from(variant) << 16) | u32::from(character);
         for row in &self.rows {

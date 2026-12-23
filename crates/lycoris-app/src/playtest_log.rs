@@ -46,7 +46,7 @@ const STATE_BUDGET: u64 = 512 * 1024 * 1024;
 const EXECUTABLE_BUDGET: u64 = 256 * 1024 * 1024;
 /// The game binary's name inside `builds/<hash>/`.
 const ARCHIVED_EXECUTABLE: &str = if cfg!(windows) {
-    "LycorisTales.exe"
+    "LycorisHearts.exe"
 } else {
     "LycorisTales"
 };

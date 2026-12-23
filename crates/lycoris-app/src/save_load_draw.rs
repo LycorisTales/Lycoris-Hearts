@@ -724,6 +724,7 @@ fn location_place(
         offset,
         laid,
         None,
+        false,
         PLACE_BANK,
         sequence,
         diagnostics,

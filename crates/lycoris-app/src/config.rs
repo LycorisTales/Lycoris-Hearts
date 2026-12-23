@@ -23,8 +23,8 @@ const MAX_PATH_CHARS: usize = 4096;
 const FILE_NAME: &str = "recent-sources.txt";
 const SETTINGS_FILE_NAME: &str = "settings.txt";
 
-/// `%APPDATA%\Lycoris Tales` on Windows, `~/Library/Application Support/
-/// Lycoris Tales` on macOS and iOS (where `HOME` is the app's container), or
+/// `%APPDATA%\Lycoris Hearts` on Windows, `~/Library/Application Support/
+/// Lycoris Hearts` on macOS and iOS (where `HOME` is the app's container), or
 /// the XDG/HOME equivalent elsewhere.
 ///
 /// Returns `None` when no environment variable names a config location; the
@@ -36,18 +36,18 @@ pub fn config_dir() -> Option<PathBuf> {
             PathBuf::from(home)
                 .join("Library")
                 .join("Application Support")
-                .join("Lycoris Tales"),
+                .join("Lycoris Hearts"),
         );
     }
     for key in ["APPDATA", "XDG_CONFIG_HOME"] {
         if let Some(value) = std::env::var_os(key)
             && !value.is_empty()
         {
-            return Some(PathBuf::from(value).join("Lycoris Tales"));
+            return Some(PathBuf::from(value).join("Lycoris Hearts"));
         }
     }
     let home = std::env::var_os("HOME").filter(|value| !value.is_empty())?;
-    Some(PathBuf::from(home).join(".config").join("Lycoris Tales"))
+    Some(PathBuf::from(home).join(".config").join("Lycoris Hearts"))
 }
 
 /// Where files the player handles themselves go (playtests, states): on iOS

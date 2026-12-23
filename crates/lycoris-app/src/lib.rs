@@ -58,6 +58,10 @@ pub mod host_aa_pass;
 pub mod hud;
 pub mod inspection_camera;
 pub mod item_window_draw;
+pub mod kh2_menu_draw;
+pub mod kh2_mp_gauge_draw;
+pub mod kh2_scan_draw;
+pub mod kh2_text;
 pub mod lens_flare_pass;
 pub mod light_flare_pass;
 pub mod link_camp_draw;
@@ -136,8 +140,8 @@ pub mod wave_filter_pass;
 
 use std::process::ExitCode;
 
-pub(crate) const TITLE: &str = "Lycoris Tales";
-pub(crate) const JAPANESE_TITLE: &str = "リコリス・テイルズ";
+pub(crate) const TITLE: &str = "Lycoris Hearts";
+pub(crate) const JAPANESE_TITLE: &str = "リコリス・ハーツ";
 pub(crate) const VERSION_LABEL: &str = env!("LYCORIS_VERSION_LABEL");
 pub(crate) static JAPANESE_VERSION_LABEL: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| VERSION_LABEL.replacen(TITLE, JAPANESE_TITLE, 1));
@@ -169,7 +173,7 @@ pub fn run_game() -> ExitCode {
     lycoris_platform::console::init(VERSION_LABEL);
     let code = std::panic::catch_unwind(game::run).unwrap_or_else(|_| {
         lycoris_platform::console::report_fatal(
-            "Lycoris Tales stopped because of an internal error.",
+            "Lycoris Hearts stopped because of an internal error.",
         );
         ExitCode::from(101)
     });

@@ -110,6 +110,28 @@ pub(crate) fn draw(
             display,
             &mut sequence,
         )?;
+        if let Some(gauge) = &hud.kh2_mp {
+            // A gauge that cannot draw is left out; the HUD still draws.
+            if let Err(error) = crate::kh2_mp_gauge_draw::draw(
+                items,
+                images,
+                frame,
+                hud,
+                gauge,
+                display,
+                &mut sequence,
+            ) {
+                static REPORTED: std::sync::Once = std::sync::Once::new();
+                REPORTED.call_once(|| eprintln!("MP gauge left out: {error}"));
+            }
+        }
+        if let Some(quads) = &hud.kh2_scan
+            && let Err(error) =
+                crate::kh2_scan_draw::draw(items, images, frame, quads, display, &mut sequence)
+        {
+            static REPORTED: std::sync::Once = std::sync::Once::new();
+            REPORTED.call_once(|| eprintln!("Scan gauge left out: {error}"));
+        }
     }
     if let Some(fence) = &frame.fence {
         // The fence helper's page is seeded with zero (system art).
@@ -120,6 +142,23 @@ pub(crate) fn draw(
         // reverses the helpers' submission order and paints the border over text.
         for item in &mut items[start..] {
             item.helper_priority = Some(overlay::PRIM_DEPTH_BASE - 0x00f0_1001);
+        }
+        // A bust-up on the right (placed there while the command menu
+        // showed) has its fence mirrored across the screen to frame it.
+        if frame.fence_right {
+            for item in &mut items[start..] {
+                if item.space != overlay::Space::Plane {
+                    continue;
+                }
+                item.rect[0] = -(item.rect[0] + item.rect[2]);
+                if let overlay::OverlayKind::ScriptSprite { points, .. } = &mut item.kind {
+                    for point in points {
+                        point[0] = (-f64::from_bits(point[0])).to_bits();
+                    }
+                } else if let Some(texture) = item.texture.as_mut() {
+                    texture.uv.swap(0, 2);
+                }
+            }
         }
     }
     for primitive in &frame.primitives {

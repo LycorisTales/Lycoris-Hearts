@@ -107,6 +107,13 @@ pub fn apply(
     let hero = state.people.get_mut(1).unwrap().prefix_mut();
     hero[0x5a] = count;
     hero[0x59] = level;
+    // Mod feature `kh2-combo`: the run-type marker. 800/2 has run by now and
+    // cannot tell a New Game from this run; the marker gives Jack Critical's
+    // kit and AP (docs/story-integration/11, sections 3.2 and 5.4). No
+    // retail script reads or writes it.
+    state
+        .flags
+        .set(crate::combat::kh2_progress::STRONG_FROM_START, true);
     state.update_script_domains(&state.flags.clone(), state.global_values);
     Ok(state)
 }

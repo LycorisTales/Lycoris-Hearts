@@ -738,7 +738,9 @@ impl LandscapeCache {
 }
 
 /// Bytes a single decoded member may reach. A member needing more is a finding.
-const DECODE_LIMIT: usize = 16 * 1024 * 1024;
+/// Mods add motions to a character's sets, which grows its file and its
+/// animation containers well past the disc's own sizes.
+const DECODE_LIMIT: usize = 64 * 1024 * 1024;
 
 const CAMERA_NAME_BYTES: usize = 16;
 

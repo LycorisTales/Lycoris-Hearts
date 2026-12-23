@@ -27,8 +27,8 @@ pub struct Replacement {
     pub incoming_releasable: [bool; 5],
     pub incoming_len: u8,
     pub incoming_cursor: u8,
-    #[serde_as(as = "[_; 100]")]
-    pub owned: [OwnedRow; 100],
+    #[serde_as(as = "[_; crate::inventory::TOTAL_CAPACITY]")]
+    pub owned: [OwnedRow; crate::inventory::TOTAL_CAPACITY],
     pub owned_len: u8,
     pub owned_cursor: u8,
     pub owned_first: u8,
@@ -112,7 +112,7 @@ impl Replacement {
             incoming_releasable: [false; 5],
             incoming_len: incoming.len().min(5) as u8,
             incoming_cursor: 0,
-            owned: [OwnedRow::default(); 100],
+            owned: [OwnedRow::default(); crate::inventory::TOTAL_CAPACITY],
             owned_len: 0,
             owned_cursor: 0,
             owned_first: 0,

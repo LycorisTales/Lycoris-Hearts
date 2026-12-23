@@ -18,6 +18,8 @@ fn item(base: usize, count: usize) -> SceneItem {
             textured: false,
             destination_alpha: false,
             hardware_alpha: false,
+            depth_always: false,
+            alpha_masked: false,
         },
         material: 0,
         tex1_1: Ok(None),

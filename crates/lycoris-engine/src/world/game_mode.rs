@@ -1332,6 +1332,12 @@ pub struct StatusPersonalChild {
     pub volty: Option<PersonalVolty>,
     /// Nested attack editing (Cross on a Tec row, current hero only).
     pub tec: Option<PersonalTec>,
+    /// Mod feature `kh2-combo`: the Abilities screen, opened from point 13.
+    #[serde(default)]
+    pub abilities: Option<super::camp_abilities::CampAbilities>,
+    /// Mod feature `kh2-combo`: the Customize screen, opened from point 12.
+    #[serde(default)]
+    pub customize: Option<super::camp_customize::CampCustomize>,
     pub equipment: Option<super::camp_equipment::PersonalEquipment>,
     pub list: Option<super::camp_status_lists::PersonalList>,
 
@@ -1450,6 +1456,9 @@ pub enum PersonalSection {
     Tec,
     Commands,
     Volty,
+    /// Mod feature `kh2-combo`: every section makes way for the Abilities
+    /// or Customize screen.
+    Abilities,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1582,7 +1591,11 @@ impl StatusPersonalChild {
     }
 
     pub fn open_tec(&mut self, edit: super::camp_personal::TecEdit) -> bool {
-        if self.tec.is_some() || self.volty.is_some() {
+        if self.tec.is_some()
+            || self.volty.is_some()
+            || self.abilities.is_some()
+            || self.customize.is_some()
+        {
             return false;
         }
         self.tec = Some(PersonalTec {
@@ -1622,8 +1635,85 @@ impl StatusPersonalChild {
         }
     }
 
+    /// Point 13 with a Keyblade: the sections leave as for the attack list
+    /// and the Abilities screen enters, editing `current` within what Jack
+    /// owns (`owned`).
+    pub fn open_abilities(
+        &mut self,
+        current: &crate::combat::kh2_abilities::Abilities,
+        owned: &crate::combat::kh2_progress::Owned,
+    ) -> bool {
+        if self.abilities.is_some()
+            || self.volty.is_some()
+            || self.tec.is_some()
+            || self.customize.is_some()
+        {
+            return false;
+        }
+        self.abilities = Some(super::camp_abilities::CampAbilities::new(
+            current,
+            &owned.abilities,
+            owned.ap,
+        ));
+        self.switch_target = Some(PersonalSection::Abilities);
+        self.sections_exit_bits = Some(0.0f32.to_bits());
+        self.sections_rebuild_bits = None;
+        true
+    }
+
+    /// Cancel on the Abilities screen: it plays its exit and the sections
+    /// come back as after the attack list.
+    pub fn close_abilities(&mut self) -> bool {
+        let Some(screen) = self.abilities.as_mut() else {
+            return false;
+        };
+        if !screen.begin_exit() {
+            return false;
+        }
+        if self.rebuild_countdown < 0 {
+            self.rebuild_countdown = 2;
+        }
+        true
+    }
+
+    /// Point 12 with a Keyblade: the sections leave as for the Abilities
+    /// screen and the Customize screen enters, editing `current`.
+    pub fn open_customize(&mut self, current: &crate::combat::kh2_shortcuts::Shortcuts) -> bool {
+        if self.customize.is_some()
+            || self.abilities.is_some()
+            || self.volty.is_some()
+            || self.tec.is_some()
+        {
+            return false;
+        }
+        self.customize = Some(super::camp_customize::CampCustomize::new(current));
+        self.switch_target = Some(PersonalSection::Abilities);
+        self.sections_exit_bits = Some(0.0f32.to_bits());
+        self.sections_rebuild_bits = None;
+        true
+    }
+
+    /// Cancel on the Customize screen: it plays its exit and the sections
+    /// come back.
+    pub fn close_customize(&mut self) -> bool {
+        let Some(screen) = self.customize.as_mut() else {
+            return false;
+        };
+        if !screen.begin_exit() {
+            return false;
+        }
+        if self.rebuild_countdown < 0 {
+            self.rebuild_countdown = 2;
+        }
+        true
+    }
+
     pub fn open_volty(&mut self) -> bool {
-        if self.volty.is_some() || self.tec.is_some() {
+        if self.volty.is_some()
+            || self.tec.is_some()
+            || self.abilities.is_some()
+            || self.customize.is_some()
+        {
             return false;
         }
         self.switch_target = Some(PersonalSection::Volty);
@@ -1780,6 +1870,10 @@ pub enum CampCursorPoint {
     LinkRank(u8),
     /// The Save/Load choice (mod feature `camp-save`): 1 Save, 2 Load.
     TopSaveLoad(u8),
+    /// A shown row of the Abilities screen (mod feature `kh2-combo`).
+    AbilityRow(u8),
+    /// A slot row of the Customize screen (mod feature `kh2-combo`).
+    ShortcutRow(u8),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1829,6 +1923,8 @@ fn cursor_point_word(point: CampCursorPoint) -> u32 {
         CampCursorPoint::ItemsUseAll => (17, 0),
         CampCursorPoint::ItemsUseAsk(value) => (18, value),
         CampCursorPoint::TopSaveLoad(value) => (19, value),
+        CampCursorPoint::AbilityRow(value) => (20, value),
+        CampCursorPoint::ShortcutRow(value) => (21, value),
     };
     (kind << 8) | u32::from(value)
 }
@@ -2984,6 +3080,8 @@ impl CampMenu {
             face_change: None,
             volty: None,
             tec: None,
+            abilities: None,
+            customize: None,
             equipment: None,
             list: None,
             switch_target: None,
@@ -3407,6 +3505,8 @@ impl CampMenu {
                         && personal.equipment.is_none()
                         && personal.list.is_none()
                         && personal.volty.is_none()
+                        && personal.abilities.is_none()
+                        && personal.customize.is_none()
                 })
                 .and_then(|facts| {
                     super::camp_personal_info::PersonalInfoMessage::from_focus(
@@ -3455,6 +3555,24 @@ impl CampMenu {
                     .is_some_and(|clock| clock >= PERSONAL_ANIM_FRAMES)
                 {
                     personal.equipment = None;
+                }
+            }
+            if let Some(screen) = personal.abilities.as_mut() {
+                screen.tick(delta);
+                if screen
+                    .exit_clock()
+                    .is_some_and(|exit| exit >= PERSONAL_ANIM_FRAMES)
+                {
+                    personal.abilities = None;
+                }
+            }
+            if let Some(screen) = personal.customize.as_mut() {
+                screen.tick(delta);
+                if screen
+                    .exit_clock()
+                    .is_some_and(|exit| exit >= PERSONAL_ANIM_FRAMES)
+                {
+                    personal.customize = None;
                 }
             }
             if let Some(volty) = personal.volty.as_mut() {
@@ -3619,6 +3737,14 @@ impl CampMenu {
                 }
                 None => fold(0),
             }
+            if let Some(screen) = personal.abilities {
+                fold(0x4B41_4249);
+                screen.fold_digest(fold);
+            }
+            if let Some(screen) = personal.customize {
+                fold(0x4B43_5553);
+                screen.fold_digest(fold);
+            }
             fold(personal.sections_exit_bits.unwrap_or(u32::MAX));
             let section = |section: Option<PersonalSection>| match section {
                 None => 0,
@@ -3627,6 +3753,7 @@ impl CampMenu {
                 Some(PersonalSection::Commands) => 3,
                 Some(PersonalSection::Volty) => 4,
                 Some(PersonalSection::Skills) => 5,
+                Some(PersonalSection::Abilities) => 6,
             };
             fold(section(personal.switch_target));
             fold(section(personal.rebuilt_target));
@@ -3851,6 +3978,10 @@ impl CampMenu {
                     }
                 } else if let Some(tec) = personal.tec {
                     CampCursorPoint::TecRow(tec.row)
+                } else if let Some(abilities) = personal.abilities {
+                    CampCursorPoint::AbilityRow(abilities.visible_row())
+                } else if let Some(customize) = personal.customize {
+                    CampCursorPoint::ShortcutRow(customize.row)
                 } else if let Some(volty) = personal.volty {
                     CampCursorPoint::Volty(volty.row)
                 } else {

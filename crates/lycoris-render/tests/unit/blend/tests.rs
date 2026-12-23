@@ -81,6 +81,14 @@ fn make_trans_table_only_overrides_a_record_that_does_not_already_blend() -> io:
         .err()
         .ok_or_else(|| invalid("mode 11 must be rejected"))?;
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    // The tail slots add Cs*As alone as slot 11.
+    assert_eq!(TAIL_ALPHA_TABLE[..11], TRANSPARENT_ALPHA_TABLE);
+    let source = BlendMode::classify_checked(GsAlpha::from_raw(TAIL_ALPHA_TABLE[11]))?;
+    assert_eq!(source, BlendMode::Source);
+    assert_eq!(
+        crate::overlay::composite([200, 100, 10, 64], [50, 50, 50], source),
+        [100, 50, 5]
+    );
     Ok(())
 }
 

@@ -64,15 +64,25 @@ pub enum Builtin {
     EnixLogo,
     /// `builtin/ui/settings-text`: lines of `settings_text.toml`.
     SettingsText,
+    /// `builtin/kh2/sounds`: the sound clips of feature `kh2-combo`.
+    Kh2Sounds,
+    /// `builtin/kh2/effects`: the effect table of feature `kh2-combo`.
+    Kh2Effects,
+    /// `builtin/kh2/command-menu`: the battle command menu's art of feature
+    /// `kh2-combo`.
+    Kh2CommandMenu,
     /// One UTF-8 name for Cornelia's day (1) or night (2) form.
     PersonFormName(u32),
 }
 
 impl Builtin {
     /// Every built-in target and its name.
-    pub const ALL: [(&'static str, Builtin); 4] = [
+    pub const ALL: [(&'static str, Builtin); 7] = [
         ("builtin/boot/enix-logo", Builtin::EnixLogo),
         ("builtin/ui/settings-text", Builtin::SettingsText),
+        ("builtin/kh2/sounds", Builtin::Kh2Sounds),
+        ("builtin/kh2/effects", Builtin::Kh2Effects),
+        ("builtin/kh2/command-menu", Builtin::Kh2CommandMenu),
         ("builtin/names/cornelia", Builtin::PersonFormName(1)),
         ("builtin/names/rachel", Builtin::PersonFormName(2)),
     ];
@@ -87,6 +97,9 @@ pub enum ModTarget {
     Builtin(Builtin),
     /// `item:<number>`: one record of the item parameter table.
     Item(u32),
+    /// `equipment:<number>`: a new equipment entity past the disc's, whose
+    /// piece is its model (what `<disc>#0.1` holds for the disc's own).
+    Equipment(u32),
 }
 
 /// The bytes an operation supplies: held, or read in place when asked for
@@ -378,6 +391,16 @@ fn parse_target(target: &str) -> Result<ModTarget, String> {
             .map(ModTarget::Item)
             .map_err(|_| format!("`{record}` is not an item number"));
     }
+    if let Some(number) = target.strip_prefix("equipment:") {
+        let first = lycoris_formats::datacenter::ADDED_EQUIPMENT_FIRST;
+        let last = lycoris_formats::datacenter::ADDED_EQUIPMENT_LAST;
+        return match number.parse() {
+            Ok(number) if (first..=last).contains(&number) => Ok(ModTarget::Equipment(number)),
+            _ => Err(format!(
+                "`{number}` is not an added equipment number ({first} to {last})"
+            )),
+        };
+    }
     if target.starts_with("builtin/") {
         return Builtin::ALL
             .iter()
@@ -435,6 +458,9 @@ fn operation_language(
 /// member of a file disc 5 indexes, or an internal slot below a member or a
 /// disc file (`…/<slot>`, or `…/<slot>~0` for the slot given decompressed).
 fn is_addable(what: &ModTarget) -> bool {
+    if matches!(what, ModTarget::Equipment(_)) {
+        return true;
+    }
     let ModTarget::Disc(target) = what else {
         return false;
     };
@@ -676,6 +702,10 @@ fn resolve_inner(
                 );
                 continue;
             }
+            if matches!(what, ModTarget::Equipment(_)) {
+                skip("an added equipment model is an [[add]]".to_owned());
+                continue;
+            }
             // A source file stands for the bytes it compiles to (disc
             // targets only; a built-in takes its file as it is).
             let source = match (&what, sources::kind_of(&replace.file)) {
@@ -745,7 +775,8 @@ fn resolve_inner(
                     return Err(
                         "an [[add]] names something new: a sound clip (sound:<kind>/<alias>), an \
                          entity entry (<disc>#<kind>.<number>), an indexed member \
-                         (<disc>@<member>) or a slot below a member (186@<event>/<script>)"
+                         (<disc>@<member>), a slot below a member (186@<event>/<script>) or an \
+                         added equipment model (equipment:<number>)"
                             .to_owned(),
                     );
                 }

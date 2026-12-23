@@ -1099,7 +1099,9 @@ fn uniform_fba(
         // source (the filter-texture capture under the fragment, a copy taken
         // before bucket 8, not the target), so its footprint is the triangle's;
         // otherwise every camouflage triangle would fall back to one
-        // destination snapshot per overlap layer.
+        // destination snapshot per overlap layer. FLAG_DISPLAYED_FRAME reads
+        // a copy of the last finished picture (or, with FLAG_DRAWING_FRAME,
+        // of the picture before bucket 8), likewise not the target.
         let known = FLAG_TEXTURED
             | FLAG_PREMULTIPLY
             | FLAG_ALPHA_TEST
@@ -1110,6 +1112,8 @@ fn uniform_fba(
             | FLAG_GS_SUBTRACT_CEIL
             | FLAG_FRAMEBUFFER_ALPHA
             | FLAG_SCREEN_CAPTURE
+            | FLAG_DISPLAYED_FRAME
+            | FLAG_DRAWING_FRAME
             | FLAG_UV_ISLAND;
         if flags & !known != 0
             || (flags & FLAG_TEXTURED != 0) != item.key.textured

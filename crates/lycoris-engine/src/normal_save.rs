@@ -11,6 +11,9 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+mod hearts;
+pub use hearts::SlotExtras;
+
 const MAGIC: &[u8; 12] = b"LYCORISSAVE\0";
 const VERSION: u32 = 1;
 const HEADER_BYTES: usize = 64;
@@ -77,12 +80,25 @@ pub struct SaveGame {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SaveStore {
     directory: PathBuf,
+    #[serde(default)]
+    final_mix: bool,
 }
 
+// Outside the native payload so the game's checksums and menu stamps stay intact.
+const FINAL_MIX_HEADER: &[u8; 8] = b"LYCOFM\0\x01";
+
 impl SaveStore {
+    pub fn final_mix(directory: impl Into<PathBuf>) -> Self {
+        Self {
+            directory: directory.into(),
+            final_mix: true,
+        }
+    }
+
     pub fn new(directory: impl Into<PathBuf>) -> Self {
         Self {
             directory: directory.into(),
+            final_mix: false,
         }
     }
     pub fn directory(&self) -> &Path {
@@ -94,17 +110,40 @@ impl SaveStore {
     }
     /// Damaged slots remain visible so a caller can distinguish corruption from emptiness.
     pub fn list_slots(&self) -> io::Result<Vec<SlotStatus>> {
+        self.list_slots_with_equipment(None)
+    }
+
+    /// The save and load menus can show the equipped mod armor while the
+    /// underlying native save and its overwrite stamp stay unchanged.
+    pub fn list_slots_with_equipment(
+        &self,
+        equipment: Option<&crate::keyblade_save::SaveEquipment>,
+    ) -> io::Result<Vec<SlotStatus>> {
         let mut slots = Vec::new();
         for slot in 0..=SLOT_LIMIT {
             let path = self.slot_path(slot)?;
             match fs::metadata(&path) {
-                Ok(metadata) => match self.read_slot(slot).and_then(|bytes| {
+                Ok(metadata) => match self.read_slot(slot).and_then(|(bytes, extras)| {
                     let modified = metadata
                         .modified()
                         .ok()
                         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
                         .map_or(0, |since| since.as_secs());
-                    summary(slot, &bytes, modified)
+                    let mut save = decode(&bytes)?;
+                    let mut row = summary(slot, &bytes, modified, &save)?;
+                    if extras.is_none()
+                        && let Some(equipment) = equipment.filter(|e| e.sora_armor)
+                        && row.party.contains(&crate::keyblade_save::JACK_FALLBACK)
+                        && let Ok(entries) = self.load_keyblades(slot)
+                    {
+                        crate::keyblade_save::restore_portrait(
+                            &mut row.party,
+                            &mut save.state,
+                            &entries,
+                            equipment,
+                        );
+                    }
+                    Ok(row)
                 }) {
                     Ok(summary) => slots.push(SlotStatus::Ready(summary)),
                     Err(error)
@@ -127,22 +166,130 @@ impl SaveStore {
         Ok(slots)
     }
     pub fn load(&self, slot: u8) -> io::Result<SaveGame> {
-        decode(&self.read_slot(slot)?)
+        self.load_with_mods(slot, None).map(|(save, _)| save)
     }
-    fn read_slot(&self, slot: u8) -> io::Result<Vec<u8>> {
-        let path = self.slot_path(slot)?;
-        let metadata = fs::metadata(&path)?;
-        if metadata.len() != FILE_BYTES as u64
-            && !usize::try_from(metadata.len())
-                .ok()
-                .is_some_and(|size| lycoris_formats::save::SaveLayout::for_size(size).is_some())
-        {
-            return Err(invalid(format!(
-                "save file has an unsupported extent: {} bytes",
-                metadata.len(),
-            )));
+
+    /// The optional text is absent only for legacy slots with external metadata.
+    pub fn load_with_mods(
+        &self,
+        slot: u8,
+        equipment: Option<&crate::keyblade_save::SaveEquipment>,
+    ) -> io::Result<(SaveGame, Option<String>)> {
+        let (payload, extras) = self.read_slot(slot)?;
+        let mut save = decode(&payload)?;
+        if let Some(mut extras) = extras {
+            extras.restore_inventory(&mut save.state)?;
+            let owned = crate::combat::kh2_progress::Owned::of_state(&save.state);
+            extras.abilities.clamp(&owned.abilities, owned.ap);
+            save.state.kh2_abilities = extras.abilities;
+            save.state.kh2_mp = extras.mp;
+            save.state.kh2_shortcuts = extras.shortcuts;
+            return Ok((save, Some(extras.mods)));
         }
-        fs::read(path)
+        // Only old files may consult companion files, even if stale copies remain.
+        if let Some(equipment) = equipment {
+            let entries = self.load_keyblades(slot)?;
+            crate::keyblade_save::restore(&mut save.state, &entries, equipment);
+        }
+        // Mod feature `kh2-combo`: Jack's abilities beside the slot, held to
+        // what the save owns and its AP capacity; a slot without them has
+        // none switched on.
+        if let Ok(bytes) = fs::read(self.abilities_path(slot)?)
+            && let Ok(mut abilities) = crate::combat::kh2_abilities::Abilities::from_bytes(&bytes)
+        {
+            let owned = crate::combat::kh2_progress::Owned::of_state(&save.state);
+            abilities.clamp(&owned.abilities, owned.ap);
+            save.state.kh2_abilities = abilities;
+        }
+        // Jack's MP beside the slot; a slot without it starts with full MP.
+        if let Ok(bytes) = fs::read(self.mp_path(slot)?)
+            && let Ok(mp) = crate::combat::kh2_magic::Mp::from_bytes(&bytes)
+        {
+            save.state.kh2_mp = Some(mp);
+        }
+        // The shortcut spells beside the slot; a slot without them keeps
+        // the starting four.
+        if let Ok(bytes) = fs::read(self.shortcuts_path(slot)?)
+            && let Ok(shortcuts) = crate::combat::kh2_shortcuts::Shortcuts::from_bytes(&bytes)
+        {
+            save.state.kh2_shortcuts = shortcuts;
+        }
+        Ok((save, None))
+    }
+
+    /// Mod feature `kh2-combo`: the file beside a slot that keeps the L1
+    /// shortcut panel's spells.
+    pub fn shortcuts_path(&self, slot: u8) -> io::Result<PathBuf> {
+        check_slot(slot)?;
+        Ok(self.directory.join(format!("slot-{slot:02}.kh2shortcuts")))
+    }
+
+    /// Mod feature `kh2-combo`: the file beside a slot that keeps Jack's MP
+    /// and MP Charge.
+    pub fn mp_path(&self, slot: u8) -> io::Result<PathBuf> {
+        check_slot(slot)?;
+        Ok(self.directory.join(format!("slot-{slot:02}.kh2mp")))
+    }
+
+    /// Mod feature `kh2-combo`: the file beside a slot that keeps Jack's
+    /// abilities.
+    pub fn abilities_path(&self, slot: u8) -> io::Result<PathBuf> {
+        check_slot(slot)?;
+        Ok(self.directory.join(format!("slot-{slot:02}.kh2abilities")))
+    }
+
+    /// Mod feature `kh2-combo`: the file beside a slot that keeps the
+    /// Keyblades its save holds as the fallback weapon.
+    pub fn keyblades_path(&self, slot: u8) -> io::Result<PathBuf> {
+        check_slot(slot)?;
+        Ok(self.directory.join(format!("slot-{slot:02}.kh2keyblades")))
+    }
+
+    /// Writes the Keyblades beside a saved slot; a save without any removes
+    /// an older file, so it never restores into a newer save.
+    #[cfg(test)]
+    pub(crate) fn save_keyblades(
+        &self,
+        slot: u8,
+        entries: &[crate::keyblade_save::KeybladeEntry],
+    ) -> io::Result<()> {
+        let path = self.keyblades_path(slot)?;
+        if entries.is_empty() {
+            return match fs::remove_file(path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
+            };
+        }
+        fs::write(path, crate::keyblade_save::to_bytes(entries))
+    }
+
+    /// The Keyblades beside a slot (none without the file).
+    pub fn load_keyblades(&self, slot: u8) -> io::Result<Vec<crate::keyblade_save::KeybladeEntry>> {
+        match fs::read(self.keyblades_path(slot)?) {
+            Ok(bytes) => crate::keyblade_save::from_bytes(&bytes),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
+    }
+    fn read_slot(&self, slot: u8) -> io::Result<(Vec<u8>, Option<SlotExtras>)> {
+        use io::Read;
+        let file = File::open(self.slot_path(slot)?)?;
+        let mut bytes = Vec::new();
+        file.take(hearts::MAX_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > hearts::MAX_BYTES {
+            return Err(invalid("Save file exceeds size limit"));
+        }
+        if self.final_mix {
+            if bytes.starts_with(hearts::MAGIC) {
+                return hearts::unpack(&bytes);
+            }
+            if !bytes.starts_with(FINAL_MIX_HEADER) {
+                return Err(invalid("Expected a Lycoris Hearts save"));
+            }
+            bytes.drain(..FINAL_MIX_HEADER.len());
+        }
+        Ok((bytes, None))
     }
     /// Cancel and overwrite refusal leave the existing file untouched.
     /// A completed write flushes a same-directory temporary file and commits it atomically.
@@ -154,7 +301,20 @@ impl SaveStore {
         playtime: u32,
         decision: SaveDecision,
     ) -> io::Result<SaveOutcome> {
-        self.save_with(slot, decision, || encode(build, state, playtime))
+        self.save_with_mods(slot, build, state, playtime, decision, String::new())
+    }
+
+    pub fn save_with_mods(
+        &self,
+        slot: u8,
+        build: GameBuild,
+        state: &PersistentGameState,
+        playtime: u32,
+        decision: SaveDecision,
+        mods: String,
+    ) -> io::Result<SaveOutcome> {
+        let extras = SlotExtras::from_state(state, mods);
+        self.save_with(slot, decision, &extras, || encode(build, state, playtime))
     }
 
     /// Publish a completed native payload prepared by the simulation owner.
@@ -166,13 +326,23 @@ impl SaveStore {
         payload: &[u8],
         decision: SaveDecision,
     ) -> io::Result<SaveOutcome> {
+        self.save_native_with_extras(slot, payload, decision, &SlotExtras::default())
+    }
+
+    pub fn save_native_with_extras(
+        &self,
+        slot: u8,
+        payload: &[u8],
+        decision: SaveDecision,
+        extras: &SlotExtras,
+    ) -> io::Result<SaveOutcome> {
         if !(1..=99).contains(&slot) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "native save slot must be 1..=99",
             ));
         }
-        self.save_with(slot, decision, || {
+        self.save_with(slot, decision, extras, || {
             if lycoris_formats::save::SaveLayout::for_size(payload.len()).is_none() {
                 return Err(invalid("native save payload extent mismatch"));
             }
@@ -185,6 +355,7 @@ impl SaveStore {
         &self,
         slot: u8,
         decision: SaveDecision,
+        extras: &SlotExtras,
         encode: impl FnOnce() -> io::Result<Vec<u8>>,
     ) -> io::Result<SaveOutcome> {
         let path = self.slot_path(slot)?;
@@ -200,6 +371,11 @@ impl SaveStore {
             return Ok(SaveOutcome::NeedsOverwrite);
         }
         let bytes = encode()?;
+        let bytes = if self.final_mix {
+            hearts::pack(&bytes, extras)?
+        } else {
+            bytes
+        };
         fs::create_dir_all(&self.directory)?;
         let (temporary_path, mut temporary) = temporary_file(&self.directory, slot)?;
         let mut cleanup = TempCleanup(temporary_path.clone());
@@ -372,6 +548,9 @@ pub fn decode(bytes: &[u8]) -> io::Result<SaveGame> {
             global_values: config.global_values(),
             config,
             people,
+            kh2_abilities: Default::default(),
+            kh2_mp: None,
+            kh2_shortcuts: Default::default(),
         },
     })
 }
@@ -410,9 +589,8 @@ fn recorded_seconds(header: &[u8]) -> Option<u64> {
 /// Catalog details come from the validated native menu header. Host files
 /// without that header have their fields rebuilt from persistent state.
 /// `modified` (seconds since 1970) dates a save that records no date.
-fn summary(slot: u8, bytes: &[u8], modified: u64) -> io::Result<SaveSummary> {
+fn summary(slot: u8, bytes: &[u8], modified: u64, save: &SaveGame) -> io::Result<SaveSummary> {
     use lycoris_formats::save::SaveLayout;
-    let save = decode(bytes)?;
     let current_character = save.state.config.current_character();
     let mut result = SaveSummary {
         slot,

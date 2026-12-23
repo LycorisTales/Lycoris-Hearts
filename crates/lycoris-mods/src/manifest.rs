@@ -35,7 +35,7 @@ pub const MAX_ID_LEN: usize = 64;
 
 /// Port features a mod can switch on (`features = [...]`): behaviour built
 /// into Lycoris Tales that stays off unless an active mod asks for it.
-pub const FEATURES: [(&str, &str); 2] = [
+pub const FEATURES: [(&str, &str); 3] = [
     (
         "camp-save",
         "the camp's Load asks Save or Load, so the game can be saved from the camp",
@@ -44,7 +44,15 @@ pub const FEATURES: [(&str, &str); 2] = [
         "global-friend-exp",
         "after a battle, recruited friends who did not fight get a share of the EXP",
     ),
+    (
+        "kh2-combo",
+        "Jack's ground combo follows the KH2 data in this mod",
+    ),
 ];
+
+/// Features whose table is data the feature reads itself: any key, whole
+/// numbers only.
+pub const DATA_FEATURES: [&str; 1] = ["kh2-combo"];
 
 /// One setting a feature takes, written in a table named after the feature
 /// (`[global-friend-exp]` with `percent = 50`).
@@ -611,6 +619,20 @@ fn parse_settings(feature: &str, item: &Item, warnings: &mut Vec<String>) -> BTr
         ));
         return values;
     };
+    if DATA_FEATURES.contains(&feature) {
+        for (key, value) in table.iter() {
+            match value.as_integer() {
+                Some(number) => {
+                    values.insert(key.to_owned(), number);
+                }
+                None => warnings.push(format!(
+                    "[{feature}]: `{key}` must be a whole number, not {}; ignored",
+                    value.type_name()
+                )),
+            }
+        }
+        return values;
+    }
     for (key, value) in table.iter() {
         let Some(setting) = FEATURE_SETTINGS
             .iter()

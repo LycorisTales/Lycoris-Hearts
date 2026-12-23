@@ -240,6 +240,13 @@ pub struct LoadedMods {
     pub logo_png: Option<Arc<[u8]>>,
     /// `builtin/ui/settings-text`: `section.key` to text, merged in mod order.
     pub settings_text: BTreeMap<String, String>,
+    /// `builtin/kh2/sounds`: the sound clips of feature `kh2-combo`.
+    pub kh2_sounds: Option<Arc<[u8]>>,
+    /// `builtin/kh2/effects`: the effect table of feature `kh2-combo`.
+    pub kh2_effects: Option<Arc<[u8]>>,
+    /// `builtin/kh2/command-menu`: the battle command menu's art of feature
+    /// `kh2-combo`.
+    pub kh2_command_menu: Option<Arc<[u8]>>,
     /// New story lines' speakers (`[[add]]` of a kind-3 clip with
     /// `speaker`), by alias: for `voice_cast::set_mod_story_speakers`. Only
     /// aliases the game disc does not have.
@@ -279,6 +286,9 @@ pub fn turned_off(mods_dir: &Path) -> LoadedMods {
         },
         logo_png: None,
         settings_text: BTreeMap::new(),
+        kh2_sounds: None,
+        kh2_effects: None,
+        kh2_command_menu: None,
         story_speakers: BTreeMap::new(),
     }
 }
@@ -355,7 +365,25 @@ pub fn load(
     voices: &VoiceDiscs,
     limit: usize,
 ) -> LoadedMods {
-    let found = discover::discover(mods_dir);
+    load_discovered(
+        game_path,
+        mods_dir,
+        enabled,
+        voices,
+        limit,
+        discover::discover(mods_dir),
+    )
+}
+
+/// Resolve the packages accepted by the host's discovery policy.
+pub fn load_discovered(
+    game_path: &Path,
+    mods_dir: &Path,
+    enabled: &BTreeSet<String>,
+    voices: &VoiceDiscs,
+    limit: usize,
+    found: Vec<discover::FoundMod>,
+) -> LoadedMods {
     let disabled: BTreeSet<String> = found
         .iter()
         .map(mod_key)
@@ -461,6 +489,9 @@ pub fn load(
 
     // Built-in resources.
     let mut logo_png = None;
+    let mut kh2_sounds = None;
+    let mut kh2_effects = None;
+    let mut kh2_command_menu = None;
     let mut settings_text: BTreeMap<String, String> = BTreeMap::new();
     let mut text_owner: BTreeMap<String, usize> = BTreeMap::new();
     let mut form_names = Vec::new();
@@ -484,6 +515,15 @@ pub fn load(
             }
             Builtin::EnixLogo => outcome.map(|png| {
                 logo_png = Some(png);
+            }),
+            Builtin::Kh2Sounds => outcome.map(|bytes| {
+                kh2_sounds = Some(bytes);
+            }),
+            Builtin::Kh2Effects => outcome.map(|bytes| {
+                kh2_effects = Some(bytes);
+            }),
+            Builtin::Kh2CommandMenu => outcome.map(|bytes| {
+                kh2_command_menu = Some(bytes);
             }),
             Builtin::SettingsText => {
                 outcome
@@ -523,6 +563,7 @@ pub fn load(
     };
     let mut main = Vec::new();
     let mut voice_operations = Vec::new();
+    let mut equipment = Vec::new();
     for operation in &resolution.operations {
         if !for_this_disc(operation) {
             continue;
@@ -531,6 +572,10 @@ pub fn load(
             ModTarget::Disc(target) => target,
             ModTarget::Item(_) => {
                 main.push(operation);
+                continue;
+            }
+            ModTarget::Equipment(_) => {
+                equipment.push(operation);
                 continue;
             }
             ModTarget::Builtin(_) => continue,
@@ -556,7 +601,11 @@ pub fn load(
         }
     }
     let mut layer = None;
-    if !main.is_empty() || !voice_operations.is_empty() || !form_names.is_empty() {
+    if !main.is_empty()
+        || !voice_operations.is_empty()
+        || !equipment.is_empty()
+        || !form_names.is_empty()
+    {
         match open_base_source(game_path, limit as u64) {
             Ok(base) => {
                 let needs_text = !form_names.is_empty()
@@ -641,6 +690,30 @@ pub fn load(
                     .collect();
                 let (mut disc, build) =
                     ModdedDisc::build(base.as_ref(), &operations, resolution.fingerprint, limit);
+                // Added equipment models are files of their own.
+                for operation in &equipment {
+                    let ModTarget::Equipment(number) = operation.what else {
+                        continue;
+                    };
+                    let outcome = operation
+                        .piece()
+                        .ok_or_else(|| "an added equipment model takes an [[add]]".to_owned())
+                        .and_then(|piece| piece.bytes().map_err(|error| error.to_string()))
+                        .and_then(|bytes| {
+                            let disk = lycoris_formats::datacenter::added_equipment_disk(number)
+                                .ok_or_else(|| "outside the added equipment numbers".to_owned())?;
+                            disc.add_file(disk, bytes);
+                            Ok(())
+                        });
+                    count(operation.mod_index, outcome.is_ok());
+                    if let Err(error) = outcome {
+                        report.problems.push(format!(
+                            "{}: {}: {error}",
+                            file(operation.mod_index),
+                            operation.target
+                        ));
+                    }
+                }
                 let mut form_owner = BTreeMap::new();
                 for (form, operation, bytes) in form_names {
                     let index = operation.mod_index;
@@ -712,6 +785,9 @@ pub fn load(
     }
     if layer.is_some()
         || logo_png.is_some()
+        || kh2_sounds.is_some()
+        || kh2_effects.is_some()
+        || kh2_command_menu.is_some()
         || !settings_text.is_empty()
         || !report.features.is_empty()
         || !report.settings.is_empty()
@@ -796,6 +872,9 @@ pub fn load(
         report,
         logo_png,
         settings_text,
+        kh2_sounds,
+        kh2_effects,
+        kh2_command_menu,
         story_speakers,
     }
 }

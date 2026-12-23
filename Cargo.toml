@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/lycoris-core", "crates/lycoris-formats", "crates/lycoris-movie", "crates/lycoris-mpeg2", "crates/lycoris-assets", "crates/lycoris-engine", "crates/lycoris-snapshot", "crates/lycoris-session-assets", "crates/lycoris-audio", "crates/lycoris-render", "crates/lycoris-mods", "crates/lycoris-app", "crates/lycoris-input-windows", "crates/lycoris-platform"]
+members = ["crates/lycoris-core", "crates/lycoris-formats", "crates/lycoris-movie", "crates/lycoris-mpeg2", "crates/lycoris-assets", "crates/lycoris-engine", "crates/lycoris-snapshot", "crates/lycoris-session-assets", "crates/lycoris-audio", "crates/lycoris-render", "crates/lycoris-mods", "crates/lycoris-app", "crates/lycoris-input-windows", "crates/lycoris-platform", "crates/kh2-formats", "crates/kh2-motion", "crates/kh2-effects", "crates/kh2-magic"]
 resolver = "3"
 
 [workspace.package]
@@ -21,13 +21,17 @@ lycoris-session-assets = { path = "crates/lycoris-session-assets" }
 lycoris-audio = { path = "crates/lycoris-audio" }
 lycoris-render = { path = "crates/lycoris-render" }
 lycoris-mods = { path = "crates/lycoris-mods" }
+kh2-formats = { path = "crates/kh2-formats" }
+kh2-motion = { path = "crates/kh2-motion" }
+kh2-effects = { path = "crates/kh2-effects" }
+kh2-magic = { path = "crates/kh2-magic" }
 clap = { version = "4.5", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_with = "3"
 rmp-serde = "1.3"
 
-# Final builds: `cargo build --profile dist -p lycoris-app --bin LycorisTales`
+# Final builds: `cargo build --profile dist -p lycoris-app --bin LycorisHearts`
 # (output in target/dist). One codegen unit with whole-program LTO trims the
 # game binary by about 4 MB but takes over three times as long to build, so
 # day-to-day release builds leave it off. The smaller binaries option in

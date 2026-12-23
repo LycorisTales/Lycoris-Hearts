@@ -311,6 +311,8 @@ fn requests_are_scheduled_by_the_tick_that_ran_them() -> io::Result<()> {
     let ticks = 120u64;
     let mut batches: Vec<TickAudioRequests> = (0..ticks)
         .map(|tick| TickAudioRequests {
+            kh2_sounds: Vec::new(),
+            kh2_voices: Vec::new(),
             tick,
             generation: 1,
             sync_count: 1.0,
@@ -330,6 +332,8 @@ fn requests_are_scheduled_by_the_tick_that_ran_them() -> io::Result<()> {
     // One request for a tick the schedule has long passed. It is late by
     // definition and must be counted as exactly that.
     batches.push(TickAudioRequests {
+        kh2_sounds: Vec::new(),
+        kh2_voices: Vec::new(),
         tick: 5,
         generation: 1,
         sync_count: 1.0,
@@ -450,6 +454,8 @@ fn a_stale_generation_is_refused_and_never_played() -> io::Result<()> {
         .map(|tick| TickAudioRequests::empty(tick, 1))
         .collect();
     batches.push(TickAudioRequests {
+        kh2_sounds: Vec::new(),
+        kh2_voices: Vec::new(),
         tick: 40,
         generation: 7,
         sync_count: 1.0,

@@ -3093,6 +3093,7 @@ impl Presenter {
 
         view.set_myopia(packet.myopia);
         view.set_mosaics(&packet.mosaics);
+        view.set_frame_history(packet.kh2_frame_history);
         view.set_light_filters(packet.light_filters);
         view.set_lens_flare_axis(packet.camera.focus.focus_distance);
         view.set_picture_tick(Some(packet.tick.0));
@@ -3604,6 +3605,29 @@ impl Presenter {
                         packet.tick.0,
                         "battle results item, weapon or face icons unavailable",
                     ),
+                }
+            }
+            // Mod feature `kh2-combo`: Jack's battle command menu.
+            if let Some(menu) = frame.kh2_menu.as_ref() {
+                let mark = overlay_mark(&composed);
+                let build = assets.battle_tactics.as_ref().map(|page| page.build());
+                if let Err(error) = crate::kh2_menu_draw::draw(
+                    &mut composed.items,
+                    &mut composed.images,
+                    menu,
+                    display,
+                    &assets.font,
+                    assets.glyph_raster().as_ref(),
+                    build,
+                    &mut composed.diagnostics,
+                ) {
+                    self.leave_overlay_step_out(
+                        &mut composed,
+                        mark,
+                        "overlay.kh2-menu-draw-failed",
+                        packet.tick.0,
+                        error,
+                    );
                 }
             }
         }

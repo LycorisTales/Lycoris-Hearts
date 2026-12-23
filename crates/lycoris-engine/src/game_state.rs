@@ -622,6 +622,17 @@ pub struct PersistentGameState {
     pub global_values: [u32; GLOBAL_EVENT_VALUES],
     pub config: ConfigState,
     pub people: PersonalStore,
+    /// Mod feature `kh2-combo`: Jack's abilities, kept beside the save slot.
+    #[serde(default)]
+    pub kh2_abilities: crate::combat::kh2_abilities::Abilities,
+    /// Mod feature `kh2-combo`: Jack's MP and MP Charge, kept between
+    /// battles; `None` until magic first touches it (full MP).
+    #[serde(default)]
+    pub kh2_mp: Option<crate::combat::kh2_magic::Mp>,
+    /// Mod feature `kh2-combo`: the L1 shortcut panel's spells, kept beside
+    /// the save slot.
+    #[serde(default)]
+    pub kh2_shortcuts: crate::combat::kh2_shortcuts::Shortcuts,
 }
 
 impl PersistentGameState {
@@ -632,6 +643,9 @@ impl PersistentGameState {
             global_values: [0; GLOBAL_EVENT_VALUES],
             config,
             people: PersonalStore::cleared()?,
+            kh2_abilities: Default::default(),
+            kh2_mp: None,
+            kh2_shortcuts: Default::default(),
         })
     }
 
@@ -664,6 +678,9 @@ impl PersistentGameState {
             global_values: config.global_values(),
             config,
             people,
+            kh2_abilities: Default::default(),
+            kh2_mp: None,
+            kh2_shortcuts: Default::default(),
         })
     }
 
@@ -771,6 +788,23 @@ impl PersistentGameState {
         // the digest remains sensitive to every byte in every personal record.
         hasher.update(b"lycoris-personal-store-digest-v1\0");
         hasher.update(self.people.digest());
+        if self.kh2_abilities != Default::default() {
+            let mut words = Vec::new();
+            self.kh2_abilities
+                .fold_digest(&mut |word| words.extend_from_slice(&word.to_le_bytes()));
+            hasher.update(&words);
+        }
+        if let Some(mp) = &self.kh2_mp {
+            let mut words = Vec::new();
+            mp.fold_digest(&mut |word| words.extend_from_slice(&word.to_le_bytes()));
+            hasher.update(&words);
+        }
+        if self.kh2_shortcuts != Default::default() {
+            let mut words = Vec::new();
+            self.kh2_shortcuts
+                .fold_digest(&mut |word| words.extend_from_slice(&word.to_le_bytes()));
+            hasher.update(&words);
+        }
     }
 }
 
@@ -1042,6 +1076,9 @@ fn title_seed(
         global_values: [0; GLOBAL_EVENT_VALUES],
         config: ConfigState::cleared()?,
         people,
+        kh2_abilities: Default::default(),
+        kh2_mp: None,
+        kh2_shortcuts: Default::default(),
     };
 
     for flag in [928, 929, 930] {

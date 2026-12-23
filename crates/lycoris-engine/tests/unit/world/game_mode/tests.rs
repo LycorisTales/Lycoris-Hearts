@@ -19,6 +19,8 @@ fn nested_volty_lifts_steps_rows_drops_and_rebuilds_sections() {
         face_change: None,
         volty: None,
         tec: None,
+        abilities: None,
+        customize: None,
         equipment: None,
         list: None,
         switch_target: None,
@@ -463,6 +465,50 @@ fn camp_save_choice_opens_from_load_only_when_switched_on() {
     assert!(cancelled.exit_shortcut());
     assert!(cancelled.save_load_choice.is_none());
     assert_eq!(cancelled.request, Some(CampRequest::Exit));
+}
+
+/// Mod feature `kh2-combo`: the Abilities screen opened from the Status page
+/// sends every section out, takes the cursor, and on Cancel plays its exit
+/// before the sections come back with the cursor on point 13.
+#[test]
+fn personal_abilities_screen_opens_and_returns_to_its_entry() {
+    let abilities = crate::combat::kh2_abilities::Abilities::default();
+    let mut menu = CampMenu::default();
+    assert!(menu.start(3));
+    assert!(menu.select_tag(1));
+    assert!(menu.confirm_with_camp_save(false));
+    assert_eq!(menu.page, CampPage::Status);
+    assert!(menu.start_status_party(1, 0));
+    assert!(menu.start_status_personal(1));
+    let personal = menu.status_personal.as_mut().unwrap();
+    personal.focus = 13;
+    let owned = crate::combat::kh2_progress::Owned::derive(
+        &crate::flags::EventFlags::from_words([0; 256]),
+        1,
+    );
+    assert!(personal.open_abilities(&abilities, &owned));
+    assert!(!personal.open_abilities(&abilities, &owned), "already open");
+    assert!(!personal.open_volty());
+    assert_eq!(personal.switch_target, Some(PersonalSection::Abilities));
+    assert!(
+        personal
+            .section_exit_clock(PersonalSection::Volty)
+            .is_some()
+    );
+    assert_eq!(menu.cursor_point(), Some(CampCursorPoint::AbilityRow(0)));
+    let personal = menu.status_personal.as_mut().unwrap();
+    assert!(personal.close_abilities());
+    assert!(!personal.close_abilities(), "already leaving");
+    for _ in 0..10 {
+        menu.tick_animation(1.0);
+        if let Some(personal) = menu.status_personal.as_mut() {
+            personal.run_rebuild();
+        }
+    }
+    let personal = menu.status_personal.unwrap();
+    assert!(personal.abilities.is_none());
+    assert_eq!(personal.rebuilt_target, Some(PersonalSection::Abilities));
+    assert_eq!(menu.cursor_point(), Some(CampCursorPoint::Personal(13)));
 }
 
 // A detail deleted mid-entry keeps the entry pose it reached; its exit plays

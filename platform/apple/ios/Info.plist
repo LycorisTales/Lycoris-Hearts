@@ -6,15 +6,15 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Lycoris Tales</string>
+	<string>Lycoris Hearts</string>
 	<key>CFBundleExecutable</key>
-	<string>LycorisTales</string>
+	<string>LycorisHearts</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.lycoristales.LycorisTales</string>
+	<string>com.LycorisTales.LycorisHearts</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Lycoris Tales</string>
+	<string>Lycoris Hearts</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

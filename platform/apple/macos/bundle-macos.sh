@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Build "Lycoris Tales.app": the release game with its Info.plist and icon,
+# Build "Lycoris Hearts.app": the release game with its Info.plist and icon,
 # ad-hoc signed (Apple Silicon runs nothing unsigned). Started from Finder or
-# the Dock, it writes ~/Library/Logs/Lycoris Tales/lycoris-<date_time>.log.
+# the Dock, it writes ~/Library/Logs/Lycoris Hearts/lycoris-<date_time>.log.
 #
 #   bash platform/apple/macos/bundle-macos.sh            # ~/lycoris-target/bundle
 #   bash platform/apple/macos/bundle-macos.sh --install  # also ~/Applications
@@ -9,12 +9,12 @@ set -euo pipefail
 source "$(dirname "$0")/system-info.sh"
 
 cd "$repo"
-cargo build --release --locked -p lycoris-app --bin LycorisTales
+cargo build --release --locked -p lycoris-app --bin LycorisHearts
 
-app="$CARGO_TARGET_DIR/bundle/Lycoris Tales.app"
+app="$CARGO_TARGET_DIR/bundle/Lycoris Hearts.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$CARGO_TARGET_DIR/release/LycorisTales" "$app/Contents/MacOS/"
+cp "$CARGO_TARGET_DIR/release/LycorisHearts" "$app/Contents/MacOS/"
 version="$(bundle_version)"
 sed "s/@VERSION@/$version/g" platform/apple/macos/Info.plist > "$app/Contents/Info.plist"
 
@@ -35,7 +35,7 @@ echo "Built: $app"
 
 if [ "${1:-}" = "--install" ]; then
   mkdir -p "$HOME/Applications"
-  rm -rf "$HOME/Applications/Lycoris Tales.app"
+  rm -rf "$HOME/Applications/Lycoris Hearts.app"
   cp -R "$app" "$HOME/Applications/"
-  echo "Installed: $HOME/Applications/Lycoris Tales.app"
+  echo "Installed: $HOME/Applications/Lycoris Hearts.app"
 fi
