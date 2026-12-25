@@ -34,6 +34,12 @@ Lycoris Hearts keeps its saves in a separate folder. Its save format is incompat
 
 Movement abilities depend on what Jack has learned and equipped. Other weapons keep Kick on Cross.
 
+## AI Usage
+
+AI tools were used during the development of Lycoris Hearts for reverse engineering, code generation, debugging, testing, and documentation.
+
+Optional texture upscaling is powered by Real-ESRGAN and runs locally.
+
 ## License
 
 The application is licensed under [GPL-3.0-only](LICENSE). See [third-party notices](THIRD_PARTY_LICENSES.md) for dependencies.
